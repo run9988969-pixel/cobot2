@@ -1,0 +1,267 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>웹캠 아이트래킹 정리 — MediaPipe 원리와 판단 로직</title>
+<style>
+  :root {
+    --bg: #fbfaf7; --fg: #1f2328; --muted: #5d6470; --line: #e3e0d8;
+    --card: #ffffff; --accent: #2f6feb; --warn: #b4540a; --ok: #1a7f37; --code: #f3f1ec;
+  }
+  @media (prefers-color-scheme: dark) {
+    :root { --bg: #16181c; --fg: #e6e6e6; --muted: #9aa1ab; --line: #2c3038;
+            --card: #1d2026; --accent: #6ea0ff; --warn: #f0a050; --ok: #5cc36f; --code: #23262d; }
+  }
+  * { box-sizing: border-box; }
+  body { margin: 0; background: var(--bg); color: var(--fg);
+         font: 16px/1.7 -apple-system, "Pretendard", "Noto Sans KR", "Apple SD Gothic Neo", sans-serif; }
+  main { max-width: 860px; margin: 0 auto; padding: 48px 24px 96px; }
+  h1 { font-size: 2rem; line-height: 1.3; margin: 0 0 8px; }
+  h2 { font-size: 1.4rem; margin: 56px 0 12px; padding-top: 16px; border-top: 1px solid var(--line); }
+  h3 { font-size: 1.1rem; margin: 28px 0 8px; }
+  p, li { color: var(--fg); }
+  .sub { color: var(--muted); margin: 0 0 24px; }
+  nav { background: var(--card); border: 1px solid var(--line); border-radius: 10px; padding: 14px 20px; }
+  nav ol { margin: 0; padding-left: 20px; }
+  nav a { color: var(--accent); text-decoration: none; }
+  code, pre { font-family: "JetBrains Mono", ui-monospace, Menlo, monospace; font-size: .9em; }
+  code { background: var(--code); padding: 1px 5px; border-radius: 4px; }
+  pre { background: var(--code); padding: 14px 16px; border-radius: 8px; overflow-x: auto; line-height: 1.5; }
+  pre code { background: none; padding: 0; }
+  table { width: 100%; border-collapse: collapse; margin: 12px 0; font-size: .95em; }
+  th, td { border-bottom: 1px solid var(--line); padding: 8px 10px; text-align: left; vertical-align: top; }
+  th { color: var(--muted); font-weight: 600; }
+  .card { background: var(--card); border: 1px solid var(--line); border-radius: 10px; padding: 16px 20px; margin: 16px 0; }
+  .warn { border-left: 4px solid var(--warn); }
+  .ok { border-left: 4px solid var(--ok); }
+  .flow { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; margin: 16px 0; }
+  .flow span.box { background: var(--card); border: 1px solid var(--line); border-radius: 8px; padding: 8px 12px; font-size: .92em; }
+  .flow span.arr { color: var(--muted); }
+  figure { margin: 20px 0; }
+  figcaption { color: var(--muted); font-size: .9em; margin-top: 6px; }
+  svg text { font-family: inherit; }
+  .k { color: var(--accent); font-weight: 600; }
+</style>
+</head>
+<body>
+<main>
+  <h1>웹캠 아이트래킹 정리</h1>
+  <p class="sub">MediaPipe FaceLandmarker로 만든 <code>eyetrack.py</code> 데모의 원리, 처리 로직, 시선 판단 방법, 그리고 위·아래 인식이 약한 이유</p>
+
+  <nav>
+    <ol>
+      <li><a href="#specs">사용 환경·제원</a></li>
+      <li><a href="#overview">한눈에 보기</a></li>
+      <li><a href="#mediapipe">MediaPipe FaceLandmarker의 원리</a></li>
+      <li><a href="#pipeline">데모의 처리 흐름</a></li>
+      <li><a href="#gaze">시선 방향 판단 방법</a></li>
+      <li><a href="#blink">깜빡임 판단</a></li>
+      <li><a href="#vertical">위·아래 인식이 약한 이유</a></li>
+      <li><a href="#improve">개선 방향</a></li>
+      <li><a href="#params">파라미터 정리</a></li>
+    </ol>
+  </nav>
+
+  <h2 id="specs">1. 사용 환경·제원</h2>
+  <p>이 데모는 <b>MediaPipe FaceLandmarker 하나만 썼습니다.</b> L2CS-Net 같은 시선 전용 딥러닝 모델, 적외선 아이트래커, 깊이 카메라, GPU 가속은 쓰지 않았고, 일반 노트북 웹캠과 CPU만으로 동작합니다. 아래 값은 2026-12-23에 실제 실행 환경에서 확인한 것입니다.</p>
+
+  <h3>소프트웨어</h3>
+  <table>
+    <tr><th>항목</th><th>버전 / 내용</th><th>용도</th></tr>
+    <tr><td>MediaPipe</td><td>1.5.0 (Tasks API, <code>vision.FaceLandmarker</code>)</td><td>얼굴·홍채 랜드마크 478개, 블렌드셰이프 52개</td></tr>
+    <tr><td>모델 파일</td><td><code>face_landmarker.task</code> (float16, 약 3.6MB, Google 공식 배포본)</td><td>얼굴 검출 + 메시 + 블렌드셰이프 모델 묶음</td></tr>
+    <tr><td>추론 엔진</td><td>LiteRT(TensorFlow Lite) + XNNPACK, CPU</td><td>MediaPipe 내부에서 자동 사용</td></tr>
+    <tr><td>OpenCV</td><td>5.1.0 (<code>opencv-python</code>)</td><td>웹캠 캡처, 좌우 반전, 그리기, 창 표시</td></tr>
+    <tr><td>NumPy</td><td>2.5.5</td><td>좌표 계산</td></tr>
+    <tr><td>Python</td><td>3.12.3 (가상환경 <code>~/eyetrack/.venv</code>)</td><td>실행 환경</td></tr>
+    <tr><td>쓰지 않은 것</td><td>L2CS-Net, PyTorch, CUDA, MediaPipe 예전 <code>solutions</code> API</td><td>—</td></tr>
+  </table>
+
+  <h3>하드웨어·OS</h3>
+  <table>
+    <tr><th>항목</th><th>내용</th></tr>
+    <tr><td>카메라</td><td>내장 USB 웹캠 (Quanta, ID 0408:2094), 일반 RGB, 적외선 없음</td></tr>
+    <tr><td>실제 해상도</td><td><b>640×480, 30fps</b>. 코드에서 1280×720을 요청하지만 이 카메라는 640×480으로 동작함</td></tr>
+    <tr><td>CPU</td><td>Intel Core i5-10210U (4코어 8스레드, 1.6GHz)</td></tr>
+    <tr><td>GPU</td><td>Intel UHD Graphics (내장). 추론에는 사용하지 않음</td></tr>
+    <tr><td>메모리</td><td>23GB</td></tr>
+    <tr><td>OS</td><td>Ubuntu 24.04.5 LTS, 커널 7.0.0, GNOME (Wayland, 창은 XWayland로 표시)</td></tr>
+  </table>
+
+  <h2 id="overview">2. 한눈에 보기</h2>
+  <p>이 데모는 <b>시선을 직접 측정하지 않습니다.</b> 얼굴 사진에서 눈꺼풀과 홍채의 위치를 점(랜드마크)으로 찾고, <b>눈 윤곽 안에서 홍채가 얼마나 치우쳐 있는지</b>를 비율로 계산해서 방향을 추정합니다.</p>
+  <div class="card">
+    <b>핵심 한 줄:</b> 홍채가 눈의 오른쪽 끝 쪽에 있으면 오른쪽을 보는 것, 위쪽 끝 쪽에 있으면 위를 보는 것으로 판단합니다.
+  </div>
+  <p>전용 아이트래커(Tobii 등)는 적외선 조명이 각막에 만드는 반사점과 동공 중심의 차이(PCCR 방식)로 시선을 계산합니다. 일반 웹캠에는 적외선 조명이 없어서 이 방식은 쓸 수 없고, 대신 얼굴 이미지만 보고 위치를 추정하는 <b>외형 기반(appearance-based)</b> 방식을 씁니다.</p>
+
+  <h2 id="mediapipe">3. MediaPipe FaceLandmarker의 원리</h2>
+  <p>MediaPipe는 Google의 실시간 비전 라이브러리입니다. 여기서 쓰는 <code>FaceLandmarker</code>는 작은 신경망 여러 개를 순서대로 돌리는 구조입니다. 모델 파일 <code>face_landmarker.task</code>는 이 모델들을 하나로 묶은 파일이고, 내부에서는 LiteRT(TensorFlow Lite) + XNNPACK으로 CPU에서 실행됩니다.</p>
+
+  <div class="flow">
+    <span class="box">① 얼굴 검출<br><small>BlazeFace</small></span><span class="arr">→</span>
+    <span class="box">② 얼굴 영역 잘라내기<br><small>회전·크기 정규화</small></span><span class="arr">→</span>
+    <span class="box">③ 랜드마크 회귀<br><small>478개 3D 점</small></span><span class="arr">→</span>
+    <span class="box">④ 블렌드셰이프<br><small>52개 표정 계수</small></span>
+  </div>
+
+  <h3>① 얼굴 검출 — BlazeFace</h3>
+  <p>모바일용으로 만든 매우 가벼운 검출기입니다. 이미지 전체에서 얼굴이 있는 사각형과 눈·코·입 같은 핵심점 몇 개를 찾습니다. 미리 정해 둔 여러 위치와 크기의 후보 상자(앵커) 중 얼굴일 확률이 높은 것을 고르는 SSD 계열 방식입니다.</p>
+
+  <h3>② 영역 정규화</h3>
+  <p>찾은 얼굴을 두 눈이 수평이 되도록 회전하고, 일정한 크기(약 192~256px 정사각형)로 잘라냅니다. 덕분에 다음 단계 모델은 항상 비슷한 모양의 입력을 받습니다.</p>
+
+  <h3>③ 랜드마크 회귀 — Face Mesh + Iris</h3>
+  <p>잘라낸 얼굴 이미지를 넣으면 신경망이 <b>478개 점의 (x, y, z) 좌표</b>를 바로 출력합니다. 위치를 분류하는 게 아니라 좌표 숫자를 직접 예측하는 회귀 방식입니다.</p>
+  <ul>
+    <li><b>0~467번</b>: 얼굴 메시(눈꺼풀, 눈썹, 입술, 윤곽 등)</li>
+    <li><b>468~477번</b>: 홍채. 눈마다 중심 1개 + 테두리 4개</li>
+    <li>x, y는 이미지 폭과 높이 기준 0~1 값이고, z는 상대적 깊이입니다.</li>
+  </ul>
+  <p>신경망은 수많은 얼굴 사진으로 "이런 모양이면 점이 여기 있다"를 학습한 것입니다. 그래서 홍채가 눈꺼풀에 가려져도 <b>그럴듯한 위치를 추정해서</b> 출력합니다. 정확하게 측정한 값이 아니라 추측한 값이라는 점이 7장의 문제와 연결됩니다.</p>
+
+  <h3>④ 블렌드셰이프</h3>
+  <p>랜드마크를 바탕으로 <code>eyeBlinkLeft</code>, <code>eyeLookUpRight</code>, <code>jawOpen</code> 등 52개 표정 계수(0~1)를 추가로 계산합니다. 데모에서는 깜빡임 판단에 이 값을 씁니다.</p>
+
+  <h3>VIDEO 모드의 추적</h3>
+  <p>데모는 <code>RunningMode.VIDEO</code>로 실행됩니다. 이 모드에서는 매 프레임 ①을 다시 돌리지 않고, 이전 프레임의 랜드마크로 다음 얼굴 영역을 정해서 ③만 실행합니다. 추적 신뢰도가 <code>min_tracking_confidence</code>(0.5) 아래로 떨어질 때만 검출을 다시 합니다. 그래서 빠르고 결과도 덜 흔들립니다.</p>
+
+  <h2 id="pipeline">4. 데모의 처리 흐름</h2>
+  <p>매 프레임마다 아래 순서로 처리합니다.</p>
+  <table>
+    <tr><th>#</th><th>단계</th><th>코드에서 하는 일</th></tr>
+    <tr><td>1</td><td>캡처</td><td><code>cv2.VideoCapture(0).read()</code>로 웹캠 프레임을 읽음</td></tr>
+    <tr><td>2</td><td>좌우 반전</td><td><code>cv2.flip(frame, 1)</code>로 거울처럼 보이게 함. 사용자가 오른쪽을 보면 화면에서도 오른쪽으로 움직임</td></tr>
+    <tr><td>3</td><td>색 변환</td><td>OpenCV의 BGR을 MediaPipe가 쓰는 RGB로 바꿈</td></tr>
+    <tr><td>4</td><td>추론</td><td><code>detect_for_video(image, timestamp_ms)</code>로 랜드마크 478개와 블렌드셰이프를 받음</td></tr>
+    <tr><td>5</td><td>비율 계산</td><td>눈마다 가로·세로 비율을 계산한 뒤 두 눈 평균을 냄 (5장)</td></tr>
+    <tr><td>6</td><td>스무딩</td><td>지수이동평균 <code>s = 0.7·s + 0.3·g</code>로 떨림을 줄임</td></tr>
+    <tr><td>7</td><td>기준점 보정</td><td><code>d = s − center</code>. <code>c</code> 키를 누른 순간의 값이 center가 됨</td></tr>
+    <tr><td>8</td><td>판단</td><td>d가 임계값을 넘으면 LEFT/RIGHT/UP/DOWN 라벨을 붙임</td></tr>
+    <tr><td>9</td><td>그리기</td><td>눈 윤곽, 홍채 원, 시선 패드의 점, 라벨, FPS를 화면에 표시</td></tr>
+  </table>
+
+  <h2 id="gaze">5. 시선 방향 판단 방법</h2>
+  <p>눈마다 랜드마크 5개를 씁니다.</p>
+  <table>
+    <tr><th></th><th>오른쪽 눈(화면 왼쪽)</th><th>왼쪽 눈(화면 오른쪽)</th></tr>
+    <tr><td>홍채 중심</td><td>468</td><td>473</td></tr>
+    <tr><td>눈꼬리 양 끝</td><td>33, 133</td><td>362, 263</td></tr>
+    <tr><td>윗눈꺼풀 중앙</td><td>159</td><td>386</td></tr>
+    <tr><td>아랫눈꺼풀 중앙</td><td>145</td><td>374</td></tr>
+  </table>
+
+  <figure>
+    <svg viewBox="0 0 640 260" width="100%" role="img" aria-label="눈 윤곽 안에서 홍채 위치로 비율을 계산하는 그림">
+      <defs>
+        <marker id="ar" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+          <path d="M0,0 L10,5 L0,10 z" fill="currentColor"/>
+        </marker>
+      </defs>
+      <g style="color: var(--muted)">
+        <path d="M120,130 Q320,20 520,130 Q320,220 120,130 Z" fill="none" stroke="var(--ok)" stroke-width="3"/>
+        <circle cx="380" cy="122" r="48" fill="none" stroke="var(--warn)" stroke-width="3"/>
+        <circle cx="380" cy="122" r="5" fill="#d33"/>
+        <circle cx="120" cy="130" r="6" fill="var(--accent)"/>
+        <circle cx="520" cy="130" r="6" fill="var(--accent)"/>
+        <circle cx="320" cy="75" r="6" fill="var(--accent)"/>
+        <circle cx="320" cy="175" r="6" fill="var(--accent)"/>
+        <text x="80" y="160" fill="var(--fg)" font-size="14">눈꼬리 L</text>
+        <text x="500" y="160" fill="var(--fg)" font-size="14">눈꼬리 R</text>
+        <text x="270" y="62" fill="var(--fg)" font-size="14">윗눈꺼풀</text>
+        <text x="270" y="200" fill="var(--fg)" font-size="14">아랫눈꺼풀</text>
+        <text x="392" y="112" fill="var(--fg)" font-size="14">홍채 중심</text>
+        <line x1="120" y1="235" x2="380" y2="235" stroke="currentColor" stroke-width="2" marker-end="url(#ar)"/>
+        <line x1="120" y1="250" x2="520" y2="250" stroke="currentColor" stroke-width="1" stroke-dasharray="4 4"/>
+        <text x="200" y="228" fill="var(--fg)" font-size="14">hx = 260 / 400 ≈ 0.65</text>
+        <line x1="590" y1="75" x2="590" y2="122" stroke="currentColor" stroke-width="2" marker-end="url(#ar)"/>
+        <line x1="610" y1="75" x2="610" y2="175" stroke="currentColor" stroke-width="1" stroke-dasharray="4 4"/>
+        <text x="540" y="40" fill="var(--fg)" font-size="14">vy ≈ 0.47</text>
+      </g>
+    </svg>
+    <figcaption>가로 비율 hx는 눈꼬리 사이에서, 세로 비율 vy는 위아래 눈꺼풀 사이에서 홍채 중심이 차지하는 위치입니다.</figcaption>
+  </figure>
+
+  <pre><code>hx = (홍채.x − 왼쪽 눈꼬리.x) / (오른쪽 눈꼬리.x − 왼쪽 눈꼬리.x)   # 0=왼끝, 1=오른끝
+vy = (홍채.y − 윗눈꺼풀.y)   / (아랫눈꺼풀.y − 윗눈꺼풀.y)         # 0=위끝, 1=아래끝</code></pre>
+
+  <p>절대 좌표 대신 <b>비율</b>을 쓰는 이유는 얼굴이 화면 어디에 있든, 카메라에서 얼마나 떨어져 있든 값이 크게 변하지 않기 때문입니다.</p>
+
+  <h3>판단 규칙</h3>
+  <ol>
+    <li>두 눈의 (hx, vy)를 평균 내고 지수이동평균으로 부드럽게 만듭니다.</li>
+    <li>정면을 볼 때의 값(center)을 뺍니다. 기본값은 (0.5, 0.45)이고, <code>c</code>를 누르면 그 순간 값으로 바뀝니다. 사람마다 눈 모양이 달라서 이 보정이 필요합니다.</li>
+    <li>차이 d로 방향을 정합니다.</li>
+  </ol>
+  <table>
+    <tr><th>조건</th><th>결과</th></tr>
+    <tr><td>d.x &gt; +0.06</td><td>RIGHT</td></tr>
+    <tr><td>d.x &lt; −0.06</td><td>LEFT</td></tr>
+    <tr><td>d.y &gt; +0.08</td><td>DOWN</td></tr>
+    <tr><td>d.y &lt; −0.08</td><td>UP</td></tr>
+    <tr><td>모두 해당 없음</td><td>CENTER</td></tr>
+    <tr><td>깜빡임 중</td><td>BLINK (다른 라벨보다 우선)</td></tr>
+  </table>
+  <p>시선 패드의 노란 점은 d.x를 ±0.2, d.y를 ±0.25 범위로 잘라서 박스 크기에 맞게 늘린 것입니다.</p>
+
+  <h2 id="blink">6. 깜빡임 판단</h2>
+  <p>블렌드셰이프 <code>eyeBlinkLeft</code>와 <code>eyeBlinkRight</code>의 평균이 0.5를 넘으면 눈을 감은 상태로 봅니다. 열린 상태에서 감긴 상태로 <b>바뀌는 순간</b>에만 횟수를 1 올리기 때문에, 오래 감고 있어도 한 번만 셉니다.</p>
+
+  <h2 id="vertical">7. 위·아래 인식이 약한 이유</h2>
+  <div class="card warn">
+    직접 확인하신 대로 위·아래는 잘 안 잡힙니다. 코드의 버그라기보다 <b>웹캠과 이 방식이 가진 구조적 한계</b>이고, 원인이 여러 개 겹쳐 있습니다.
+  </div>
+
+  <h3>① 세로로 움직일 수 있는 거리가 너무 작다</h3>
+  <p>눈은 가로로 길고 세로로 좁습니다. 640×480 화면에서 60cm 떨어져 앉으면 눈 폭은 대략 30~40px, 눈 높이는 10px 안팎입니다. 위·아래를 볼 때 홍채가 세로로 움직이는 거리는 <b>몇 픽셀</b>밖에 안 되고, 랜드마크 자체의 떨림(±1~2px)과 크기가 비슷합니다. 신호와 잡음이 구분되지 않는 셈입니다.</p>
+
+  <h3>② 기준이 되는 눈꺼풀이 같이 움직인다</h3>
+  <p>가로 비율의 기준인 눈꼬리는 거의 고정돼 있습니다. 하지만 세로 비율의 기준인 눈꺼풀은 시선을 따라 움직입니다. 위를 보면 윗눈꺼풀이 올라가고, 아래를 보면 윗눈꺼풀이 내려와 홍채를 덮습니다. 분자(홍채)와 분모(눈꺼풀 간격)가 함께 변하니 비율이 생각만큼 달라지지 않습니다.</p>
+
+  <h3>③ 홍채가 가려지면 모델이 추측한다</h3>
+  <p>아래를 볼 때 홍채의 윗부분이 눈꺼풀에 가려지면, 모델은 학습한 평균적인 얼굴 모양을 바탕으로 홍채 중심을 <b>추정</b>합니다. 이 추정은 실제 위치보다 가운데 쪽으로 끌려가는 경향이 있어서 아래 방향 값이 덜 나옵니다.</p>
+
+  <h3>④ 사람은 위·아래를 고개로 본다</h3>
+  <p>위·아래를 볼 때는 눈보다 고개를 숙이거나 드는 일이 많습니다. 데모는 머리 자세를 전혀 계산하지 않기 때문에 고개로 본 만큼이 통째로 빠집니다. 고개를 숙이면 눈이 위에서 내려다본 모양으로 찌그러져 비율이 오히려 반대로 움직이기도 합니다.</p>
+
+  <h3>⑤ 카메라 위치</h3>
+  <p>웹캠은 보통 모니터 위에 있습니다. 화면 가운데를 볼 때 이미 카메라 기준으로 약간 아래를 보는 상태라서, 기준점 근처에서 세로 변화가 작고 비대칭이 됩니다.</p>
+
+  <h3>⑥ 임계값과 깜빡임</h3>
+  <p>세로 임계값(0.08)은 가로(0.06)보다 큽니다. 잡음 때문에 일부러 크게 잡았지만, ①의 작은 신호와 합쳐지면 거의 넘지 못합니다. 또 아래를 보면 눈이 반쯤 감겨 <code>eyeBlink</code> 값이 올라가서 BLINK로 잘못 판단되기도 합니다.</p>
+
+  <h2 id="improve">8. 개선 방향</h2>
+  <p>효과가 클 것으로 보이는 순서대로 정리했습니다.</p>
+  <table>
+    <tr><th>방법</th><th>내용</th><th>기대 효과</th></tr>
+    <tr><td><span class="k">머리 자세 결합</span></td><td><code>output_facial_transformation_matrixes=True</code>로 머리 회전 행렬을 받아 pitch(숙임·들기)와 yaw를 구한 뒤 눈 비율과 더함</td><td>위·아래 개선 효과가 가장 큼</td></tr>
+    <tr><td><span class="k">블렌드셰이프 사용</span></td><td><code>eyeLookUp*</code>, <code>eyeLookDown*</code>, <code>eyeLookIn*</code>, <code>eyeLookOut*</code> 값을 비율 대신, 또는 비율과 함께 사용</td><td>눈꺼풀 모양까지 반영해서 세로 신호가 더 안정적</td></tr>
+    <tr><td><span class="k">다점 보정 + 회귀</span></td><td>화면 9곳을 보게 하면서 (특징값 → 화면 좌표) 쌍을 모으고 다항 회귀나 릿지 회귀로 학습</td><td>사람마다 다른 눈 모양을 자동 보정하고 화면 좌표 추정까지 가능</td></tr>
+    <tr><td>세로 기준 바꾸기</td><td>눈꺼풀 대신 눈꼬리 두 점을 잇는 선에서 홍채가 얼마나 떨어졌는지를 눈 폭으로 나눠서 사용</td><td>눈꺼풀이 같이 움직이는 문제(②)를 줄임</td></tr>
+    <tr><td>필터 개선</td><td>단순 이동평균 대신 One-Euro 필터나 칼만 필터 사용</td><td>떨림은 줄이고 반응 지연은 덜 생김</td></tr>
+    <tr><td>입력 품질</td><td>해상도 높이기, 얼굴 정면 조명, 카메라에 가까이 앉기</td><td>①의 픽셀 수 자체가 늘어남</td></tr>
+    <tr><td>딥러닝 시선 모델</td><td>L2CS-Net, ETH-XGaze 계열처럼 시선 각도를 직접 예측하도록 학습된 모델 사용</td><td>정확도는 가장 높지만 무겁고 설치가 복잡함</td></tr>
+  </table>
+  <div class="card ok">
+    <b>추천 순서:</b> 머리 pitch와 <code>eyeLookUp/Down</code> 블렌드셰이프를 더하고, 9점 보정 회귀를 얹는 방식이 지금 코드에서 가장 적은 수정으로 가장 큰 효과를 낼 것으로 보입니다.
+  </div>
+
+  <h2 id="params">9. 파라미터 정리</h2>
+  <table>
+    <tr><th>이름</th><th>값</th><th>의미</th></tr>
+    <tr><td><code>num_faces</code></td><td>1</td><td>추적할 얼굴 수</td></tr>
+    <tr><td><code>min_face_detection_confidence</code></td><td>0.5 (기본)</td><td>얼굴로 인정할 최소 검출 점수</td></tr>
+    <tr><td><code>min_tracking_confidence</code></td><td>0.5 (기본)</td><td>이 값 아래로 떨어지면 검출부터 다시 함</td></tr>
+    <tr><td>스무딩 계수</td><td>0.7 / 0.3</td><td>이전 값 70%, 새 값 30%. 클수록 부드럽지만 반응이 느림</td></tr>
+    <tr><td>기본 center</td><td>(0.5, 0.45)</td><td>보정 전 정면 기준값</td></tr>
+    <tr><td>가로 임계값</td><td>0.06</td><td>LEFT/RIGHT 판단 기준</td></tr>
+    <tr><td>세로 임계값</td><td>0.08</td><td>UP/DOWN 판단 기준</td></tr>
+    <tr><td>깜빡임 임계값</td><td>0.5</td><td>eyeBlink 평균이 이 값을 넘으면 감은 것으로 봄</td></tr>
+    <tr><td>패드 범위</td><td>±0.2 / ±0.25</td><td>노란 점이 박스 끝에 닿는 d 값</td></tr>
+  </table>
+
+  <p class="sub" style="margin-top:48px">파일: <code>~/eyetrack/eyetrack.py</code> · 모델: <code>face_landmarker.task</code> · MediaPipe 1.5.0, OpenCV 5.1.0</p>
+</main>
+</body>
+</html>
