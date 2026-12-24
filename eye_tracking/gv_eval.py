@@ -181,13 +181,27 @@ def choose_l2cs(path):
     return best[1]
 
 
-def calibrated_hfov(w, h):
-    """HFOV from camera_intrinsics.json for this resolution, or None."""
+def calibrated_hfov(w, h, camera=None):
+    """HFOV from camera_intrinsics.json: the entry for this camera name and
+    resolution; for recordings without a camera name, the only entry with
+    this resolution. None when nothing matches."""
     p = os.path.join(HERE, "camera_intrinsics.json")
     if not os.path.exists(p):
         return None
-    hits = [e for e in json.load(open(p)).values() if e.get("resolution") == [w, h]]
+    data = json.load(open(p))
+    if camera:
+        e = data.get(f"{camera} {w}x{h}")
+        return float(e["hfov_deg"]) if e else None
+    hits = [e for e in data.values() if e.get("resolution") == [w, h]]
     return float(hits[0]["hfov_deg"]) if len(hits) == 1 else None
+
+
+def session_hfov(s):
+    """(hfov, source) for one recording."""
+    sz = np.load(os.path.join(s, "gv_landmarks.npz"))["size"]
+    cam = (json.load(open(os.path.join(s, "meta.json"))).get("camera") or {}).get("name")
+    cal = calibrated_hfov(int(sz[0]), int(sz[1]), cam)
+    return (cal, f"camera_intrinsics.json [{cam or 'by resolution'}]") if cal else (70.0, "assumed, no calibration")
 
 
 if __name__ == "__main__":
@@ -199,12 +213,14 @@ if __name__ == "__main__":
     sessions = sorted(a.sessions) if a.sessions else sorted(
         d for d in glob.glob(os.path.join(HERE, "recordings", "*"))
         if os.path.exists(os.path.join(d, "gv_landmarks.npz")))
-    hfovs = a.hfov
-    if not hfovs:
-        sz = np.load(os.path.join(sessions[0], "gv_landmarks.npz"))["size"]
-        cal = calibrated_hfov(int(sz[0]), int(sz[1]))
-        hfovs = [cal] if cal else [70.0]
-        print("HFOV", hfovs[0], "(camera_intrinsics.json)" if cal else "(assumed, no calibration found)", flush=True)
+    hfov_of = {}                            # per recording: --hfov list, else its own camera's calibration
+    for s in sessions:
+        if a.hfov:
+            hfov_of[s] = a.hfov
+        else:
+            hf, src = session_hfov(s)
+            hfov_of[s] = [hf]
+            print(os.path.basename(s), "HFOV", hf, f"({src})", flush=True)
     conv = choose_l2cs(sessions[0])
     print("l2cs convention (yaw sign, pitch sign, swap):", conv, flush=True)
     rows = []
@@ -212,7 +228,7 @@ if __name__ == "__main__":
         meta0 = json.load(open(os.path.join(s, "meta.json")))
         old = {m: json.load(open(os.path.join(s, f"eval_{m}.json")))["summary"] for m in MODELS}
         for m in MODELS:
-            for hf in hfovs:
+            for hf in hfov_of[s]:
                 pts, meta = session_points(s, m, hf, conv)
                 cal = [p for p in pts if p["phase"] == "calib"]
                 r = dict(session=os.path.basename(s), user=meta0["user"], glasses=meta0.get("glasses"),

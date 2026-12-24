@@ -165,12 +165,9 @@ def match_rest(a, b):
 
 
 def main():
-    from gaze_screen import find_camera, open_camera
-    dev = find_camera()
-    try:
-        cam_name = open(f"/sys/class/video4linux/video{dev}/name").read().strip()
-    except OSError:
-        cam_name = f"video{dev}"
+    from gaze_screen import camera_info, open_camera
+    cam = camera_info()
+    cam_name, dev = cam["name"], cam["device"].replace("/dev/video", "")
     cap = open_camera()
     ok, frame = cap.read()
     if not ok:
@@ -285,7 +282,7 @@ def main():
     pf = per_pair_f(Hs, w, h)
     hf, vf = fov(f_est, w, h)
     rots = [rotation_of(H, f_est, w, h) for H in Hs]
-    entry = dict(camera=cam_name, device=f"/dev/video{dev}", resolution=[w, h],
+    entry = dict(camera=cam_name, device=f"/dev/video{dev}", external=cam["external"], resolution=[w, h],
                  f_px=round(f_est, 1), hfov_deg=round(hf, 2), vfov_deg=round(vf, 2),
                  cx=w / 2, cy=h / 2, distortion="not modelled",
                  movements=len(Hs), rest_poses=len(rests),

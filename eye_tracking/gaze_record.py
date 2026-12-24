@@ -21,7 +21,7 @@ import time
 import cv2
 import numpy as np
 
-from gaze_screen import (open_camera, open_fullscreen, CALIB_INTERIOR, CALIB_PTS, POINT_TIME, SETTLE_TIME, SH, SH_MM, SW,
+from gaze_screen import (camera_info, open_camera, open_fullscreen, CALIB_INTERIOR, CALIB_PTS, POINT_TIME, SETTLE_TIME, SH, SH_MM, SW,
                          SW_MM, SX, SY, draw_target, text)
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -141,6 +141,7 @@ def main():
                 calib_time=POINT_TIME, settle_time=SETTLE_TIME,
                 test_points=tests, test_time=TEST_TIME, rounds=args.rounds,
                 started=time.strftime("%Y-%m-%d %H:%M:%S"), completed=False)
+    meta["camera"] = camera_info()        # name picks the calibration in camera_intrinsics.json
 
     csv_f = open(os.path.join(out, "frames.csv"), "w", newline="")
     log = csv.writer(csv_f)

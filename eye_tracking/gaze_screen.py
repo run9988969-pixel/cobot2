@@ -60,6 +60,25 @@ def find_camera():
     return 0
 
 
+def camera_info(dev=None):
+    """Name of the webcam in use and whether it is plugged in from outside.
+    The name is the key for its calibration in camera_intrinsics.json."""
+    dev = find_camera() if dev is None else dev
+    base = f"/sys/class/video4linux/video{dev}"
+    try:
+        name = open(os.path.join(base, "name")).read().strip()
+    except OSError:
+        name = f"video{dev}"
+    external = None
+    try:                                  # USB port flag: "removable" = external, "fixed" = built-in
+        usb = os.path.realpath(os.path.join(base, "device", ".."))
+        flag = open(os.path.join(usb, "removable")).read().strip()
+        external = {"removable": True, "fixed": False}.get(flag)
+    except OSError:
+        pass
+    return dict(name=name, device=f"/dev/video{dev}", external=external)
+
+
 def open_camera():
     """Open the webcam at 1280x720 MJPG 30 fps (falls back to whatever it gives)."""
     dev = find_camera()
