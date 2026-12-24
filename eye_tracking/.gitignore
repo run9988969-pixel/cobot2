@@ -22,3 +22,7 @@ third_party/
 
 # The repo root .gitignore ignores results/ for the robot code; keep our result tables
 !results/
+
+# robot scan recordings (camera images of the room, large)
+scans/
+.venv-map/
