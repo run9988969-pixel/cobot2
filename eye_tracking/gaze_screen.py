@@ -85,6 +85,27 @@ EYE_CONTOURS = {
 }
 
 
+def open_fullscreen(win):
+    """Create a borderless fullscreen window on the measured (primary) screen.
+    Show it first, then request fullscreen: on Wayland/XWayland (Qt) a fullscreen
+    request made before the window is shown, or right after moveWindow, is ignored
+    and the window stays small. Moving is only needed with several monitors."""
+    cv2.namedWindow(win, cv2.WINDOW_NORMAL)
+    if SX or SY:
+        cv2.moveWindow(win, SX + 50, SY + 50)
+    blank = np.zeros((SH, SW, 3), np.uint8)
+    for _ in range(20):                      # up to ~1 s until the window manager complies
+        cv2.imshow(win, blank)
+        cv2.setWindowProperty(win, cv2.WND_PROP_FULLSCREEN, cv2.WINDOW_FULLSCREEN)
+        cv2.waitKey(50)
+        x, y, w, h = cv2.getWindowImageRect(win)
+        if w >= SW - 2 and h >= SH - 2:
+            return True
+    print(f"[window] WARNING: window is {w}x{h}, not fullscreen {SW}x{SH}. "
+          "Positions on screen will not match the log.", flush=True)
+    return False
+
+
 def extract_features(res, w, h):
     """Return (feature vector, info dict) or (None, None) if no usable face."""
     if not res.face_landmarks:
@@ -275,9 +296,7 @@ def main():
     ))
     cap = open_camera()
     win = "gaze"
-    cv2.namedWindow(win, cv2.WINDOW_NORMAL)
-    cv2.moveWindow(win, SX + 50, SY + 50)   # put it on the measured (primary) screen
-    cv2.setWindowProperty(win, cv2.WND_PROP_FULLSCREEN, cv2.WINDOW_FULLSCREEN)
+    open_fullscreen(win)
 
     state, t_state = "wait", time.time()
     face_since = None

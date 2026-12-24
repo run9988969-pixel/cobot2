@@ -1,3 +1,4 @@
 mediapipe==1.5.0
 opencv-python==5.1.0.95
 numpy==2.5.5
+pillow==13.0.0

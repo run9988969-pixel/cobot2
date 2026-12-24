@@ -21,12 +21,12 @@ import time
 import cv2
 import numpy as np
 
-from gaze_screen import (open_camera, CALIB_INTERIOR, CALIB_PTS, POINT_TIME, SETTLE_TIME, SH, SH_MM, SW,
+from gaze_screen import (open_camera, open_fullscreen, CALIB_INTERIOR, CALIB_PTS, POINT_TIME, SETTLE_TIME, SH, SH_MM, SW,
                          SW_MM, SX, SY, draw_target, text)
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 TEST_TIME = 2.0          # seconds each test point is shown
-INTRO_TIME = 5.0
+INTRO_TIME = 25.0          # time to read the instructions (Space starts early)
 
 
 def test_points(rounds, rng):
@@ -47,12 +47,77 @@ def test_points(rounds, rng):
     return pts
 
 
+KR_FONT = "/usr/share/fonts/opentype/noto/NotoSansCJK-Regular.ttc"
+KR_FONT_BOLD = "/usr/share/fonts/opentype/noto/NotoSansCJK-Bold.ttc"
+
+
+def glasses_from_note(note):
+    """'yes' / 'no' / None from the free-text note."""
+    n = note.replace(" ", "")
+    if "안경없음" in n or "안경X" in n or "안경벗" in n:
+        return "no"
+    if "안경있음" in n or "안경O" in n or "안경착용" in n:
+        return "yes"
+    return None
+
+
+def instruction_panel(note, glasses, head="still"):
+    """Pre-render the Korean instruction screen once (OpenCV cannot draw Hangul)."""
+    from PIL import Image, ImageDraw, ImageFont
+    img = Image.new("RGB", (SW, SH), (18, 18, 18))
+    d = ImageDraw.Draw(img)
+    try:
+        f_title = ImageFont.truetype(KR_FONT_BOLD, 54)
+        f_big = ImageFont.truetype(KR_FONT_BOLD, 44)
+        f_body = ImageFont.truetype(KR_FONT, 32)
+    except OSError:                       # no CJK font: fall back to PIL default
+        f_title = f_big = f_body = ImageFont.load_default()
+
+    def center(y, s, font, color):
+        w = d.textlength(s, font=font)
+        d.text(((SW - w) / 2, y), s, font=font, fill=color)
+
+    center(70, "시선 평가 녹화 (약 70초)", f_title, (235, 235, 235))
+    if glasses == "yes":
+        g_line, g_col = "이번 녹화: 안경을 쓰고 진행합니다", (120, 220, 120)
+    elif glasses == "no":
+        g_line, g_col = "이번 녹화: 안경을 벗고 진행합니다", (90, 170, 255)
+    else:
+        g_line, g_col = "이번 녹화: 안경 조건이 메모에 없습니다 - 확인하세요", (255, 90, 70)
+    center(170, g_line, f_big, g_col)
+    if head == "free":
+        h_line = "고개: 자연스럽게 고개도 같이 돌려서 보세요"
+    else:
+        h_line = "고개: 고개는 고정하고 눈으로만 보세요"
+    center(235, h_line, f_big, (235, 210, 120))
+    center(300, f"메모: {note or '(없음)'}", f_body, (160, 160, 160))
+
+    lines = [
+        "1. 안경 조건이 위와 맞는지 확인하고, 다르면 Q를 눌러 종료하세요.",
+        ("2. 평소처럼 고개와 눈을 함께 움직여 주황색 점을 보세요. 몸은 의자에 붙이세요."
+         if head == "free" else
+         "2. 머리는 움직이지 말고 눈으로만 주황색 점을 보세요."),
+        "3. 점이 작아질 때까지 점의 가운데를 계속 보세요.",
+        "4. 잘 안 보여도 찡그리지 말고 평소처럼 보세요.",
+        "5. 창 크기를 바꾸거나 다른 창을 누르지 마세요.",
+        "6. 녹화 중 얼굴 영상이 저장됩니다 (내부 보관, 동의한 경우에만).",
+    ]
+    y = 380
+    for ln in lines:
+        d.text((SW // 2 - 560, y), ln, font=f_body, fill=(215, 215, 215))
+        y += 52
+    center(y + 20, "준비되면 Space를 누르면 바로 시작합니다", f_body, (255, 180, 60))
+    return cv2.cvtColor(np.array(img), cv2.COLOR_RGB2BGR), y + 80
+
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--user", default="anon", help="participant code (no real names)")
     ap.add_argument("--rounds", type=int, default=2)
     ap.add_argument("--note", default="", help="free text, e.g. camera position, glasses")
     ap.add_argument("--seed", type=int, default=None)
+    ap.add_argument("--head", choices=["still", "free"], default="still",
+                    help="still: keep the head still, eyes only / free: turn the head naturally")
     args = ap.parse_args()
 
     seed = args.seed if args.seed is not None else int(time.time())
@@ -81,10 +146,16 @@ def main():
     log = csv.writer(csv_f)
     log.writerow(["frame", "t", "phase", "idx", "tx", "ty", "cell", "t_onset"])
 
+    glasses = glasses_from_note(args.note)
+    meta["glasses"] = glasses
+    meta["head"] = args.head
+    panel, panel_bottom = instruction_panel(args.note, glasses, args.head)
+
     win = "gaze-record"
-    cv2.namedWindow(win, cv2.WINDOW_NORMAL)
-    cv2.moveWindow(win, SX + 50, SY + 50)   # put it on the measured (primary) screen
-    cv2.setWindowProperty(win, cv2.WND_PROP_FULLSCREEN, cv2.WINDOW_FULLSCREEN)
+    if not open_fullscreen(win):
+        print("[record] not fullscreen - aborting so the log stays valid", flush=True)
+        cap.release(); cv2.destroyAllWindows()
+        raise SystemExit(1)
 
     t0 = time.time()
     phase, idx, t_phase = "intro", 0, t0
@@ -109,17 +180,17 @@ def main():
                 phase = "done"
 
         # ---- draw ----
-        canvas = np.full((SH, SW, 3), 18, np.uint8)
         tx = ty = cell = ""
         if phase == "intro":
-            text(canvas, "Evaluation recording", (SW // 2, SH // 2 - 120), 1.4, center=True)
-            text(canvas, "Look at each orange dot. Keep your head still.", (SW // 2, SH // 2 - 60),
-                 1.0, (190, 190, 190), center=True)
-            text(canvas, f"Starting in {max(0, INTRO_TIME - el):.0f} s", (SW // 2, SH // 2),
-                 1.0, (60, 180, 255), center=True)
-            pv = cv2.resize(cv2.flip(frame, 1), (384, 216))
-            canvas[SH // 2 + 60:SH // 2 + 276, SW // 2 - 192:SW // 2 + 192] = pv
-        elif phase == "calib":
+            canvas = panel.copy()
+            text(canvas, f"{max(0, INTRO_TIME - el):.0f} s", (SW // 2, panel_bottom + 10),
+                 1.2, (60, 180, 255), center=True)
+            pv = cv2.resize(cv2.flip(frame, 1), (320, 180))      # posture check
+            y0 = min(panel_bottom + 40, SH - 190)
+            canvas[y0:y0 + 180, SW // 2 - 160:SW // 2 + 160] = pv
+        else:
+            canvas = np.full((SH, SW, 3), 18, np.uint8)
+        if phase == "calib":
             tx, ty = CALIB_PTS[idx]
             draw_target(canvas, (tx, ty), el / POINT_TIME)
             text(canvas, f"calibration {idx + 1}/{len(CALIB_PTS)}", (SW // 2, SH - 30),
