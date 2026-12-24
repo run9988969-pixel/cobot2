@@ -1,0 +1,26 @@
+{
+  "USB webcam: USB webcam 1280x720": {
+    "camera": "USB webcam: USB webcam",
+    "device": "/dev/video0",
+    "resolution": [
+      1280,
+      720
+    ],
+    "f_px": 983.4,
+    "hfov_deg": 66.11,
+    "vfov_deg": 40.21,
+    "cx": 640.0,
+    "cy": 360.0,
+    "distortion": "not modelled",
+    "movements": 10,
+    "rest_poses": 9,
+    "f_per_movement_iqr": [
+      932.5,
+      1000.0
+    ],
+    "nod_movements": 10,
+    "turn_movements": 0,
+    "method": "rotation self-calibration between rest poses (camera_calib.py)",
+    "date": "2026-12-24 17:41"
+  }
+}
