@@ -6,6 +6,8 @@ __pycache__/
 # Face videos and per-person data: never push (privacy, consent needed)
 recordings/
 data/
+# camera_calib.py diagnostics (re-created on every run)
+camera_calib_debug.npz
 
 # Model weights: non-commercial licenses, large, re-downloadable (see docs/환경설정_및_인수인계.md)
 models/
@@ -17,3 +19,6 @@ face_landmarker.task
 
 # Third-party repositories: cloned from upstream (see docs/환경설정_및_인수인계.md)
 third_party/
+
+# The repo root .gitignore ignores results/ for the robot code; keep our result tables
+!results/

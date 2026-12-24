@@ -40,8 +40,9 @@ MM_PER_PX = SW_MM / SW
 
 # ---------------------------------------------------------------- camera ---
 def find_camera():
-    """Webcam device number. EYETRACK_CAMERA=<n> overrides; otherwise the first
-    capture node whose name is not a RealSense (the robot's depth camera)."""
+    """Webcam device number. EYETRACK_CAMERA=<n> overrides; otherwise a webcam
+    plugged into a removable USB port (the external demo webcam) wins over the
+    built-in one, and RealSense nodes (the robot's depth camera) are skipped."""
     if os.environ.get("EYETRACK_CAMERA"):
         return int(os.environ["EYETRACK_CAMERA"])
     base = "/sys/class/video4linux"
@@ -49,15 +50,60 @@ def find_camera():
         devs = sorted(os.listdir(base), key=lambda d: int(d.replace("video", "")))
     except OSError:
         return 0
+    found = []                            # (is_external, number)
     for d in devs:
         try:
             name = open(os.path.join(base, d, "name")).read().strip()
             index = open(os.path.join(base, d, "index")).read().strip()
         except OSError:
             continue
-        if index == "0" and "realsense" not in name.lower():
-            return int(d.replace("video", ""))
-    return 0
+        if index != "0" or "realsense" in name.lower():
+            continue
+        try:
+            usb = os.path.realpath(os.path.join(base, d, "device", ".."))
+            external = open(os.path.join(usb, "removable")).read().strip() == "removable"
+        except OSError:
+            external = False
+        found.append((external, int(d.replace("video", ""))))
+    if not found:
+        return 0
+    external = [n for e, n in found if e]
+    return external[0] if external else found[0][1]
+
+
+def calibrated_hfov(w, h, camera=None):
+    """HFOV (deg) from camera_intrinsics.json (camera_calib.py): the entry for
+    this camera name and resolution; without a name, the only entry with this
+    resolution. None when nothing matches."""
+    import json
+    p = os.path.join(HERE, "camera_intrinsics.json")
+    if not os.path.exists(p):
+        return None
+    data = json.load(open(p))
+    if camera:
+        e = data.get(f"{camera} {w}x{h}")
+        return float(e["hfov_deg"]) if e else None
+    hits = [e for e in data.values() if e.get("resolution") == [w, h]]
+    return float(hits[0]["hfov_deg"]) if len(hits) == 1 else None
+
+
+def camera_info(dev=None):
+    """Name of the webcam in use and whether it is plugged in from outside.
+    The name is the key for its calibration in camera_intrinsics.json."""
+    dev = find_camera() if dev is None else dev
+    base = f"/sys/class/video4linux/video{dev}"
+    try:
+        name = open(os.path.join(base, "name")).read().strip()
+    except OSError:
+        name = f"video{dev}"
+    external = None
+    try:                                  # USB port flag: "removable" = external, "fixed" = built-in
+        usb = os.path.realpath(os.path.join(base, "device", ".."))
+        flag = open(os.path.join(usb, "removable")).read().strip()
+        external = {"removable": True, "fixed": False}.get(flag)
+    except OSError:
+        pass
+    return dict(name=name, device=f"/dev/video{dev}", external=external)
 
 
 def open_camera():

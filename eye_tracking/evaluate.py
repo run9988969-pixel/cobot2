@@ -78,14 +78,34 @@ def load_session(path):
     return meta, rows
 
 
-def extract(path, adapter_cls, rows):
+def tag(adapter_cls, hfov):
+    """File-name suffix: only ETH-normalized models depend on the HFOV."""
+    return f"_hfov{hfov:g}" if hfov and getattr(adapter_cls, "USES_HFOV", False) else ""
+
+
+def session_hfov(path, meta, how):
+    """--hfov value for one recording: a number, or "calib" = this recording's
+    camera in camera_intrinsics.json (by the camera name stored in meta.json)."""
+    if not how:
+        return None
+    if how != "calib":
+        return float(how)
+    import gaze_screen as gs
+    w, h = meta.get("camera_px") or (1280, 720)
+    hf = gs.calibrated_hfov(int(w), int(h), (meta.get("camera") or {}).get("name"))
+    if hf is None:
+        raise SystemExit(f"{os.path.basename(path)}: no calibration for its camera - run camera_calib.py")
+    return hf
+
+
+def extract(path, adapter_cls, rows, hfov=None):
     """Run the model over the video once; cache features per frame."""
-    cache = os.path.join(path, f"features_{adapter_cls.name}.npz")
+    cache = os.path.join(path, f"features_{adapter_cls.name}{tag(adapter_cls, hfov)}.npz")
     if os.path.exists(cache):
         d = np.load(cache, allow_pickle=True)
         feats = [None if f is None else np.asarray(f, dtype=float) for f in d["feats"]]
         return feats, d["dist"], float(d["fps"])
-    ad = adapter_cls()
+    ad = adapter_cls(hfov) if tag(adapter_cls, hfov) else adapter_cls()
     cap = cv2.VideoCapture(os.path.join(path, "video.avi"))
     feats, dist = [], []
     t_start, last = time.time(), -1
@@ -109,10 +129,11 @@ def extract(path, adapter_cls, rows):
     return feats, np.array(dist, float), fps
 
 
-def evaluate(path, adapter_cls):
+def evaluate(path, adapter_cls, hfov_how=None):
     import gaze_screen as gs
     meta, rows = load_session(path)
-    feats, dist, fps = extract(path, adapter_cls, rows)
+    hfov = session_hfov(path, meta, hfov_how)
+    feats, dist, fps = extract(path, adapter_cls, rows, hfov)
     rows = rows[:len(feats)]
     mm_px = meta["screen_mm"][0] / meta["screen_px"][0]
     sw, sh = meta["screen_px"]
@@ -201,9 +222,10 @@ def evaluate(path, adapter_cls):
         latency_s=m("latency_s"),
         reached_ratio=float(np.mean([p["latency_s"] is not None for p in scored])) if scored else float("nan"),
         model_fps=fps, calib_cv_px=model.cv_err, ridge_alpha=model.alpha,
+        hfov=hfov if tag(adapter_cls, hfov) else "",
     )
-    json.dump(dict(summary=summary, points=points), open(os.path.join(path, f"eval_{adapter_cls.name}.json"), "w"),
-              indent=1)
+    json.dump(dict(summary=summary, points=points),
+              open(os.path.join(path, f"eval_{adapter_cls.name}{tag(adapter_cls, hfov)}.json"), "w"), indent=1)
     return summary, None
 
 
@@ -221,6 +243,9 @@ def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("sessions", nargs="*")
     ap.add_argument("--models", default=",".join(ADAPTERS))
+    ap.add_argument("--hfov", help='webcam HFOV for the ETH-normalized models: a number, or "calib" for each '
+                    "recording's camera in camera_intrinsics.json. Default 70 (the original runs). With --hfov "
+                    "the caches, eval files and table get an _hfov suffix, so the 70-deg results stay")
     args = ap.parse_args()
     sessions = args.sessions or sorted(glob.glob(os.path.join(HERE, "recordings", "*")))
     sessions = [s for s in sessions if os.path.exists(os.path.join(s, "meta.json"))]
@@ -230,7 +255,7 @@ def main():
     results = []
     for s in sessions:
         for name in args.models.split(","):
-            summ, err = evaluate(s, ADAPTERS[name])
+            summ, err = evaluate(s, ADAPTERS[name], args.hfov)
             if err:
                 print(f"[skip] {os.path.basename(s)} / {name}: {err}")
             else:
@@ -240,7 +265,7 @@ def main():
     # evaluated now and keep every other row, so a partial run does not
     # wipe earlier results.
     os.makedirs(os.path.join(HERE, "results"), exist_ok=True)
-    out = os.path.join(HERE, "results", "summary.csv")
+    out = os.path.join(HERE, "results", "summary_hfov_calib.csv" if args.hfov else "summary.csv")
     done = {(r["session"], r["model"]) for r in results}
     rows = []
     if os.path.exists(out):
