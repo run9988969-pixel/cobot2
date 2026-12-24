@@ -5,11 +5,15 @@
 | 파일 | 하는 일 | 로봇이 움직이나 |
 |---|---|---|
 | `live_click.py` | 카메라 화면에서 클릭한 물체의 이름을 찾고 계속 따라감 | 아니요 |
+| `live_object.py` | 클릭한 물체의 위치·높이·폭을 재서 `/selected_object` 토픽으로 보냄 | 아니요 |
 | `pick_lift.py` | 선택된 물체를 집어 올렸다가 제자리에 내려놓음 | **예** |
 
-> 두 파일은 서로 바로 연결되지 않습니다. `pick_lift.py`는 `/selected_object` 토픽으로 물체의 3D 위치를 받는데,
-> `live_click.py`는 화면에 표시만 하고 이 토픽을 보내지 않습니다.
-> 이 토픽은 `live_object.py`가 보내며, 아직 이 저장소에 없습니다.
+```text
+로봇 카메라 → live_object.py → /selected_object → pick_lift.py → 로봇 + 그리퍼
+              (물체 클릭, 측정)                    (안전 검사, 집기)
+```
+
+`live_click.py`는 물체 인식만 따로 시험해 보는 프로그램이라, 로봇으로 집을 때는 필요하지 않습니다.
 
 ## 환경
 
@@ -34,7 +38,7 @@
 
 ### 준비
 
-아래 모델 파일 3개를 `live_click.py`와 같은 폴더에 둡니다. 용량이 커서 저장소에는 넣지 않았습니다.
+아래 모델 파일 3개를 코드와 같은 폴더에 둡니다. `live_object.py`도 같은 파일을 사용합니다. 용량이 커서 저장소에는 넣지 않았습니다.
 
 - `yolov8s-worldv2.pt`
 - `yoloe-11l-seg-pf.pt`
@@ -68,7 +72,48 @@ python3 live_click.py
 
 ---
 
-## 2. pick_lift.py
+## 2. live_object.py
+
+`live_click.py`의 기능에 **깊이 카메라 측정**을 더한 프로그램입니다. 고른 물체의 3D 위치와 크기를 계속 재서 토픽으로 보냅니다.
+
+### 동작 순서
+
+1. 같은 순간의 컬러 사진과 깊이 사진을 받습니다.
+2. 클릭한 물체를 찾아 따라갑니다. `TARGETS`에 적은 이름을 먼저 확인합니다.
+3. 깊이 사진에서 가장 넓은 평면을 찾아 **작업대**로 봅니다.
+4. 작업대를 기준으로 물체의 높이와 위치를 잽니다.
+5. 10도씩 돌려 보며 폭이 좁고 주변에 걸리는 것이 적은 **잡는 방향**을 고릅니다.
+6. 결과를 `/selected_object` 토픽으로 보냅니다.
+
+### 실행
+
+```bash
+source /opt/ros/jazzy/setup.bash
+python3 live_object.py
+```
+
+조작 방법은 `live_click.py`와 같습니다. `s`를 누르면 사진과 함께 측정값이 `results/objects.csv`에 저장됩니다.
+
+화면의 빨간 선은 잡을 위치와 방향이고, `H`는 높이, `W`는 폭(mm)입니다. `no depth`가 나오면 거리를 재지 못한 것입니다.
+
+### 필요한 카메라 토픽
+
+- `/camera/color/image_raw`
+- `/camera/aligned_depth_to_color/image_raw` (컬러에 맞춘 깊이)
+- `/camera/color/camera_info`
+
+### 설정값
+
+| 이름 | 기본값 | 의미 |
+|---|---|---|
+| `TARGETS` | pineapple, kiwi, hammer 등 | 먼저 찾을 물체 이름 (영어) |
+| `WORLD_CONF`, `ALL_CONF` | 0.15, 0.25 | YOLO-World, YOLOE 확신 기준 |
+| `SAM_SIZE` | 1024 | 느리면 640으로 줄임 |
+| `ROTATE` | True | False면 그리퍼를 돌리지 않음 |
+
+---
+
+## 3. pick_lift.py
 
 선택된 물체의 위치를 로봇 좌표로 바꾸고, 안전 검사를 통과하면 집어 올립니다.
 
@@ -89,7 +134,7 @@ python3 live_click.py
 - 두산 로봇 드라이버 실행 (서비스 이름이 `/dsr01/dsr_controller2/`로 시작)
 - `robot_control` 패키지의 그리퍼 코드(`robot_control.onrobot`). 이 저장소에는 없습니다.
 - 카메라-그리퍼 보정 파일 `T_gripper2camera.npy` (**자기 로봇에서 직접 보정한 값**)
-- `/selected_object` 토픽을 보내는 프로그램
+- `live_object.py`를 켜고 집을 물체를 클릭해 둔 상태
 - 로봇에 TCP `GripperDA_v2` 설정, 그리퍼는 수직 아래 방향
 
 ### 실행
@@ -113,7 +158,9 @@ python3 pick_lift.py           # 실제로 집기 (로봇이 움직임)
 | `name` | 물체 이름 |
 | `stamp` | 촬영 시각 (초) |
 | `visible` | 지금 보이는지 |
-| `camera_mm` | 카메라 기준 위치 [x, y, z] (mm) |
+| `confidence`, `box` | 확신 정도 (0~1), 화면 속 상자 (픽셀) |
+| `camera_mm` | 카메라 기준 잡을 위치 [x, y, z] (mm) |
+| `distance_mm` | 카메라에서 물체까지의 거리 (mm) |
 | `height_mm`, `width_mm` | 물체 높이, 잡을 폭 (mm) |
 | `side_mm` | 손가락이 내려갈 자리의 장애물 높이 (mm) |
 | `angle_deg` | 그리퍼를 돌릴 각도 |
