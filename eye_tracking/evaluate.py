@@ -236,12 +236,23 @@ def main():
             else:
                 results.append(summ)
 
+    # Merge into the existing table: replace only the (session, model) rows
+    # evaluated now and keep every other row, so a partial run does not
+    # wipe earlier results.
     os.makedirs(os.path.join(HERE, "results"), exist_ok=True)
     out = os.path.join(HERE, "results", "summary.csv")
+    done = {(r["session"], r["model"]) for r in results}
+    rows = []
+    if os.path.exists(out):
+        with open(out, newline="") as f:
+            rows = [r for r in csv.DictReader(f) if (r.get("session"), r.get("model")) not in done]
+    rows += results
+    rows.sort(key=lambda r: (r["session"], list(ADAPTERS).index(r["model"]) if r["model"] in ADAPTERS else 99))
+    fields = list(results[0].keys()) if results else (list(rows[0].keys()) if rows else ["model"])
     with open(out, "w", newline="") as f:
-        w = csv.DictWriter(f, fieldnames=list(results[0].keys()) if results else ["model"])
+        w = csv.DictWriter(f, fieldnames=fields, extrasaction="ignore")
         w.writeheader()
-        for r in results:
+        for r in rows:
             w.writerow(r)
 
     head = "  ".join(f"{h:>8}" for _, h, _ in COLUMNS)
