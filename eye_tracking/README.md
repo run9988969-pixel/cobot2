@@ -73,7 +73,7 @@
 
 | 파일 | 내용 |
 |---|---|
-| `camera_intrinsics.json` | 카메라 이름·해상도별 초점거리와 화각 (노트북 내장 웹캠 66.1°, GPU 컴퓨터 내장 웹캠 66.7°) |
+| `camera_intrinsics.json` | 카메라 이름·해상도별 초점거리와 화각 (노트북 내장 웹캠 66.1°, GPU 컴퓨터 내장 웹캠 66.7°, 외부 웹캠 Logitech C270 52.2°) |
 | `results/summary.csv` | 2차 평가 결과 (일부만 평가하면 해당 녹화·모델 줄만 바뀜) |
 | `results/summary_1차_2026-12-23.csv` | 1차 평가 결과 |
 | `results/gaze_vector_eval.csv` | 3차 시선 벡터 평가 결과 (녹화 12개 × 모델 4개 × 화각 70°·보정 화각, `feat_src`로 계산 방식 구분) |
@@ -100,6 +100,8 @@ curl -L -o face_landmarker.task https://storage.googleapis.com/mediapipe-models/
 .venv/bin/python gaze_record.py --user P01 --head still --note "웹캠 화면 위, 안경 있음, 고개 고정"   # 녹화 (약 1분 30초)
 .venv/bin/python evaluate.py                                    # 전체 녹화 × 전체 모델 평가
 .venv/bin/python camera_calib.py                                # 웹캠 화각 보정 (카메라마다 한 번)
+# 카메라 선택: 외부 USB 웹캠이 꽂혀 있으면 그것, 없으면 내장 웹캠 (RealSense는 제외)
+# 직접 고르려면 EYETRACK_CAMERA=<번호> 를 앞에 붙임. 예: EYETRACK_CAMERA=0 (노트북 내장)
 .venv/bin/python gv_landmarks.py recordings/<폴더> ...          # 시선 벡터용 얼굴 점
 .venv/bin/python gv_eval.py                                     # 시선 벡터 평가
 ```

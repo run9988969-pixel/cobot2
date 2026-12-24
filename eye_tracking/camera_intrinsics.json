@@ -175,5 +175,127 @@
     ],
     "method": "rotation self-calibration between rest poses (camera_calib.py)",
     "date": "2026-12-24 18:55"
+  },
+  "C270 HD WEBCAM 1280x720": {
+    "camera": "C270 HD WEBCAM",
+    "device": "/dev/video2",
+    "external": true,
+    "resolution": [
+      1280,
+      720
+    ],
+    "f_px": 1305.1,
+    "hfov_deg": 52.24,
+    "vfov_deg": 30.84,
+    "cx": 640.0,
+    "cy": 360.0,
+    "distortion": "not modelled",
+    "movements": 19,
+    "rest_poses": 9,
+    "f_per_movement_iqr": [
+      1259.2,
+      1357.1
+    ],
+    "nod_movements": 19,
+    "turn_movements": 0,
+    "rotations_deg": [
+      {
+        "nod_up": -5.62,
+        "turn_right": -0.92,
+        "roll_cw": 1.0
+      },
+      {
+        "nod_up": -10.76,
+        "turn_right": -0.05,
+        "roll_cw": 0.49
+      },
+      {
+        "nod_up": -14.36,
+        "turn_right": -1.52,
+        "roll_cw": 2.05
+      },
+      {
+        "nod_up": -10.19,
+        "turn_right": -0.48,
+        "roll_cw": 0.34
+      },
+      {
+        "nod_up": -17.96,
+        "turn_right": -0.07,
+        "roll_cw": 0.44
+      },
+      {
+        "nod_up": -6.64,
+        "turn_right": -0.21,
+        "roll_cw": 0.57
+      },
+      {
+        "nod_up": -28.21,
+        "turn_right": -1.07,
+        "roll_cw": -0.15
+      },
+      {
+        "nod_up": -15.12,
+        "turn_right": -0.37,
+        "roll_cw": 0.92
+      },
+      {
+        "nod_up": -8.54,
+        "turn_right": -0.23,
+        "roll_cw": 0.26
+      },
+      {
+        "nod_up": -22.3,
+        "turn_right": -0.46,
+        "roll_cw": 0.92
+      },
+      {
+        "nod_up": -13.75,
+        "turn_right": -0.13,
+        "roll_cw": 0.59
+      },
+      {
+        "nod_up": -25.66,
+        "turn_right": -0.95,
+        "roll_cw": 0.83
+      },
+      {
+        "nod_up": -10.37,
+        "turn_right": -0.05,
+        "roll_cw": 0.51
+      },
+      {
+        "nod_up": -4.81,
+        "turn_right": -0.67,
+        "roll_cw": 0.79
+      },
+      {
+        "nod_up": -7.77,
+        "turn_right": -1.29,
+        "roll_cw": 0.71
+      },
+      {
+        "nod_up": -7.03,
+        "turn_right": -2.19,
+        "roll_cw": 0.81
+      },
+      {
+        "nod_up": 3.29,
+        "turn_right": -0.03,
+        "roll_cw": 0.58
+      },
+      {
+        "nod_up": 12.11,
+        "turn_right": -1.61,
+        "roll_cw": -0.11
+      },
+      {
+        "nod_up": 20.8,
+        "turn_right": -0.39,
+        "roll_cw": -0.75
+      }
+    ],
+    "method": "rotation self-calibration between rest poses (camera_calib.py)",
+    "date": "2026-12-24 19:44"
   }
 }

@@ -19,3 +19,6 @@ face_landmarker.task
 
 # Third-party repositories: cloned from upstream (see docs/환경설정_및_인수인계.md)
 third_party/
+
+# The repo root .gitignore ignores results/ for the robot code; keep our result tables
+!results/
