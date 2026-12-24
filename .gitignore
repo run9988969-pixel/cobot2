@@ -1,0 +1,7 @@
+__pycache__/
+*.pyc
+results/
+venv/
+# 용량이 큰 모델은 올리지 않음 (Cornell 모델만 예외)
+*.pt
+!grconvnet_cornell.pt
