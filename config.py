@@ -7,6 +7,7 @@ BASE = Path(__file__).resolve().parent      # 모델과 결과가 있는 폴더
 COLOR_TOPIC = "/camera/color/image_raw"
 DEPTH_TOPIC = "/camera/aligned_depth_to_color/image_raw"
 INFO_TOPIC = "/camera/color/camera_info"
+USE_COMPRESSED = True   # True: 압축 영상 받기 (통신량이 적음) / False: 원본(raw) 받기
 RESULT_TOPIC = "/selected_object"      # 최종 점을 내보낼 토픽
 
 # ===== 물체 찾기 =====

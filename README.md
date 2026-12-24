@@ -113,14 +113,18 @@ python3 live_object.py
 
 ### 필요한 카메라 토픽
 
-- `/camera/color/image_raw`
-- `/camera/aligned_depth_to_color/image_raw` (컬러에 맞춘 깊이)
+- `/camera/color/image_raw/compressed`
+- `/camera/aligned_depth_to_color/image_raw/compressedDepth` (컬러에 맞춘 깊이)
 - `/camera/color/camera_info`
+
+통신량을 줄이려고 압축 영상을 받습니다. 카메라를 켠 PC에 `image_transport_plugins`가 있어야 압축 토픽이 나옵니다.
+깊이는 반드시 `compressedDepth`를 사용합니다. 이름이 비슷한 `/compressed`는 JPEG이라 거리값이 망가집니다.
 
 ### 설정값 (`config.py`)
 
 | 이름 | 기본값 | 의미 |
 |---|---|---|
+| `USE_COMPRESSED` | True | True면 압축 영상, False면 원본(raw) 영상 받기 |
 | `TARGETS` | pineapple, kiwi, hammer 등 | 먼저 찾을 물체 이름 (영어) |
 | `WORLD_CONF`, `ALL_CONF` | 0.15, 0.25 | YOLO-World, YOLOE 확신 기준 |
 | `SAM_SIZE` | 1024 | 느리면 640으로 줄임 |
