@@ -73,7 +73,7 @@
 
 | 파일 | 내용 |
 |---|---|
-| `camera_intrinsics.json` | 카메라 이름·해상도별 초점거리와 화각 (노트북 내장 웹캠 66.1°) |
+| `camera_intrinsics.json` | 카메라 이름·해상도별 초점거리와 화각 (노트북 내장 웹캠 66.1°, GPU 컴퓨터 내장 웹캠 66.7°) |
 | `results/summary.csv` | 2차 평가 결과 (일부만 평가하면 해당 녹화·모델 줄만 바뀜) |
 | `results/summary_1차_2026-12-23.csv` | 1차 평가 결과 |
 | `results/gaze_vector_eval.csv` | 3차 시선 벡터 평가 결과 (녹화 12개 × 모델 4개 × 화각 66.1°·70°) |
