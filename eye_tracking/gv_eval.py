@@ -102,9 +102,12 @@ def session_points(path, model, hfov, conv=None):
     meta = json.load(open(os.path.join(path, "meta.json")))
     rows = list(csv.DictReader(open(os.path.join(path, "frames.csv"))))
     L = np.load(os.path.join(path, "gv_landmarks.npz"))
-    feats = np.load(os.path.join(path, f"features_{model}.npz"), allow_pickle=True)["feats"]
+    native = os.path.join(path, f"features_{model}_hfov{hfov:g}.npz")   # evaluate.py --hfov
+    rotate = model in ETH and hfov != 70 and not os.path.exists(native)
+    src = native if (model in ETH and hfov != 70 and not rotate) else os.path.join(path, f"features_{model}.npz")
+    feats = np.load(src, allow_pickle=True)["feats"]
     E, R = head_geometry(L["pts"], L["size"], hfov)
-    if model in ETH and hfov != 70:
+    if rotate:                  # 70-deg features re-rotated: an approximation
         _, R70 = head_geometry(L["pts"], L["size"], 70)
     W, H = meta["screen_px"]
     mmx, mmy = meta["screen_mm"][0] / W, meta["screen_mm"][1] / H
@@ -116,7 +119,7 @@ def session_points(path, model, hfov, conv=None):
         f = np.asarray(f, float)
         if model in ETH:
             g = vec(f[1], f[0])
-            if hfov != 70:
+            if rotate:
                 if R70[k] is None:
                     continue
                 g = R[k].T @ (R70[k] @ g)
@@ -135,6 +138,7 @@ def session_points(path, model, hfov, conv=None):
         gm = np.mean(d["g"], 0); gm /= np.linalg.norm(gm)
         tm = d["T"] - Em; tm /= np.linalg.norm(tm)
         out.append(dict(phase=phase, idx=i, E=Em, g=gm, t=tm, T=d["T"], cell=d["cell"], px=d["px"]))
+    meta["_feat_src"] = ("rotated70" if rotate else "native") if model in ETH else "n/a"
     return out, meta
 
 
@@ -181,19 +185,7 @@ def choose_l2cs(path):
     return best[1]
 
 
-def calibrated_hfov(w, h, camera=None):
-    """HFOV from camera_intrinsics.json: the entry for this camera name and
-    resolution; for recordings without a camera name, the only entry with
-    this resolution. None when nothing matches."""
-    p = os.path.join(HERE, "camera_intrinsics.json")
-    if not os.path.exists(p):
-        return None
-    data = json.load(open(p))
-    if camera:
-        e = data.get(f"{camera} {w}x{h}")
-        return float(e["hfov_deg"]) if e else None
-    hits = [e for e in data.values() if e.get("resolution") == [w, h]]
-    return float(hits[0]["hfov_deg"]) if len(hits) == 1 else None
+from gaze_screen import calibrated_hfov   # noqa: E402  (camera_intrinsics.json lookup)
 
 
 def session_hfov(s):
@@ -232,7 +224,7 @@ if __name__ == "__main__":
                 pts, meta = session_points(s, m, hf, conv)
                 cal = [p for p in pts if p["phase"] == "calib"]
                 r = dict(session=os.path.basename(s), user=meta0["user"], glasses=meta0.get("glasses"),
-                         head=meta0.get("head"), model=m, hfov=hf,
+                         head=meta0.get("head"), model=m, hfov=hf, feat_src=meta["_feat_src"],
                          eye_dist_cm=round(float(np.median([np.linalg.norm(p["E"]) for p in pts])) / 10, 1),
                          reg_cm=old[m]["accuracy_cm"], reg_deg=old[m]["accuracy_deg"], reg_hit=old[m]["cell_hit_rate"])
                 for mode in ("raw", "bias", "affine"):
@@ -241,12 +233,13 @@ if __name__ == "__main__":
                 rows.append(r)
         print(os.path.basename(s), "done", flush=True)
     out = os.path.join(HERE, "results", "gaze_vector_eval.csv")
-    done = {(r["session"], r["model"], float(r["hfov"])) for r in rows}
+    key = lambda r: (r["session"], r["model"], round(float(r["hfov"]), 2), r.get("feat_src") or "")
+    done = {key(r) for r in rows}
     keep = []
     if os.path.exists(out):                 # keep rows of other sessions / HFOVs
         with open(out, newline="") as f:
             keep = [r for r in csv.DictReader(f)
-                    if (r["session"], r["model"], float(r["hfov"])) not in done]
+                    if key(r) not in done]
     allrows = sorted(keep + rows, key=lambda r: (r["session"], float(r["hfov"]), MODELS.index(r["model"])))
     with open(out, "w", newline="") as f:
         w = csv.DictWriter(f, fieldnames=list(rows[0]), extrasaction="ignore"); w.writeheader(); w.writerows(allrows)

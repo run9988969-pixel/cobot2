@@ -60,6 +60,22 @@ def find_camera():
     return 0
 
 
+def calibrated_hfov(w, h, camera=None):
+    """HFOV (deg) from camera_intrinsics.json (camera_calib.py): the entry for
+    this camera name and resolution; without a name, the only entry with this
+    resolution. None when nothing matches."""
+    import json
+    p = os.path.join(HERE, "camera_intrinsics.json")
+    if not os.path.exists(p):
+        return None
+    data = json.load(open(p))
+    if camera:
+        e = data.get(f"{camera} {w}x{h}")
+        return float(e["hfov_deg"]) if e else None
+    hits = [e for e in data.values() if e.get("resolution") == [w, h]]
+    return float(hits[0]["hfov_deg"]) if len(hits) == 1 else None
+
+
 def camera_info(dev=None):
     """Name of the webcam in use and whether it is plugged in from outside.
     The name is the key for its calibration in camera_intrinsics.json."""

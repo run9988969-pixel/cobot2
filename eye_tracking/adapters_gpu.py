@@ -143,12 +143,13 @@ class _EthNormalizedAdapter:
     The sign convention of the gaze vector cancels out (R is linear), so one
     encode/decode pair is used for every model."""
     ORDER = "py"
+    USES_HFOV = True                       # the normalization needs the camera focal length
 
-    def __init__(self):
+    def __init__(self, hfov=70.0):
         import torch
         self.torch = torch
         self.dev = torch.device("cuda:0" if torch.cuda.is_available() else "cpu")
-        self.norm = EthNormalizer()
+        self.norm = EthNormalizer(hfov)
         self.last_dist = None
         self.raw = None                    # last raw model output, for sanity checks
 
@@ -171,8 +172,8 @@ class GazeTRAdapter(_EthNormalizedAdapter):
     name = "gazetr"
     ORDER = "yp"           # trained on trainYP.label; verified on recordings (yaw first)
 
-    def __init__(self):
-        super().__init__()
+    def __init__(self, hfov=70.0):
+        super().__init__(hfov)
         import sys
         sys.path.insert(0, os.path.join(HERE, "third_party", "GazeTR"))
         import model as gazetr_model
@@ -206,8 +207,8 @@ class UniGazeAdapter(_EthNormalizedAdapter):
     ORDER = "py"
     MEAN = np.array([0.485, 0.456, 0.406]); STD = np.array([0.229, 0.224, 0.225])
 
-    def __init__(self):
-        super().__init__()
+    def __init__(self, hfov=70.0):
+        super().__init__(hfov)
         import unigaze
         self.net = unigaze.load("unigaze_b16_joint", device=str(self.dev))
 
@@ -225,8 +226,8 @@ class PureGazeAdapter(_EthNormalizedAdapter):
     name = "puregaze"
     ORDER = "py"
 
-    def __init__(self):
-        super().__init__()
+    def __init__(self, hfov=70.0):
+        super().__init__(hfov)
         import sys
         from safetensors.torch import load_file
         sys.path.insert(0, os.path.join(HERE, "third_party", "PureGaze", "model"))
