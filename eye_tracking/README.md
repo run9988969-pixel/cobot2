@@ -48,17 +48,32 @@
 
 ## 구성
 
+### 코드별 쓰임새
+
+| 코드 | 하는 일 | 실행하는 곳 | 입력 → 출력 |
+|---|---|---|---|
+| `eyetrack.py` | 첫 데모. 홍채 위치로 상하좌우와 깜빡임 판정 | 노트북·GPU 컴퓨터 | 웹캠 → 화면 표시 |
+| `gaze_screen.py` | 실시간 화면 시선 추적(MediaPipe, 17점 보정, 9점 검증, 쏠림 보정). 다른 코드가 쓰는 공통 부분(웹캠 고르기·열기, 카메라 이름, 전체 화면, 화면 크기)도 여기 있음 | 노트북·GPU 컴퓨터 | 웹캠 → 화면 표시, `data/` |
+| `gaze_record.py` | 평가용 녹화(약 1분 30초). 전체 화면, 대기 화면(안경·고개 조건, 주의사항), `--head still/free`. 모델은 돌리지 않음 | 노트북·GPU 컴퓨터 | 웹캠 → `recordings/<녹화>/video.avi`, `frames.csv`(프레임별 점 위치), `meta.json`(조건, 카메라 이름·해상도) |
+| `evaluate.py` | 같은 녹화로 모든 모델을 같은 조건에서 평가(17점 보정 회귀 → 화면 좌표) | MediaPipe는 어디서나, 딥러닝 모델은 **GPU 컴퓨터만** | 녹화 → `features_<모델>.npz`(모델 출력 캐시), `eval_<모델>.json`, `results/summary.csv` |
+| `adapters_gpu.py` | 딥러닝 모델 4개(L2CS-Net, PureGaze, GazeTR, UniGaze-B)를 `evaluate.py`에 연결. 얼굴 정규화 포함 | **GPU 컴퓨터만** | `evaluate.py`가 불러 씀 |
+| `camera_calib.py` | 웹캠 화각 보정. 카메라를 5~10°씩 움직였다 멈추기를 반복(보정판·줄자 없음). 움직임별 카메라 회전 각도도 표시 | 각 카메라에서 한 번 | 웹캠 → `camera_intrinsics.json`(카메라 이름·해상도별), `camera_calib_debug.npz`(진단, 저장소 제외) |
+| `gv_landmarks.py` | 시선 벡터 평가용 얼굴 점 추출(채점 구간 프레임만, MediaPipe) | 노트북·GPU 컴퓨터 | 녹화 → `recordings/<녹화>/gv_landmarks.npz` |
+| `gv_eval.py` | 시선 벡터 평가: 카메라를 원점으로 눈 3D 위치 + 모델 각도 → 화면과 만나는 점. 보정 없음·쏠림·기울기+쏠림. 화각은 녹화의 카메라 이름으로 `camera_intrinsics.json`에서 고름 | 노트북·GPU 컴퓨터(캐시만 읽음) | `gv_landmarks.npz` + `features_*.npz` + `eval_*.json` → `results/gaze_vector_eval.csv` |
+
+### 작업 순서
+
+1. **카메라마다 한 번**: `camera_calib.py`로 화각 보정 → `camera_intrinsics.json`
+2. **녹화**: `gaze_record.py --user P0n --head still|free --note "..."` (참가자는 코드로, 얼굴 영상은 동의 후 내부 보관)
+3. **화면 좌표 평가(1·2차)**: `evaluate.py`. 노트북은 `--models mediapipe`, 딥러닝 모델은 녹화를 GPU 컴퓨터로 보내 실행
+4. **시선 벡터 평가(3차)**: `gv_landmarks.py` → `gv_eval.py`. 3번에서 만든 캐시를 읽기만 함
+5. 결과는 `results/`, 해석은 `docs/진행기록_*.md`
+
+### 결과와 문서
+
 | 파일 | 내용 |
 |---|---|
-| `gaze_screen.py` | 실시간 화면 시선 추적 (MediaPipe, 17점 보정, 9점 검증, 쏠림 보정) |
-| `gaze_record.py` | 평가용 녹화. 전체 화면, 대기 화면(조건·주의사항), `--head still/free`. 영상과 프레임별 점 위치만 저장하고 모델은 돌리지 않음 |
-| `evaluate.py` | 녹화 영상으로 모든 모델을 같은 조건에서 평가 |
-| `adapters_gpu.py` | L2CS-Net, PureGaze, GazeTR, UniGaze 어댑터 |
-| `camera_calib.py` | 웹캠 화각 보정(카메라를 돌렸다 멈추기 반복, 보정판 없음)과 움직임별 카메라 회전 각도. 결과는 `camera_intrinsics.json` |
 | `camera_intrinsics.json` | 카메라 이름·해상도별 초점거리와 화각 (노트북 내장 웹캠 66.1°) |
-| `gv_landmarks.py` | 시선 벡터 평가용 얼굴 점 추출 (채점 구간만, MediaPipe) |
-| `gv_eval.py` | 시선 벡터 평가: 눈 3D 위치 + 모델 각도 → 화면과 만나는 점. 보정 없음·쏠림·기울기+쏠림 |
-| `eyetrack.py` | 첫 데모 (상하좌우 방향, 깜빡임) |
 | `results/summary.csv` | 2차 평가 결과 (일부만 평가하면 해당 녹화·모델 줄만 바뀜) |
 | `results/summary_1차_2026-12-23.csv` | 1차 평가 결과 |
 | `results/gaze_vector_eval.csv` | 3차 시선 벡터 평가 결과 (녹화 12개 × 모델 4개 × 화각 66.1°·70°) |
