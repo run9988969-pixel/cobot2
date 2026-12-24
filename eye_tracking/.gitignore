@@ -1,0 +1,19 @@
+# Python
+.venv/
+__pycache__/
+*.pyc
+
+# Face videos and per-person data: never push (privacy, consent needed)
+recordings/
+data/
+
+# Model weights: non-commercial licenses, large, re-downloadable (see docs/환경설정_및_인수인계.md)
+models/
+*.pt
+*.pth
+*.pkl
+*.safetensors
+face_landmarker.task
+
+# Third-party repositories: cloned from upstream (see docs/환경설정_및_인수인계.md)
+third_party/

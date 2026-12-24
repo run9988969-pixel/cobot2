@@ -1,0 +1,84 @@
+# 아이트래킹 (협동2 · 시선 추정 파트)
+
+사용자가 바라보는 대상을 웹캠으로 추정해 로봇에게 전달하는 시스템의 시선 추정 부분입니다. 현재 단계는 **화면 시선 추적 실험으로 시선 추정 모델을 비교**하는 것입니다(1차, 2차 완료).
+
+- 로봇 구성: 두산 M0609, OnRobot RG2, 손목 RealSense D435i
+- 물체 인식과 파지점은 다른 팀 담당
+- 용도: 손을 쓰기 어려운 분을 돕는 보조용, 연구, 시연
+- 제약: 작업 공간을 특정할 수 없어 마커나 보정판을 쓰지 않음, 사용자가 손으로 조작하지 않아도 되는 구조
+
+## 2차 비교 결과 (2026-12-24)
+
+**UniGaze-B가 1위**입니다(녹화 12개 평균 1.90cm, 2.5°, 9칸 적중 84%). 2위는 PureGaze와 L2CS-Net이 비슷하고, GazeTR은 후보에서 빼는 것을 제안합니다. 참가자 2명(P01, P02), 조건마다 녹화 2개라 조건별 차이는 아직 경향 정도입니다.
+
+| 모델 | 정확도 | 각도 | 9칸 적중 | 아래 줄 오차 | 떨림 SD | P01 (8개) | P02 (4개) |
+|---|---|---|---|---|---|---|---|
+| **UniGaze-B** | **1.90cm** | **2.5°** | **84%** | **1.84cm** | **0.78cm** | 2.32cm | 1.06cm |
+| PureGaze | 2.58cm | 3.3° | 80% | 3.08cm | 1.31cm | 2.45cm | 2.83cm |
+| L2CS-Net | 2.77cm | 3.6° | 79% | 3.00cm | 1.19cm | 2.92cm | 2.46cm |
+| MediaPipe | 3.95cm | 5.1° | 61% | 3.60cm | 1.17cm | 4.37cm | 3.11cm |
+| GazeTR | 3.98cm | 5.2° | 56% | 3.21cm | 1.64cm | 4.57cm | 2.80cm |
+
+- 녹화 조건: 노트북, 웹캠 화면 위, 앉은 거리 약 45cm. P01은 안경 있음·없음 × 고개 고정·자유 × 2, P02(안경 안 씀)는 고개 고정·자유 × 2
+- 딥러닝 모델 4개는 GPU 컴퓨터(RTX 4060 Laptop)에서만 실행합니다. GPU 없는 노트북에서는 MediaPipe만 돌립니다
+- 원본 수치: [results/summary.csv](results/summary.csv), 해석과 조건별 표: [docs/진행기록_2026-12-24.md](docs/진행기록_2026-12-24.md)
+
+### 1차 비교 (2026-12-23)
+
+1차 녹화 2개는 녹화 창이 전체 화면으로 뜨지 않아(400×225) 손으로 키운 상태였습니다. 기록된 점 위치와 실제로 보인 위치가 다를 수 있어 cm 수치는 믿기 어렵고, 같은 녹화 안의 순위만 참고합니다. 수치는 [results/summary_1차_2026-12-23.csv](results/summary_1차_2026-12-23.csv)에 남겨 두었습니다(UniGaze-B 1위, PureGaze 2위).
+
+## 라이선스 주의
+
+| 모델 | 라이선스 | 상업 사용 |
+|---|---|---|
+| MediaPipe | Apache 2.0 | 가능 |
+| UniGaze | MG-NC-RAI-2.0 | 불가 |
+| GazeTR | CC BY-NC-SA 4.0 | 불가 |
+| PureGaze | CC BY-NC | 불가 |
+| L2CS-Net | 코드 MIT, 가중치는 Gaze360 학습 | 불가 |
+
+연구와 시연에는 문제없지만, 제품화할 때는 다시 검토해야 합니다. 가중치는 저장소에 올리지 않습니다.
+
+## 구성
+
+| 파일 | 내용 |
+|---|---|
+| `gaze_screen.py` | 실시간 화면 시선 추적 (MediaPipe, 17점 보정, 9점 검증, 쏠림 보정) |
+| `gaze_record.py` | 평가용 녹화. 전체 화면, 대기 화면(조건·주의사항), `--head still/free`. 영상과 프레임별 점 위치만 저장하고 모델은 돌리지 않음 |
+| `evaluate.py` | 녹화 영상으로 모든 모델을 같은 조건에서 평가 |
+| `adapters_gpu.py` | L2CS-Net, PureGaze, GazeTR, UniGaze 어댑터 |
+| `eyetrack.py` | 첫 데모 (상하좌우 방향, 깜빡임) |
+| `results/summary.csv` | 2차 평가 결과 (일부만 평가하면 해당 녹화·모델 줄만 바뀜) |
+| `results/summary_1차_2026-12-23.csv` | 1차 평가 결과 |
+| `docs/진행기록_2026-12-23.md` | 1차: 작업 흐름, 문제와 해결, 결정 사항 |
+| `docs/진행기록_2026-12-24.md` | 2차: 녹화 창 문제, 2차 녹화와 결과, 해석 |
+| `docs/환경설정_및_인수인계.md` | 설치, 외부 저장소·가중치 받는 법, 장비별 설정 |
+| `docs/eyetracking_explained.html` | MediaPipe 원리와 판단 로직 |
+| `docs/model_comparison.html` | 평가 지표, 모델별 단점·보완점, 1차 선정 기준 |
+| `docs/gaze_models_explained.html` | 딥러닝 모델 4개(L2CS-Net, PureGaze, GazeTR, UniGaze) 원리와 결과 |
+
+저장소에 올리지 않는 것: 얼굴 영상(`recordings/`, `data/`), 모델 가중치(`models/`, `face_landmarker.task`), 외부 저장소(`third_party/`). 이유와 받는 방법은 [.gitignore](.gitignore)와 [환경설정 문서](docs/환경설정_및_인수인계.md)에 있습니다.
+
+## 설치와 실행
+
+```bash
+cd eye_tracking
+python3 -m venv .venv
+.venv/bin/pip install -r requirements.txt
+curl -L -o face_landmarker.task https://storage.googleapis.com/mediapipe-models/face_landmarker/face_landmarker/float16/latest/face_landmarker.task
+
+.venv/bin/python gaze_screen.py                                 # 실시간 데모
+.venv/bin/python gaze_record.py --user P01 --head still --note "웹캠 화면 위, 안경 있음, 고개 고정"   # 녹화 (약 1분 30초)
+.venv/bin/python evaluate.py                                    # 전체 녹화 × 전체 모델 평가
+```
+
+GPU 모델은 `requirements-gpu.txt`와 [환경설정 문서](docs/환경설정_및_인수인계.md)를 따라 설치합니다. 참가자는 실명 대신 코드(P01 등)로 기록하고, 얼굴 영상은 본인 동의를 받아 내부에서만 보관합니다.
+
+## 다음 할 일
+
+1. 참가자 늘리기(P03~): 평소 안경 쓰는 사람은 안경 쓴 조건을 기본으로, 원래 안 쓰는 사람도 따로. 본 녹화 전에 연습 녹화 1번
+2. 2위 후보 정하기(PureGaze, L2CS-Net), GazeTR 제외 여부 결정
+3. 카메라 위치 비교(화면 위 / 눈높이 아래)
+4. 자세 변화 대응: 다시 보정하는 기능이나 고개 움직임 보정 검토
+5. UniGaze-B로 실시간 데모 연결 (GPU 컴퓨터), 떨림 필터 비교
+6. 화면 밖 실제 작업 공간 평가: 눈에서 60cm, 80cm, 1m에 물체를 놓고 측정
