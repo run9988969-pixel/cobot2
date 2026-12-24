@@ -65,7 +65,7 @@
 
 1. **카메라마다 한 번**: `camera_calib.py`로 화각 보정 → `camera_intrinsics.json`
 2. **녹화**: `gaze_record.py --user P0n --head still|free --note "..."` (참가자는 코드로, 얼굴 영상은 동의 후 내부 보관)
-3. **화면 좌표 평가(1·2차)**: `evaluate.py`. 노트북은 `--models mediapipe`, 딥러닝 모델은 녹화를 GPU 컴퓨터로 보내 실행
+3. **화면 좌표 평가(1·2차)**: `evaluate.py`. 노트북은 `--models mediapipe`, 딥러닝 모델은 녹화를 GPU 컴퓨터로 보내 실행. 보정한 카메라면 `--hfov calib`을 붙이면 ETH 모델 3개가 그 카메라의 화각으로 정규화함(결과는 `_hfov` 이름으로 따로 저장)
 4. **시선 벡터 평가(3차)**: `gv_landmarks.py` → `gv_eval.py`. 3번에서 만든 캐시를 읽기만 함
 5. 결과는 `results/`, 해석은 `docs/진행기록_*.md`
 
@@ -76,7 +76,8 @@
 | `camera_intrinsics.json` | 카메라 이름·해상도별 초점거리와 화각 (노트북 내장 웹캠 66.1°, GPU 컴퓨터 내장 웹캠 66.7°) |
 | `results/summary.csv` | 2차 평가 결과 (일부만 평가하면 해당 녹화·모델 줄만 바뀜) |
 | `results/summary_1차_2026-12-23.csv` | 1차 평가 결과 |
-| `results/gaze_vector_eval.csv` | 3차 시선 벡터 평가 결과 (녹화 12개 × 모델 4개 × 화각 66.1°·70°) |
+| `results/gaze_vector_eval.csv` | 3차 시선 벡터 평가 결과 (녹화 12개 × 모델 4개 × 화각 70°·보정 화각, `feat_src`로 계산 방식 구분) |
+| `results/summary_hfov_calib.csv` | ETH 모델 3개를 보정 화각으로 다시 돌린 화면 회귀 결과 (`evaluate.py --hfov calib`) |
 | `docs/진행기록_2026-12-23.md` | 1차: 작업 흐름, 문제와 해결, 결정 사항 |
 | `docs/진행기록_2026-12-24.md` | 2차: 녹화 창 문제, 2차 녹화와 결과, 해석 |
 | `docs/진행기록_2026-12-24_3차.md` | 3차: 카메라 보정, 시선 벡터 평가, 2차 각도 정정 |
