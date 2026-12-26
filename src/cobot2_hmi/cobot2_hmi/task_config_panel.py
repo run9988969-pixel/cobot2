@@ -1,0 +1,186 @@
+"""Wave 1/2 태스크 실행 · 임의 목적지 · 2스텝 Closed-Loop & ROS 2 Dynamic Parameters 설정 패널."""
+
+from __future__ import annotations
+
+import tkinter as tk
+from tkinter import ttk
+from typing import Dict, List, Optional, Tuple
+
+from cobot2_control.robot_tasks import load_zone_config
+from .ros_bridge import HmiRosBridge
+
+
+class TaskAndConfigPanel(ttk.Frame):
+    """Canonical ROS 2 ExecuteTask Action + SetParameters runtime tuning panel."""
+
+    def __init__(self, parent, bridge: HmiRosBridge) -> None:
+        super().__init__(parent, padding=6)
+        self.bridge = bridge
+        self.zone_cfg = load_zone_config()
+        zone_names = sorted(self.zone_cfg.zones.keys()) or ["place_default", "safe_drop", "user_handover"]
+
+        df = ttk.LabelFrame(self, text="배치 · 밀기 목적지 설정 (PLACE_AT / PUSH_SLIDE)", padding=6)
+        df.pack(fill="x", pady=(0, 6))
+
+        self.dest_mode = tk.StringVar(value="zone")
+        r1 = ttk.Frame(df)
+        r1.pack(fill="x", pady=1)
+        ttk.Radiobutton(r1, text="등록 구역:", value="zone", variable=self.dest_mode).pack(side="left")
+        self.zone_var = tk.StringVar(value=zone_names[0])
+        ttk.Combobox(r1, textvariable=self.zone_var, values=zone_names, width=15, state="readonly").pack(side="left", padx=4)
+        ttk.Radiobutton(r1, text="우클릭 3D 지점", value="secondary", variable=self.dest_mode).pack(side="left", padx=6)
+
+        r2 = ttk.Frame(df)
+        r2.pack(fill="x", pady=(3, 0))
+        ttk.Radiobutton(r2, text="직접 좌표:", value="custom_xyz", variable=self.dest_mode).pack(side="left")
+        self.dx = tk.DoubleVar(value=420.0)
+        self.dy = tk.DoubleVar(value=-120.0)
+        self.dz = tk.DoubleVar(value=130.0)
+        for lbl, var in (("X", self.dx), ("Y", self.dy), ("Z", self.dz)):
+            ttk.Label(r2, text=lbl).pack(side="left", padx=(4, 1))
+            ttk.Entry(r2, textvariable=var, width=6).pack(side="left")
+
+        tf = ttk.LabelFrame(self, text="태스크 실행 (Action: /cobot2/execute_task)", padding=6)
+        tf.pack(fill="x", pady=(0, 6))
+
+        ho_row = ttk.Frame(tf)
+        ho_row.pack(fill="x", pady=(0, 4))
+        ttk.Label(ho_row, text="HANDOVER 해제:").pack(side="left")
+        self.release_mode = tk.StringVar(value="force_pull")
+        for m in ("force_pull", "confirm", "immediate"):
+            ttk.Radiobutton(ho_row, text=m, value=m, variable=self.release_mode).pack(side="left", padx=3)
+        self.var_closed_loop = tk.BooleanVar(value=True)
+        ttk.Checkbutton(ho_row, text="2-Step 근접 재관측 ON", variable=self.var_closed_loop).pack(side="right")
+
+        btn_grid = ttk.Frame(tf)
+        btn_grid.pack(fill="x")
+        buttons = [
+            ("관찰자세 (LOOKOUT)", "RETURN_LOOKOUT"),
+            ("전달 (HANDOVER)", "HANDOVER"),
+            ("지정 배치 (PLACE_AT)", "PLACE_AT"),
+            ("물체 위 배치 (PLACE_ON)", "PLACE_ON_OBJECT"),
+            ("트레이 정리 (TIDY)", "TIDY"),
+            ("버튼 누르기 (PRESS)", "PRESS"),
+            ("밀어 옮기기 (PUSH_SLIDE)", "PUSH_SLIDE"),
+        ]
+        for idx, (label, act) in enumerate(buttons):
+            ttk.Button(btn_grid, text=label, width=21, command=lambda a=act: self._send_task(a)).grid(
+                row=idx // 2, column=idx % 2, padx=3, pady=3, sticky="ew"
+            )
+        btn_grid.columnconfigure(0, weight=1)
+        btn_grid.columnconfigure(1, weight=1)
+
+        cf = ttk.LabelFrame(self, text="런타임 ROS 2 Dynamic Parameters (SetParameters 즉시 적용)", padding=6)
+        cf.pack(fill="x", pady=(0, 6))
+
+        self.var_safety_f = tk.DoubleVar(value=20.0)
+        self.var_touch_f = tk.DoubleVar(value=8.0)
+        self.var_grip_f = tk.DoubleVar(value=15.0)
+        self.var_grip_depth = tk.DoubleVar(value=float(self.zone_cfg.grip_depth_mm))
+        self.var_travel_v = tk.DoubleVar(value=40.0)
+        self.var_descend_v = tk.DoubleVar(value=15.0)
+        self.var_manual_guard = tk.BooleanVar(value=True)
+
+        fields = [
+            ("비상 외력 상한 (N):", self.var_safety_f, 5.0, 60.0, 2.0),
+            ("접촉 감지력 touch (N):", self.var_touch_f, 2.0, 25.0, 1.0),
+            ("그리퍼 파지력 grip (N):", self.var_grip_f, 5.0, 40.0, 1.0),
+            ("파지 깊이 grip_depth (mm):", self.var_grip_depth, 10.0, 120.0, 5.0),
+            ("이동 속도 (mm/s):", self.var_travel_v, 10.0, 150.0, 5.0),
+            ("하강 속도 (mm/s):", self.var_descend_v, 5.0, 60.0, 5.0),
+        ]
+        for r, (lbl, var, lo, hi, inc) in enumerate(fields):
+            ttk.Label(cf, text=lbl).grid(row=r, column=0, sticky="w", padx=2, pady=2)
+            ttk.Spinbox(cf, from_=lo, to=hi, increment=inc, width=7, textvariable=var).grid(row=r, column=1, padx=4, pady=2)
+            ttk.Scale(cf, from_=lo, to=hi, variable=var, orient="horizontal", length=145).grid(row=r, column=2, sticky="ew", padx=4)
+        cf.columnconfigure(2, weight=1)
+
+        c_bot = ttk.Frame(cf)
+        c_bot.grid(row=len(fields), column=0, columnspan=3, sticky="ew", pady=(4, 0))
+        ttk.Checkbutton(c_bot, text="수동 조그 외력 가드", variable=self.var_manual_guard).pack(side="left")
+        ttk.Button(c_bot, text="기본값 복원", width=10, command=self._reset_runtime_cfg).pack(side="right", padx=2)
+        ttk.Button(c_bot, text="파라미터 즉시 적용", width=16, command=self._apply_runtime_cfg).pack(side="right", padx=2)
+
+        rf = ttk.LabelFrame(self, text="핸드오버 확인 · Fail-Hold 복구 (Trigger Services)", padding=6)
+        rf.pack(fill="x")
+        r_row = ttk.Frame(rf)
+        r_row.pack(fill="x")
+        ttk.Button(r_row, text="수령 확인 (Confirm)", command=self.bridge.send_confirm).pack(side="left", fill="x", expand=True, padx=2)
+        ttk.Button(r_row, text="안전 배치 복구", command=lambda: self.bridge.call_trigger_async(self.bridge.srv_recover_place, "안전 배치 복구")).pack(side="left", fill="x", expand=True, padx=2)
+        ttk.Button(r_row, text="현재 위치 해제", command=lambda: self.bridge.call_trigger_async(self.bridge.srv_recover_rel, "현재 위치 해제")).pack(side="left", fill="x", expand=True, padx=2)
+        ttk.Button(r_row, text="트레이 초기화", command=lambda: self.bridge.call_trigger_async(self.bridge.srv_reset_tidy, "정리 트레이 초기화")).pack(side="left", fill="x", expand=True, padx=2)
+
+    def _current_constraints_dict(self) -> Dict[str, float]:
+        return {
+            "safety_max_force_n": round(float(self.var_safety_f.get()), 1),
+            "touch_force_n": round(float(self.var_touch_f.get()), 1),
+            "grip_force_n": round(float(self.var_grip_f.get()), 1),
+            "grip_depth_mm": round(float(self.var_grip_depth.get()), 1),
+            "travel_speed_mm_s": round(float(self.var_travel_v.get()), 1),
+            "descend_speed_mm_s": round(float(self.var_descend_v.get()), 1),
+        }
+
+    def _apply_runtime_cfg(self) -> None:
+        cfg: Dict[str, object] = dict(self._current_constraints_dict())
+        cfg["manual_force_guard"] = bool(self.var_manual_guard.get())
+        cfg["enable_closed_loop_refine"] = bool(self.var_closed_loop.get())
+        self.bridge.send_runtime_config(cfg)
+
+    def _reset_runtime_cfg(self) -> None:
+        self.var_safety_f.set(20.0)
+        self.var_touch_f.set(8.0)
+        self.var_grip_f.set(15.0)
+        self.var_grip_depth.set(float(self.zone_cfg.grip_depth_mm))
+        self.var_travel_v.set(40.0)
+        self.var_descend_v.set(15.0)
+        self.var_manual_guard.set(True)
+        self.var_closed_loop.set(True)
+        self._apply_runtime_cfg()
+
+    def _build_destination(self, secondary) -> Tuple[str, Optional[List[float]]]:
+        mode = self.dest_mode.get()
+        if mode == "zone":
+            return self.zone_var.get(), None
+        if mode == "secondary":
+            if secondary is None or not secondary.base_mm:
+                return "", None
+            b = secondary.base_mm
+            return "", [b[0], b[1], b[2], 0.0, 180.0, 0.0]
+        return "", [float(self.dx.get()), float(self.dy.get()), float(self.dz.get()), 0.0, 180.0, 0.0]
+
+    def _send_task(self, action: str) -> None:
+        with self.bridge.lock:
+            t1 = self.bridge.primary_target
+            t2 = self.bridge.secondary_target
+
+        if action != "RETURN_LOOKOUT" and (t1 is None or not t1.grasp_ok):
+            self.bridge.log("WARN", f"{action}: 먼저 카메라 영상에서 물체를 클릭하거나 수동 타깃을 적용하세요.")
+            return
+
+        dest_zone = ""
+        dest_pose = None
+        support = None
+        if action in ("PLACE_AT", "PUSH_SLIDE"):
+            dest_zone, dest_pose = self._build_destination(t2)
+            if not dest_zone and dest_pose is None:
+                self.bridge.log("WARN", f"{action}: 목적지가 비어 있습니다(우클릭 3D 지점 또는 구역/좌표 선택).")
+                return
+        elif action == "PLACE_ON_OBJECT":
+            if t2 is None or not t2.grasp_ok:
+                self.bridge.log("WARN", "PLACE_ON_OBJECT: 받침대 물체를 우클릭해 2차 목표로 먼저 지정하세요.")
+                return
+            support = t2
+
+        c = self._current_constraints_dict()
+        self.bridge.send_task_goal(
+            task_id=self.bridge.next_id(action.lower()),
+            action=action,
+            target=None if action == "RETURN_LOOKOUT" else t1,
+            secondary=support,
+            destination_zone=dest_zone,
+            destination_pose_mm=dest_pose,
+            release_mode=self.release_mode.get(),
+            constraints=c,
+            enable_closed_loop_refine=bool(self.var_closed_loop.get()),
+        )
+        self.bridge.log("INFO", f"ExecuteTask Action 전송: {action} (2-step={self.var_closed_loop.get()}, safety={c['safety_max_force_n']}N)")

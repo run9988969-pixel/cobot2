@@ -1,0 +1,627 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>cobot2 시각적 사용 설명서 (Gazebo · 실기 · HMI · 6-DoF · 조그)</title>
+  <style>
+    :root {
+      --bg: #0d1117;
+      --surface: #161b22;
+      --surface-2: #1c222b;
+      --border: #30363d;
+      --text: #e6edf3;
+      --muted: #9aa5b1;
+      --accent: #58a6ff;
+      --green: #3fb950;
+      --amber: #d29922;
+      --red: #f85149;
+      --purple: #bc8cff;
+      --cyan: #39c5cf;
+      --code-bg: #0b0f14;
+    }
+    * { box-sizing: border-box; }
+    html { scroll-behavior: smooth; }
+    body {
+      margin: 0;
+      font-family: -apple-system, BlinkMacSystemFont, "Pretendard", "Noto Sans KR", "Segoe UI", sans-serif;
+      background: var(--bg);
+      color: var(--text);
+      line-height: 1.68;
+      font-size: 15px;
+    }
+    .layout { display: grid; grid-template-columns: 270px 1fr; min-height: 100vh; }
+    nav.sidebar {
+      position: sticky; top: 0; height: 100vh; overflow-y: auto;
+      background: var(--surface); border-right: 1px solid var(--border); padding: 20px 16px;
+    }
+    nav.sidebar .brand { font-size: 18px; font-weight: 800; color: var(--accent); }
+    nav.sidebar .sub { font-size: 12px; color: var(--muted); margin-bottom: 14px; }
+    nav.sidebar h2 { font-size: 11.5px; color: var(--muted); letter-spacing: 0.05em; margin: 18px 0 6px; }
+    nav.sidebar a {
+      display: block; padding: 6px 10px; margin: 2px 0; border-radius: 6px;
+      color: var(--text); text-decoration: none; font-size: 13.5px;
+    }
+    nav.sidebar a:hover { background: var(--surface-2); color: var(--accent); }
+    .pill {
+      display: inline-block; font-size: 11px; padding: 1px 6px; border-radius: 10px;
+      background: rgba(88,166,255,0.16); color: var(--accent); margin-right: 6px; font-weight: 700;
+    }
+    main { padding: 34px 44px 90px; max-width: 1140px; }
+    header.hero {
+      background: linear-gradient(135deg, #161b22 0%, #12283d 100%);
+      border: 1px solid var(--border); border-radius: 14px; padding: 26px 30px; margin-bottom: 28px;
+    }
+    header.hero h1 { margin: 0 0 8px; font-size: 26px; }
+    header.hero p { margin: 0 0 12px; color: var(--muted); }
+    .chips { display: flex; flex-wrap: wrap; gap: 8px; }
+    .chip {
+      background: rgba(255,255,255,0.06); border: 1px solid var(--border);
+      border-radius: 999px; padding: 3px 11px; font-size: 12.5px;
+    }
+    section { margin-bottom: 38px; }
+    h2.sec {
+      font-size: 21px; margin: 0 0 14px; padding-bottom: 8px;
+      border-bottom: 2px solid var(--border);
+    }
+    h3 { font-size: 16px; margin: 16px 0 8px; color: var(--cyan); }
+    .card {
+      background: var(--surface); border: 1px solid var(--border);
+      border-radius: 12px; padding: 18px 20px; margin-bottom: 14px;
+    }
+    .grid-2 { display: grid; grid-template-columns: 1fr 1fr; gap: 14px; }
+    .grid-3 { display: grid; grid-template-columns: repeat(3, 1fr); gap: 12px; }
+    .cmd-box {
+      position: relative; background: var(--code-bg); border: 1px solid var(--border);
+      border-radius: 8px; padding: 12px 14px; margin: 8px 0; overflow-x: auto;
+      font-family: "JetBrains Mono", "Fira Code", Consolas, monospace; font-size: 12.6px; color: #d2e0ef;
+    }
+    .cmd-label { font-size: 11.5px; color: var(--accent); font-weight: 700; margin-bottom: 4px; display: block; }
+    .copy-btn {
+      position: absolute; top: 8px; right: 8px;
+      background: var(--surface-2); color: var(--text); border: 1px solid var(--border);
+      border-radius: 6px; padding: 3px 8px; font-size: 11.5px; cursor: pointer;
+    }
+    .copy-btn:hover { border-color: var(--accent); color: var(--accent); }
+    .note {
+      border-left: 4px solid var(--accent); background: rgba(88,166,255,0.08);
+      padding: 12px 16px; border-radius: 0 8px 8px 0; margin: 10px 0; font-size: 13.8px;
+    }
+    .warn {
+      border-left: 4px solid var(--amber); background: rgba(210,153,34,0.09);
+      padding: 12px 16px; border-radius: 0 8px 8px 0; margin: 10px 0; font-size: 13.8px;
+    }
+    .danger {
+      border-left: 4px solid var(--red); background: rgba(248,81,73,0.09);
+      padding: 12px 16px; border-radius: 0 8px 8px 0; margin: 10px 0; font-size: 13.8px;
+    }
+    .kbd {
+      display: inline-flex; align-items: center; justify-content: center;
+      min-width: 46px; height: 42px; padding: 0 8px; margin: 3px;
+      border-radius: 8px; background: var(--surface-2); border: 1px solid #4d5560;
+      border-bottom: 3px solid #2b313a; font-weight: 700; font-size: 13px; color: var(--text);
+      flex-direction: column; line-height: 1.1;
+    }
+    .kbd small { font-size: 9.5px; color: var(--muted); font-weight: 500; }
+    .kbd.move { border-color: rgba(88,166,255,0.55); }
+    .kbd.rot { border-color: rgba(255,169,77,0.65); }
+    .kbd.stop { border-color: rgba(248,81,73,0.75); background: rgba(248,81,73,0.16); min-width: 112px; }
+    table { width: 100%; border-collapse: collapse; margin: 10px 0; font-size: 13.5px; }
+    th, td { border: 1px solid var(--border); padding: 8px 10px; text-align: left; vertical-align: top; }
+    th { background: var(--surface-2); color: var(--accent); font-weight: 700; }
+    code {
+      background: var(--code-bg); border: 1px solid var(--border);
+      padding: 1px 5px; border-radius: 4px; font-size: 12.6px; color: #ffa657;
+    }
+    .badge {
+      display: inline-block; padding: 2px 8px; border-radius: 999px; font-size: 11.5px; font-weight: 700;
+    }
+    .b-ok { background: rgba(63,185,80,0.18); color: var(--green); }
+    .b-hold { background: rgba(210,153,34,0.18); color: var(--amber); }
+    .b-local { background: rgba(248,81,73,0.18); color: var(--red); }
+    .svg-wrap {
+      background: var(--code-bg); border: 1px solid var(--border);
+      border-radius: 10px; padding: 12px; text-align: center;
+    }
+    .svg-wrap svg { max-width: 100%; height: auto; }
+    .tab-bar { display: flex; gap: 8px; margin-bottom: 10px; }
+    .tab-btn {
+      background: var(--surface-2); color: var(--text); border: 1px solid var(--border);
+      border-radius: 8px; padding: 7px 14px; font-size: 13.5px; font-weight: 700; cursor: pointer;
+    }
+    .tab-btn.active { background: rgba(88,166,255,0.2); border-color: var(--accent); color: var(--accent); }
+    .tab-pane { display: none; }
+    .tab-pane.active { display: block; }
+    @media (max-width: 960px) {
+      .layout { grid-template-columns: 1fr; }
+      nav.sidebar { position: static; height: auto; border-right: none; border-bottom: 1px solid var(--border); }
+      main { padding: 20px; }
+      .grid-2, .grid-3 { grid-template-columns: 1fr; }
+    }
+  </style>
+</head>
+<body>
+<div class="layout">
+  <nav class="sidebar">
+    <div class="brand">cobot2 사용 설명서</div>
+    <div class="sub">M0609 + RG2 + D435i 시각 가이드</div>
+
+    <h2>시작하기</h2>
+    <a href="#arch"><span class="pill">1</span>전체 구조 한눈에 보기</a>
+    <a href="#launch"><span class="pill">2</span>Gazebo · 실기 실행 명령</a>
+
+    <h2>HMI 조작 가이드</h2>
+    <a href="#jog"><span class="pill">3</span>수동 조그 · WASD · 3D 트랙패드</a>
+    <a href="#grasp6dof"><span class="pill">4</span>6-DoF 반구 다이얼 · Zg 높이 바</a>
+    <a href="#perception"><span class="pill">5</span>3D 단차 분리 & Self-Filter 전환</a>
+
+    <h2>안전 · 복구 · 실기</h2>
+    <a href="#force"><span class="pill">6</span>외력 상한 · PRESS · Fail-Hold 복구</a>
+    <a href="#realhw"><span class="pill">7</span>실기 캘리브레이션 도우미 6단계</a>
+
+    <h2>협업 · 정리</h2>
+    <a href="#github"><span class="pill">8</span>GitHub 공유 가능 항목 분류표</a>
+    <a href="#troubleshoot"><span class="pill">9</span>자주 겪는 증상 & 즉시 해결</a>
+  </nav>
+
+  <main>
+    <header class="hero">
+      <h1>cobot2 시각적 사용 설명서</h1>
+      <p>
+        표준 ROS 2 5개 패키지 전환, <strong>3D 깊이 단차 물체 분리(Exp 02)</strong>, <strong>URDF 메쉬 Self-Filter(Exp 01)</strong>,
+        <strong>짐벌 락 없는 TCP 3축 행렬 조그 · 3D 트랙패드</strong>, <strong>HMI 6-DoF 반구 다이얼 &amp; 측면 Zg 바</strong>,
+        그리고 <strong>대화형 실기 캘리브레이션 도우미</strong>의 핵심 원리와 실제 조작법을 그림으로 정리했습니다.
+      </p>
+      <div class="chips">
+        <span class="chip">대상: 두산 M0609 · OnRobot RG2 · RealSense D435i</span>
+        <span class="chip">환경: Ubuntu 24.04 · ROS 2 Jazzy · Gazebo Harmonic</span>
+      </div>
+    </header>
+
+    <!-- 1. ARCHITECTURE -->
+    <section id="arch">
+      <h2 class="sec">1. 전체 구조 한눈에 보기 (3-계층 표준 ROS 2 분리)</h2>
+      <p>
+        이제 HMI 화면은 로봇 드라이버나 카메라를 직접 건드리지 않습니다. 모든 명령·상태·파라미터는
+        <strong>인식 노드(<code>cobot2_perception</code>) ↔ 단일 제어권 노드(<code>cobot2_control</code>) ↔ 경량 HMI(<code>cobot2_hmi</code>)</strong>
+        사이의 표준 ROS 2 인터페이스(<code>cobot2_msgs</code>)로만 오갑니다.
+      </p>
+      <div class="svg-wrap">
+        <svg viewBox="0 0 920 250" xmlns="http://www.w3.org/2000/svg" role="img" aria-label="3계층 ROS 2 아키텍처 다이어그램">
+          <defs>
+            <marker id="arr" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+              <path d="M 0 0 L 10 5 L 0 10 z" fill="#58a6ff"/>
+            </marker>
+            <marker id="arrG" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+              <path d="M 0 0 L 10 5 L 0 10 z" fill="#3fb950"/>
+            </marker>
+          </defs>
+          <!-- Layer 1: HW / Sim -->
+          <rect x="20" y="30" width="200" height="190" rx="12" fill="#161b22" stroke="#39c5cf" stroke-width="2"/>
+          <text x="120" y="56" text-anchor="middle" fill="#39c5cf" font-weight="700" font-size="14">실기 또는 Gazebo</text>
+          <rect x="38" y="72" width="164" height="36" rx="7" fill="#1c222b" stroke="#30363d"/>
+          <text x="120" y="95" text-anchor="middle" fill="#e6edf3" font-size="12">M0609 (dsr_controller2)</text>
+          <rect x="38" y="118" width="164" height="36" rx="7" fill="#1c222b" stroke="#30363d"/>
+          <text x="120" y="141" text-anchor="middle" fill="#e6edf3" font-size="12">RG2 (/onrobot/*)</text>
+          <rect x="38" y="164" width="164" height="36" rx="7" fill="#1c222b" stroke="#30363d"/>
+          <text x="120" y="187" text-anchor="middle" fill="#e6edf3" font-size="12">D435i RGB-D + /tf</text>
+
+          <!-- Layer 2: Perception & Control -->
+          <rect x="300" y="25" width="290" height="90" rx="12" fill="#161b22" stroke="#bc8cff" stroke-width="2"/>
+          <text x="445" y="50" text-anchor="middle" fill="#bc8cff" font-weight="700" font-size="14">cobot2_perception (인식)</text>
+          <text x="445" y="72" text-anchor="middle" fill="#e6edf3" font-size="11.5">• 3D 깊이 단차 14mm 분리 (Exp 02)</text>
+          <text x="445" y="90" text-anchor="middle" fill="#e6edf3" font-size="11.5">• URDF 7링크 STL Self-Filter (Exp 01)</text>
+          <text x="445" y="106" text-anchor="middle" fill="#9aa5b1" font-size="10.8">/cobot2/estimate_grasp · /refine_grasp</text>
+
+          <rect x="300" y="135" width="290" height="90" rx="12" fill="#161b22" stroke="#3fb950" stroke-width="2"/>
+          <text x="445" y="160" text-anchor="middle" fill="#3fb950" font-weight="700" font-size="14">cobot2_control (단일 제어권)</text>
+          <text x="445" y="182" text-anchor="middle" fill="#e6edf3" font-size="11.5">• 2스텝 Closed-Loop · Fail-Hold 복구</text>
+          <text x="445" y="200" text-anchor="middle" fill="#e6edf3" font-size="11.5">• TCP/Base 회전행렬 조그 · bag/ MCAP</text>
+          <text x="445" y="216" text-anchor="middle" fill="#9aa5b1" font-size="10.8">/cobot2/execute_task · /manual_move</text>
+
+          <!-- Layer 3: HMI & Assistant -->
+          <rect x="675" y="30" width="225" height="190" rx="12" fill="#161b22" stroke="#58a6ff" stroke-width="2"/>
+          <text x="787" y="56" text-anchor="middle" fill="#58a6ff" font-weight="700" font-size="14">운영 도구 (HMI / CLI)</text>
+          <rect x="693" y="72" width="189" height="44" rx="7" fill="#1c222b" stroke="#30363d"/>
+          <text x="787" y="92" text-anchor="middle" fill="#e6edf3" font-size="12" font-weight="700">cobot2_hmi</text>
+          <text x="787" y="108" text-anchor="middle" fill="#9aa5b1" font-size="10.5">6-DoF 다이얼 · 트랙패드 · 외력</text>
+          <rect x="693" y="126" width="189" height="40" rx="7" fill="#1c222b" stroke="#30363d"/>
+          <text x="787" y="150" text-anchor="middle" fill="#e6edf3" font-size="12">real_hw_assistant (점검·보정)</text>
+          <rect x="693" y="176" width="189" height="32" rx="7" fill="#1c222b" stroke="#30363d"/>
+          <text x="787" y="196" text-anchor="middle" fill="#e6edf3" font-size="11.5">RViz2 (self_filter_debug.rviz)</text>
+
+          <!-- Arrows -->
+          <line x1="220" y1="180" x2="298" y2="75" stroke="#58a6ff" stroke-width="2" marker-end="url(#arr)"/>
+          <line x1="220" y1="100" x2="298" y2="175" stroke="#3fb950" stroke-width="2" marker-end="url(#arrG)"/>
+          <line x1="445" y1="135" x2="445" y2="117" stroke="#58a6ff" stroke-width="2" marker-end="url(#arr)"/>
+          <text x="453" y="129" fill="#58a6ff" font-size="10">Pre-grasp 재관측</text>
+          <line x1="675" y1="88" x2="592" y2="72" stroke="#58a6ff" stroke-width="2" marker-end="url(#arr)"/>
+          <line x1="675" y1="155" x2="592" y2="178" stroke="#3fb950" stroke-width="2" marker-end="url(#arrG)"/>
+        </svg>
+      </div>
+      <div class="note">
+        <strong>왜 이렇게 나눴나?</strong> 실기에서는 로봇(4060 PC)에 브링업+제어 노드를 띄우고, 노트북에서는 HMI나 세그멘테이션만 따로 띄울 수 있습니다.
+        또한 <code>m0609_rg2_bringup</code>의 RealSense 해상도(<code>1280×720</code>)와 Gazebo(<code>640×480</code>)를 코드 수정 없이 동일하게 처리합니다.
+      </div>
+    </section>
+
+    <!-- 2. LAUNCH -->
+    <section id="launch">
+      <h2 class="sec">2. 실행 방법 (Gazebo vs 실기 탭 전환)</h2>
+      <div class="tab-bar">
+        <button class="tab-btn active" onclick="showTab('gazebo', this)">Gazebo 실물리 시뮬레이션</button>
+        <button class="tab-btn" onclick="showTab('real', this)">실기 (M0609 + RG2 + D435i)</button>
+      </div>
+
+      <div id="tab-gazebo" class="tab-pane active card">
+        <div class="warn">
+          코드 수정 후에는 기존에 열려 있던 Gazebo/HMI 터미널을 <code>Ctrl+C</code>로 닫고 다시 띄워야 새 코드(3D 단차 분리·트랙패드·6-DoF 다이얼·복구 외력상한 수정)가 메모리에 반영됩니다.
+        </div>
+        <div class="cmd-box">
+          <span class="cmd-label">터미널 1 — Gazebo Harmonic + RViz2 Self-Filter + MCAP 녹화</span>
+          <button class="copy-btn" onclick="copyCmd(this)">복사</button>
+source scripts/ros_env.sh local
+ros2 launch cobot2_sim cobot2_gazebo.launch.py \
+  rviz:=true rviz_config:=config/rviz/self_filter_debug.rviz record_bag:=true
+        </div>
+        <div class="cmd-box">
+          <span class="cmd-label">터미널 2 — 무동작 프리플라이트 감사 (로봇 안 움직임, 한글 설명 출력)</span>
+          <button class="copy-btn" onclick="copyCmd(this)">복사</button>
+source scripts/ros_env.sh local
+ros2 run cobot2_control real_hw_assistant --check-only
+        </div>
+        <div class="cmd-box">
+          <span class="cmd-label">터미널 3 — 업그레이드된 HMI 콘솔</span>
+          <button class="copy-btn" onclick="copyCmd(this)">복사</button>
+source scripts/ros_env.sh local
+ros2 run cobot2_hmi cobot2_hmi
+        </div>
+      </div>
+
+      <div id="tab-real" class="tab-pane card">
+        <div class="danger">
+          <strong>실기 안전 전제:</strong> 물리 비상정지(E-Stop) 버튼을 손에 쥔 상태에서 진행하고, 반드시 <code>real_hw_assistant</code>로 TCP(<code>GripperDA_v2, 222 mm</code>)와 작업대 높이(<code>floor_z_mm</code>)를 먼저 확인한 뒤 HMI에서 태스크를 실행하세요.
+        </div>
+        <div class="cmd-box">
+          <span class="cmd-label">터미널 1 — 실기 브링업 (4060 PC, cobot2_ws)</span>
+          <button class="copy-btn" onclick="copyCmd(this)">복사</button>
+source /opt/ros/jazzy/setup.bash && source ~/cobot2_ws/install/setup.bash
+ros2 launch m0609_rg2_bringup bringup.launch.py \
+  mode:=real host:=&lt;로봇_IP&gt; rt_host:=&lt;RT_IP&gt; camera:=true
+        </div>
+        <div class="cmd-box">
+          <span class="cmd-label">터미널 2 — cobot2 실기 앱 노드 (가상 스텁 없음)</span>
+          <button class="copy-btn" onclick="copyCmd(this)">복사</button>
+source /opt/ros/jazzy/setup.bash && source ~/cobot2_ws/install/setup.bash && source install/setup.bash
+ros2 launch cobot2_control cobot2_real_app.launch.py record_bag:=true bag_profile:=debug
+        </div>
+        <div class="cmd-box">
+          <span class="cmd-label">터미널 3 — 대화형 실기 점검 · 캘리브레이션 도우미</span>
+          <button class="copy-btn" onclick="copyCmd(this)">복사</button>
+source /opt/ros/jazzy/setup.bash && source ~/cobot2_ws/install/setup.bash && source install/setup.bash
+ros2 run cobot2_control real_hw_assistant --check-only   # 먼저 무동작 감사
+ros2 run cobot2_control real_hw_assistant                # 이어서 대화형 보정
+        </div>
+        <div class="cmd-box">
+          <span class="cmd-label">터미널 4 — HMI 콘솔</span>
+          <button class="copy-btn" onclick="copyCmd(this)">복사</button>
+source /opt/ros/jazzy/setup.bash && source ~/cobot2_ws/install/setup.bash && source install/setup.bash
+ros2 run cobot2_hmi cobot2_hmi
+        </div>
+        <p style="font-size:13px; color:var(--muted); margin:6px 0 0;">
+          ※ 100 Hz RT 토픽을 켜고 싶으면 <code>config/real_hw/dsr_rt_override.yaml</code>을 적용하세요. 꺼져 있어도 1 Hz <code>get_tool_force()</code> 폴백으로 외력 모니터·안전 정지는 정상 동작합니다.
+        </p>
+      </div>
+    </section>
+
+    <!-- 3. MANUAL JOG -->
+    <section id="jog">
+      <h2 class="sec">3. 수동 조그 · WASD 키보드 · 3D 트랙패드 사용법</h2>
+      <div class="grid-2">
+        <div class="card">
+          <h3>TCP(그리퍼 기준) vs Base(바닥 기준)</h3>
+          <div class="svg-wrap">
+            <svg viewBox="0 0 380 185" xmlns="http://www.w3.org/2000/svg">
+              <!-- Base -->
+              <rect x="26" y="135" width="90" height="22" rx="4" fill="#30363d"/>
+              <text x="71" y="150" text-anchor="middle" fill="#e6edf3" font-size="11">base_link</text>
+              <line x1="71" y1="135" x2="71" y2="75" stroke="#58a6ff" stroke-width="2.5"/>
+              <text x="71" y="67" text-anchor="middle" fill="#58a6ff" font-size="11" font-weight="700">+Z 위쪽</text>
+              <line x1="71" y1="135" x2="132" y2="135" stroke="#ff6b6b" stroke-width="2.5"/>
+              <text x="150" y="139" fill="#ff6b6b" font-size="11" font-weight="700">+X 앞</text>
+              <text x="90" y="176" text-anchor="middle" fill="#9aa5b1" font-size="11">Base: 로봇 바닥 고정 축</text>
+
+              <!-- Divider -->
+              <line x1="190" y1="20" x2="190" y2="170" stroke="#30363d" stroke-dasharray="4"/>
+
+              <!-- TCP -->
+              <rect x="256" y="34" width="60" height="22" rx="4" fill="#39c5cf" fill-opacity="0.25" stroke="#39c5cf"/>
+              <rect x="260" y="56" width="12" height="34" rx="2" fill="#39c5cf"/>
+              <rect x="300" y="56" width="12" height="34" rx="2" fill="#39c5cf"/>
+              <circle cx="286" cy="94" r="4.5" fill="#ffd43b"/>
+              <line x1="286" y1="94" x2="286" y2="146" stroke="#3fb950" stroke-width="2.5"/>
+              <text x="286" y="160" text-anchor="middle" fill="#3fb950" font-size="11" font-weight="700">TCP +Z (접근 방향)</text>
+              <line x1="286" y1="94" x2="346" y2="94" stroke="#ffa94d" stroke-width="2.5"/>
+              <text x="355" y="98" fill="#ffa94d" font-size="10.5" font-weight="700">Rx</text>
+              <text x="286" y="22" text-anchor="middle" fill="#9aa5b1" font-size="11">TCP(기본): 손가락 끝 회전행렬 기준</text>
+            </svg>
+          </div>
+          <p style="font-size:13.3px; margin:8px 0 0;">
+            기존에는 두산 ZYZ 오일러 각에 숫자를 그냥 더해 수직 자세(<code>ry=180°</code>)에서 <strong>짐벌 락</strong>이 걸렸습니다.
+            지금은 <strong>3×3 회전행렬 합성</strong>으로 바뀌어 모든 자세에서 3축(<code>Rx/Ry/Rz</code>)이 서로 직교하게 깔끔히 돕니다.
+          </p>
+        </div>
+
+        <div class="card">
+          <h3>키보드 조작 맵 (체크박스 ON 필수)</h3>
+          <p style="font-size:13px; color:var(--muted); margin:0 0 8px;">
+            실수 방지용으로 <strong>[키보드/트랙패드 조그 ON]</strong> 체크박스를 켠 뒤 사용하세요. 숫자 입력창을 편집할 때는 키보드 조그가 자동 차단됩니다.
+          </p>
+          <div style="text-align:center;">
+            <div>
+              <span class="kbd rot">Q<small>Rz −</small></span>
+              <span class="kbd move">W<small>+X 전진</small></span>
+              <span class="kbd rot">E<small>Rz +</small></span>
+              <span style="display:inline-block; width:16px;"></span>
+              <span class="kbd move">R<small>+Z</small></span>
+            </div>
+            <div>
+              <span class="kbd move">A<small>+Y 좌</small></span>
+              <span class="kbd move">S<small>−X 후진</small></span>
+              <span class="kbd move">D<small>−Y 우</small></span>
+              <span style="display:inline-block; width:16px;"></span>
+              <span class="kbd move">F<small>−Z</small></span>
+            </div>
+            <div style="margin-top:6px;">
+              <span class="kbd stop">Space / Esc<small>즉시 정지 (STOP)</small></span>
+            </div>
+          </div>
+          <p style="font-size:12.6px; color:var(--muted); margin:8px 0 0;">
+            ※ 로봇이 이동 중일 때 키를 연타해도 명령이 쌓여 폭주하지 않도록 <code>drop_if_busy</code> 가드가 자동 작동합니다.
+          </p>
+        </div>
+      </div>
+
+      <div class="card">
+        <h3>3D 트랙패드 마우스 제스처 (2D 마우스로 3축 회전하는 법)</h3>
+        <div class="grid-3">
+          <div style="background:var(--surface-2); padding:12px 14px; border-radius:9px; border:1px solid rgba(88,166,255,0.4);">
+            <strong style="color:var(--accent);">① 좌클릭 드래그 → XY 이동</strong><br/>
+            <span style="font-size:13px; color:var(--muted);">위/아래 = <code>±X</code>, 좌/우 = <code>±Y</code><br/>1 px = 0.6 mm (최대 ±60 mm)</span>
+          </div>
+          <div style="background:var(--surface-2); padding:12px 14px; border-radius:9px; border:1px solid rgba(255,169,77,0.5);">
+            <strong style="color:#ffa94d;">② 우클릭 드래그 → 2축 회전</strong><br/>
+            <span style="font-size:13px; color:var(--muted);">기본(<code>Rx·Ry + 휠 Rz</code>): 위/아래=<code>Rx</code>, 좌/우=<code>Ry</code><br/>전환(<code>Ry·Rz + 휠 Rx</code>): 위/아래=<code>Ry</code>, 좌/우=<code>Rz</code></span>
+          </div>
+          <div style="background:var(--surface-2); padding:12px 14px; border-radius:9px; border:1px solid rgba(63,185,80,0.5);">
+            <strong style="color:var(--green);">③ 마우스 휠 → 제3축 회전</strong><br/>
+            <span style="font-size:13px; color:var(--muted);">드래그에 안 쓴 나머지 1축을 돌립니다.<br/><strong>120 ms 디바운스 누적</strong> 후 1회 전송해 떨림 방지</span>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- 4. 6-DOF WIDGETS -->
+    <section id="grasp6dof">
+      <h2 class="sec">4. HMI 6-DoF 반구 나침반 다이얼 &amp; 측면 높이(Zg) 바</h2>
+      <div class="grid-2">
+        <div class="card">
+          <h3>반구 나침반 다이얼 (접근 기울기 · 방위각)</h3>
+          <div class="svg-wrap">
+            <svg viewBox="0 0 260 190" xmlns="http://www.w3.org/2000/svg">
+              <circle cx="130" cy="95" r="72" fill="#1c222b" stroke="#58a6ff" stroke-width="2"/>
+              <circle cx="130" cy="95" r="46" fill="none" stroke="#30363d" stroke-dasharray="4"/>
+              <circle cx="130" cy="95" r="22" fill="none" stroke="#30363d" stroke-dasharray="4"/>
+              <line x1="58" y1="95" x2="202" y2="95" stroke="#30363d"/>
+              <line x1="130" y1="23" x2="130" y2="167" stroke="#30363d"/>
+              <text x="130" y="16" text-anchor="middle" fill="#9aa5b1" font-size="11">+X 방향</text>
+              <text x="220" y="99" fill="#9aa5b1" font-size="11">−Y</text>
+              <text x="36" y="99" fill="#9aa5b1" font-size="11">+Y</text>
+              <!-- Center 0 -->
+              <circle cx="130" cy="95" r="4" fill="#3fb950"/>
+              <text x="130" y="111" text-anchor="middle" fill="#3fb950" font-size="10">0° 수직</text>
+              <!-- Sample tilted dot -->
+              <line x1="130" y1="95" x2="168" y2="62" stroke="#bc8cff" stroke-width="2.5"/>
+              <circle cx="168" cy="62" r="7" fill="#bc8cff"/>
+              <text x="195" y="54" fill="#bc8cff" font-size="10.5" font-weight="700">사선 35°</text>
+              <text x="130" y="182" text-anchor="middle" fill="#9aa5b1" font-size="11">가장자리 = 측면 85° (수평 접근)</text>
+            </svg>
+          </div>
+          <ul style="font-size:13.2px; margin:8px 0 0; padding-left:18px;">
+            <li>원 안을 <strong>클릭/드래그</strong>하거나 프리셋 버튼(<code>수직 0°</code> / <code>사선 35°</code> / <code>측면 85°</code>)을 누르면 접근 방향이 바뀝니다.</li>
+            <li>카메라 화면(<code>/cobot2/grasp_overlay</code>)의 <strong>분홍색 3D 화살표</strong>로 실제 진입 방향을 즉시 확인할 수 있습니다.</li>
+            <li><code>실기 1280×720</code> 영상도 캔버스(<code>640×440</code>)에서 클릭하면 원본 좌표로 자동 역변환됩니다.</li>
+          </ul>
+        </div>
+
+        <div class="card">
+          <h3>측면 높이 바 (<code>Zg</code>) &amp; 조작 요약</h3>
+          <div class="svg-wrap">
+            <svg viewBox="0 0 260 190" xmlns="http://www.w3.org/2000/svg">
+              <!-- Table -->
+              <rect x="20" y="152" width="220" height="12" fill="#4d4436"/>
+              <text x="130" y="178" text-anchor="middle" fill="#9aa5b1" font-size="11">작업대 바닥 (floor_z_mm ≈ 99 mm)</text>
+              <!-- Object -->
+              <rect x="95" y="62" width="60" height="90" rx="5" fill="#d29922" fill-opacity="0.35" stroke="#d29922" stroke-width="2"/>
+              <text x="125" y="54" text-anchor="middle" fill="#ffd43b" font-size="11">상면 Z_top</text>
+              <!-- Zg slider line -->
+              <line x1="65" y1="98" x2="205" y2="98" stroke="#39c5cf" stroke-width="3"/>
+              <circle cx="195" cy="98" r="7" fill="#39c5cf"/>
+              <text x="218" y="102" fill="#39c5cf" font-size="11" font-weight="700">Zg</text>
+              <text x="58" y="102" text-anchor="end" fill="#39c5cf" font-size="10">집기</text>
+              <text x="58" y="114" text-anchor="end" fill="#39c5cf" font-size="10">높이</text>
+            </svg>
+          </div>
+          <table>
+            <thead><tr><th>마우스 동작</th><th>역할</th></tr></thead>
+            <tbody>
+              <tr><td><strong>좌클릭</strong></td><td>주 타깃 선택 (3D 깊이 단차 분리로 뒷 물체 배제)</td></tr>
+              <tr><td><strong>좌 드래그</strong></td><td>양쪽 손가락 위치·각도·폭 수동 직접 지정</td></tr>
+              <tr><td><strong>우클릭</strong></td><td>2차 목표/배치/받침대 지점 지정</td></tr>
+              <tr><td><strong>초기화</strong></td><td><code>EstimateGrasp(mode="clear")</code>로 타깃·오버레이 삭제</td></tr>
+            </tbody>
+          </table>
+        </div>
+      </div>
+    </section>
+
+    <!-- 5. PERCEPTION -->
+    <section id="perception">
+      <h2 class="sec">5. 3D 깊이 단차 분리(Exp 02) &amp; URDF Self-Filter(Exp 01)</h2>
+      <div class="grid-2">
+        <div class="card">
+          <h3>Exp 02 — 주황 약통 vs 뒤쪽 스위치 패널 분리</h3>
+          <p style="font-size:13px; color:var(--muted); margin:0 0 8px;">
+            외부 세그멘테이션을 안 켜도 픽셀 인접 3D 거리(<code>≤ 14 mm</code>)가 끊어지는 절벽에서 뒷 물체를 자동 분리합니다.
+            배경 오염율 <strong>53.55% → 0.0%</strong>, 중심 오차 <strong>34.71 → 0.13 mm</strong>.
+          </p>
+          <img src="experiments/exp02_rgbd_3d_depth_edge_segmentation/comparison_slide.png" alt="Exp 02 비교 슬라이드" style="width:100%; border-radius:8px; border:1px solid var(--border);" />
+        </div>
+        <div class="card">
+          <h3>Exp 01 — URDF 7개 링크 STL Self-Filter</h3>
+          <p style="font-size:13px; color:var(--muted); margin:0 0 8px;">
+            2스텝 근접 재관측(<code>RefineGrasp</code>) 시 실시간 <code>/tf</code>와 실제 RG2 충돌 메쉬로 자기 손가락만 정밀 제거합니다.
+            측면 파지 손가락 누수 <strong>33.29% → 0.0%</strong>.
+          </p>
+          <img src="experiments/exp01_self_filter_zslice_vs_urdf_mesh/comparison_slide.png" alt="Exp 01 비교 슬라이드" style="width:100%; border-radius:8px; border:1px solid var(--border);" />
+        </div>
+      </div>
+      <div class="cmd-box">
+        <span class="cmd-label">실행 중 실시간 A/B 전환 (Before ↔ After 바로 비교)</span>
+        <button class="copy-btn" onclick="copyCmd(this)">복사</button>
+ros2 param set /cobot2_grasp_estimator depth_edge_jump_m 0.0       # Exp 02 Before (2D 이진 연결 성분)
+ros2 param set /cobot2_grasp_estimator depth_edge_jump_m 0.014     # Exp 02 After  (3D 14mm 단차 분리)
+ros2 param set /cobot2_grasp_estimator self_filter_mode z_slice    # Exp 01 Before (단순 높이 절단)
+ros2 param set /cobot2_grasp_estimator self_filter_mode urdf_mesh  # Exp 01 After  (URDF 메쉬 + tf2)
+      </div>
+      <p style="font-size:12.8px; color:var(--muted);">
+        ※ 두 물체가 실제로 <strong>완전히 밀착 접촉(3D 간극 &lt; 14 mm)</strong>해 있을 때는 외부 세그멘테이션(<code>universal_seg_tools</code>) 또는 HMI <strong>좌 드래그</strong>로 폭·축을 직접 지정하세요.
+      </p>
+    </section>
+
+    <!-- 6. FORCE & RECOVERY -->
+    <section id="force">
+      <h2 class="sec">6. 외력 상한 · 접촉 감지력 · Fail-Hold 복구 (이번 수정 사항 포함)</h2>
+      <div class="grid-2">
+        <div class="card">
+          <h3>두 가지 외력 기준을 구분하세요</h3>
+          <table>
+            <thead><tr><th>파라미터</th><th>의미</th><th>초과 시 동작</th></tr></thead>
+            <tbody>
+              <tr>
+                <td><code>touch_force_n</code><br/><small>(기본 8.0 N)</small></td>
+                <td><strong>정상 접촉 감지</strong><br/>(버튼 누르기·내려놓기)</td>
+                <td>정상 종료 (<code>FORCE_TRIGGER</code>) 후 다음 단계 진행</td>
+              </tr>
+              <tr>
+                <td><code>safety_max_force_n</code><br/><small>(기본 20.0 N)</small></td>
+                <td><strong>비상 안전 상한</strong><br/>(충돌 보호)</td>
+                <td>즉시 정지 (<code>SAFETY_FORCE</code>) + 물체 파지 유지(<code>Fail-Hold</code>)</td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+        <div class="card">
+          <h3>방금 확인·수정한 PRESS &amp; 복구 버그</h3>
+          <ul style="font-size:13.3px; margin:4px 0; padding-left:18px;">
+            <li><strong>증상 1 (20 N 정지)</strong>: <code>안전 배치 복구(recover_place_down)</code>가 HMI의 런타임 <code>safety_max_force_n (40.1 N)</code>을 무시하고 <code>zones.yaml</code> 기본값(<code>20.0 N</code>)으로 되돌아가던 버그 → <strong>현재 런타임 파라미터를 그대로 전달하도록 수정 완료.</strong></li>
+            <li><strong>증상 2 (225 N 급증)</strong>: <code>PRESS</code>에서 <code>ForceExceed</code> 정지 후 20 ms 만에 상승 명령을 덮어쓰면서 잔여 감속 <code>0.62 mm</code>가 버튼 바닥에 충돌 → <strong>최소 0.18 s 정지 안정화 대기 + 25 mm/s 이하 저속 후퇴</strong> 적용 완료.</li>
+          </ul>
+        </div>
+      </div>
+    </section>
+
+    <!-- 7. REAL HW ASSISTANT -->
+    <section id="realhw">
+      <h2 class="sec">7. 실기 캘리브레이션 도우미 (<code>real_hw_assistant</code>) 6단계</h2>
+      <table>
+        <thead><tr><th>단계</th><th>자동 수행 / 안내 내용</th><th>통과 기준 &amp; 방지 위험</th></tr></thead>
+        <tbody>
+          <tr><td>1. 통신 · 해상도 감사</td><td>DDS 환경, M0609, RG2 액션/서비스, D435i(<code>1280×720</code>), RT 주파수</td><td>브링업 누락 · IP 단편화 · 해상도 불일치 사전 차단</td></tr>
+          <tr><td>2. TF · 7링크 점검</td><td><code>base_link ← camera_color_optical_frame</code> 및 RG2 7개 링크 <code>/tf</code></td><td>Hand-Eye 체인 단절 · Self-Filter 누락 방지</td></tr>
+          <tr><td>3. 활성 TCP 검증</td><td>제어기 TCP(<code>GripperDA_v2</code>) 이름 + <code>tool0</code> 대비 길이(<code>≈ 222 mm</code>) 확인</td><td>플랜지(<code>Z=0</code>) 기준 하강으로 인한 작업대 충돌 차단</td></tr>
+          <tr><td>4. <code>floor_z_mm</code> 교차 보정</td><td>① 비접촉 D435i 깊이 평면 측정 + 기울기<br/>② (대화형) 종이 한 장 접촉 TCP Z와 비교</td><td>실기 장착 높이 보정 + Hand-Eye Z 오차(<code>ΔZ</code>) 진단</td></tr>
+          <tr><td>5. 외력 영점</td><td><code>/cobot2/tare_ft</code> 호출 (Gazebo 시뮬 영점 / 실기 소프트웨어 오프셋)</td><td>중력·케이블 바이어스 오탐 방지</td></tr>
+          <tr><td>6. 안전 마이크로 조그</td><td>(대화형) 공중에서 TCP 기준 <code>±5°</code> 회전 · <code>±10 mm</code> 이동 확인</td><td>짐벌 락 부재 확인 + <code>bag/real_hw_preflight_*.json</code> 자동 저장</td></tr>
+        </tbody>
+      </table>
+    </section>
+
+    <!-- 8. GITHUB TRIAGE -->
+    <section id="github">
+      <h2 class="sec">8. GitHub 공유 가능 항목 분류표 (현재 로컬 브랜치 <code>feat/robot-tasks</code>)</h2>
+      <p style="font-size:13.5px; color:var(--muted);">
+        원격 <code>origin/main</code>의 기존 팀원 스크립트(<code>live_click.py</code>, <code>live_object.py</code>, <code>pick_lift.py</code>)는 <strong>1줄도 수정하지 않았으므로</strong> 팀원 4개 브랜치와 코드 충돌이 거의 없습니다.
+      </p>
+      <table>
+        <thead><tr><th>구분</th><th>경로 / 항목</th><th>이유 &amp; 권장 조치</th></tr></thead>
+        <tbody>
+          <tr>
+            <td><span class="badge b-ok">바로 Push 권장</span></td>
+            <td><code>src/cobot2_msgs/</code> · <code>src/cobot2_perception/</code> · <code>src/cobot2_control/</code> · <code>src/cobot2_sim/</code> · <code>src/cobot2_hmi/</code> · <code>src/universal_seg_tools/</code> · <code>tests/</code> · <code>config/rviz/</code> · <code>config/real_hw/</code> · <code>scripts/ros_env.sh</code> · <code>.gitignore</code></td>
+            <td>개인 경로·IP 하드코딩 0건(정적 감사 통과). 표준 ROS 2 패키지 구조로 팀 전체가 바로 <code>colcon build</code>해서 재현 가능.</td>
+          </tr>
+          <tr>
+            <td><span class="badge b-ok">바로 Push 권장</span></td>
+            <td><code>docs/user_guide.html</code> · <code>docs/system_architecture.md</code> · <code>docs/package_structure.md</code> · <code>docs/robot_task_design.md</code> · <code>docs/real_hw_test_plan.md</code> · <code>docs/simulation_test_guide.md</code> · <code>docs/advanced_manipulation_roadmap.md</code> · <code>docs/experiments/exp01_*</code> · <code>docs/experiments/exp02_*</code> · <code>README.md</code></td>
+            <td>제3자가 읽을 수 있는 공식 기술 문서 및 정량/시각 근거 자료.</td>
+          </tr>
+          <tr>
+            <td><span class="badge b-hold">확인 후 Push 권장</span></td>
+            <td><code>docs/engineering_casebook.html</code> · <code>config/cyclonedds/README.md</code> · <code>test_rg2_fork.py</code> · <code>test_m0609_arm.py</code> · <code>test_robot_tasks.py</code></td>
+            <td>기술 내용은 좋으나 <code>casebook.html</code> 594행 등 일부에 과거 대화 인용문·예시 NIC(<code>enp1s0</code>)·예시 IP(<code>192.168.1.201</code>)가 포함됨. 필요 시 중립 문구로 정리 후 공유.</td>
+          </tr>
+          <tr>
+            <td><span class="badge b-hold">실기 검증 후 공개</span></td>
+            <td>별도 저장소 <code>~/cobot2_ws/src/onrobot-ros2</code> (<code>feat/rg2-status-and-action</code>)</td>
+            <td>Track A 실기 테스트(실측 폭 ±2 mm, 파지 힘, 취소, S1/S2) 통과 후 팀 fork로 GitHub 공개.</td>
+          </tr>
+          <tr>
+            <td><span class="badge b-local">로컬 전용 유지</span></td>
+            <td><code>bag/</code> · <code>results/</code> · <code>build/</code> · <code>install/</code> · <code>log/</code> · <code>~/Documents/projects/cobot2/log.md</code></td>
+            <td>대용량 MCAP·임시 산출물·비공개 개발 원석 로그(이미 <code>.gitignore</code> 등록 또는 저장소 외부 분리).</td>
+          </tr>
+        </tbody>
+      </table>
+    </section>
+
+    <!-- 9. TROUBLESHOOT -->
+    <section id="troubleshoot">
+      <h2 class="sec">9. 자주 겪는 증상 &amp; 즉시 해결</h2>
+      <table>
+        <thead><tr><th>증상</th><th>원인</th><th>해결</th></tr></thead>
+        <tbody>
+          <tr><td><code>ros2 topic list</code> 멈춤 / <code>enp1s0</code> 오류</td><td>유선 랜선 분리 상태에서 이전 CycloneDDS 데몬 잔존</td><td><code>source scripts/ros_env.sh local</code> 후 필요 시 <code>ros2 daemon stop &amp;&amp; ros2 daemon start</code></td></tr>
+          <tr><td>수정 사항이 HMI에 안 보임</td><td>이전 빌드 메모리를 문 Gazebo/HMI 창이 계속 실행 중</td><td>기존 창 <code>Ctrl+C</code> 종료 후 재기동</td></tr>
+          <tr><td>Gazebo 첫 동작에 <code>index: 1908</code> 알람</td><td>부팅 직립 자세에서 TCP 선등록 경합</td><td><code>task_executor</code> 자동 <code>lookout</code> 전개 완료 후 실행(자동 처리됨)</td></tr>
+          <tr><td>실기에서 외력 그래프가 안 움직임</td><td><code>use_rt_topic_pub: false</code></td><td>정상 폴백(1 Hz) 동작 확인; 100 Hz가 필요하면 <code>dsr_rt_override.yaml</code> 적용</td></tr>
+          <tr><td>두 물체가 여전히 같이 잡힘</td><td>실제 3D 거리가 <code>14 mm</code> 미만으로 밀착</td><td><code>universal_seg_tools</code> 기동 또는 HMI <strong>좌 드래그</strong>로 직접 폭·축 지정</td></tr>
+        </tbody>
+      </table>
+    </section>
+  </main>
+</div>
+
+<script>
+  function showTab(name, btn) {
+    document.querySelectorAll(".tab-pane").forEach(p => p.classList.remove("active"));
+    document.querySelectorAll(".tab-btn").forEach(b => b.classList.remove("active"));
+    document.getElementById("tab-" + name).classList.add("active");
+    btn.classList.add("active");
+  }
+  function copyCmd(btn) {
+    const pre = btn.parentElement;
+    const text = Array.from(pre.childNodes)
+      .filter(n => n.nodeType === 3)
+      .map(n => n.textContent)
+      .join("")
+      .trim();
+    navigator.clipboard.writeText(text).then(() => {
+      const old = btn.textContent;
+      btn.textContent = "복사됨!";
+      setTimeout(() => { btn.textContent = old; }, 1200);
+    });
+  }
+</script>
+</body>
+</html>

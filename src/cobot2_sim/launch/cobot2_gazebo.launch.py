@@ -1,0 +1,366 @@
+#!/usr/bin/env python3
+"""Canonical ROS 2 Gazebo Harmonic launch for cobot2 (zero ExecuteProcess, event-driven startup).
+
+Usage:
+  source scripts/ros_env.sh local
+  ros2 launch cobot2_sim cobot2_gazebo.launch.py
+  ros2 launch cobot2_sim cobot2_gazebo.launch.py headless:=true rviz:=false
+"""
+
+from __future__ import annotations
+
+import os
+from pathlib import Path
+
+from ament_index_python.packages import get_package_share_directory
+from launch import LaunchDescription
+from launch.actions import (
+    DeclareLaunchArgument,
+    IncludeLaunchDescription,
+    RegisterEventHandler,
+    SetEnvironmentVariable,
+    TimerAction,
+)
+from launch.conditions import IfCondition
+from launch.event_handlers import OnProcessExit
+from launch.launch_description_sources import PythonLaunchDescriptionSource
+from launch.substitutions import (
+    Command,
+    FindExecutable,
+    LaunchConfiguration,
+    PathJoinSubstitution,
+    PythonExpression,
+)
+from launch_ros.actions import Node
+from launch_ros.parameter_descriptions import ParameterValue
+from launch_ros.substitutions import FindPackageShare
+
+
+def _build_gz_resource_path() -> str:
+    roots = []
+    for pkg in (
+        "dsr_description2",
+        "m0609_rg2_bringup",
+        "onrobot_rg_description",
+        "realsense2_description",
+        "cobot2_sim",
+    ):
+        try:
+            parent = str(Path(get_package_share_directory(pkg)).parent)
+            if parent not in roots:
+                roots.append(parent)
+        except Exception:
+            pass
+    existing = os.environ.get("GZ_SIM_RESOURCE_PATH", "")
+    if existing:
+        roots.append(existing)
+    return ":".join(roots)
+
+
+def generate_launch_description() -> LaunchDescription:
+    sim_share = Path(get_package_share_directory("cobot2_sim"))
+    default_world = str(sim_share / "worlds" / "cobot2_assistive_room.sdf")
+    gz_xacro = str(sim_share / "urdf" / "m0609_rg2_camera_gz.urdf.xacro")
+    gz_ctrl_yaml = str(sim_share / "config" / "m0609_gz_controllers.yaml")
+
+    args = [
+        DeclareLaunchArgument("world", default_value=default_world, description="Gazebo SDF world file"),
+        DeclareLaunchArgument("host", default_value="127.0.0.1", description="DRCF emulator host"),
+        DeclareLaunchArgument("rt_host", default_value="127.0.0.1", description="DRCF RT host parameter"),
+        DeclareLaunchArgument("headless", default_value="false", description="Run gz sim headless server"),
+        DeclareLaunchArgument("rviz", default_value="false", description="Launch RViz2"),
+        DeclareLaunchArgument("rviz_config", default_value="", description="Optional RViz2 config (.rviz)"),
+        DeclareLaunchArgument("start_executor", default_value="true", description="Launch cobot2_control task_executor_node"),
+        DeclareLaunchArgument("auto_move_lookout", default_value="true", description="Move to lookout posture on startup"),
+        DeclareLaunchArgument("start_estimator", default_value="true", description="Launch cobot2_perception grasp_estimator_node"),
+        DeclareLaunchArgument("start_legacy_bridge", default_value="false", description="Launch /selected_object JSON bridge"),
+        DeclareLaunchArgument("perception_mode", default_value="auto", description="auto | remote_seg | local_rgbd_pca"),
+        DeclareLaunchArgument("self_filter_mode", default_value="urdf_mesh", description="urdf_mesh | z_slice"),
+        DeclareLaunchArgument("enable_closed_loop_refine", default_value="true", description="Enable 2-step Pre-grasp Look-again"),
+        DeclareLaunchArgument("record_bag", default_value="false", description="Record MCAP episode bags"),
+        DeclareLaunchArgument("bag_profile", default_value="debug", description="debug | train"),
+        DeclareLaunchArgument("bag_dir", default_value="", description="MCAP directory (empty = <workspace>/bag)"),
+    ]
+
+    gz_resource_env = SetEnvironmentVariable("GZ_SIM_RESOURCE_PATH", _build_gz_resource_path())
+
+    dsr_urdf_cmd = Command([
+        FindExecutable(name="xacro"), " ",
+        PathJoinSubstitution([FindPackageShare("dsr_description2"), "xacro", "m0609.urdf.xacro"]),
+        " host:=", LaunchConfiguration("host"),
+        " port:=12345 rt_host:=", LaunchConfiguration("rt_host"),
+        " mode:=virtual model:=m0609 update_rate:=100",
+    ])
+    dsr_robot_desc = {"robot_description": ParameterValue(dsr_urdf_cmd, value_type=str)}
+
+    gz_urdf_cmd = Command([
+        FindExecutable(name="xacro"), " ",
+        gz_xacro,
+        " namespace:=dsr01/gz",
+        " controllers_yaml:=", gz_ctrl_yaml,
+    ])
+    gz_robot_desc = {"robot_description": ParameterValue(gz_urdf_cmd, value_type=str)}
+
+    run_emulator = Node(
+        package="dsr_bringup2",
+        executable="run_emulator",
+        namespace="dsr01",
+        parameters=[{
+            "name": "dsr01",
+            "rate": 100,
+            "standby": 5000,
+            "command": True,
+            "host": LaunchConfiguration("host"),
+            "port": 12345,
+            "mode": "virtual",
+            "model": "m0609",
+            "gripper": "none",
+            "mobile": "none",
+            "rt_host": LaunchConfiguration("rt_host"),
+        }],
+        output="screen",
+    )
+
+    dsr_control_node = Node(
+        package="controller_manager",
+        executable="ros2_control_node",
+        namespace="dsr01",
+        parameters=[
+            dsr_robot_desc,
+            {"update_rate": 100},
+            PathJoinSubstitution([FindPackageShare("dsr_controller2"), "config", "dsr_controller2.yaml"]),
+        ],
+        output="log",
+    )
+
+    dsr_jsb_spawner = Node(
+        package="controller_manager",
+        executable="spawner",
+        namespace="dsr01",
+        arguments=["joint_state_broadcaster", "-c", "controller_manager"],
+    )
+    dsr_ctrl_spawner = Node(
+        package="controller_manager",
+        executable="spawner",
+        namespace="dsr01",
+        arguments=["dsr_controller2", "-c", "controller_manager"],
+    )
+    delay_dsr_ctrl = RegisterEventHandler(
+        OnProcessExit(target_action=dsr_jsb_spawner, on_exit=[dsr_ctrl_spawner])
+    )
+
+    gazebo_connection = Node(
+        package="dsr_bringup2",
+        executable="gazebo_connection",
+        namespace="dsr01",
+        parameters=[{"model": "m0609"}],
+        output="log",
+    )
+
+    joint_state_pub = Node(
+        package="joint_state_publisher",
+        executable="joint_state_publisher",
+        name="joint_state_publisher",
+        parameters=[{
+            "source_list": ["/dsr01/joint_states", "/gripper_joint_states"],
+            "rate": 100,
+        }],
+    )
+    robot_state_pub = Node(
+        package="robot_state_publisher",
+        executable="robot_state_publisher",
+        name="robot_state_publisher",
+        parameters=[gz_robot_desc],
+        output="log",
+    )
+    dsr_rsp = Node(
+        package="robot_state_publisher",
+        executable="robot_state_publisher",
+        namespace="dsr01",
+        name="dsr_robot_state_publisher",
+        parameters=[dsr_robot_desc],
+        remappings=[("/tf", "/dsr01/tf"), ("/tf_static", "/dsr01/tf_static")],
+        output="log",
+    )
+    gz_rsp = Node(
+        package="robot_state_publisher",
+        executable="robot_state_publisher",
+        namespace="dsr01/gz",
+        name="gz_robot_state_publisher",
+        parameters=[gz_robot_desc],
+        remappings=[("/tf", "/dsr01/gz/tf"), ("/tf_static", "/dsr01/gz/tf_static")],
+        output="log",
+    )
+
+    gz_args_expr = PythonExpression([
+        "'-r -s --headless-rendering -v 2 ' + '", LaunchConfiguration("world"), "' if '",
+        LaunchConfiguration("headless"), "' == 'true' else '-r -v 2 ' + '",
+        LaunchConfiguration("world"), "'"
+    ])
+    gz_sim = IncludeLaunchDescription(
+        PythonLaunchDescriptionSource([FindPackageShare("ros_gz_sim"), "/launch/gz_sim.launch.py"]),
+        launch_arguments={"gz_args": gz_args_expr}.items(),
+    )
+
+    # Event-driven spawn -> controller spawner -> perception + task executor
+    gz_spawn_node = Node(
+        package="ros_gz_sim",
+        executable="create",
+        output="screen",
+        arguments=[
+            "-topic", "/dsr01/gz/robot_description",
+            "-name", "m0609_rg2",
+            "-allow_renaming", "true",
+            "-x", "0", "-y", "0", "-z", "0",
+        ],
+    )
+    # Brief wait for Gazebo server world creation before invoking create
+    start_gz_spawn = TimerAction(period=2.5, actions=[gz_spawn_node])
+
+    gz_pos_ctrl_spawner = Node(
+        package="controller_manager",
+        executable="spawner",
+        namespace="dsr01/gz",
+        arguments=["dsr_position_controller", "--controller-manager", "controller_manager"],
+        output="screen",
+    )
+    on_spawn_done = RegisterEventHandler(
+        OnProcessExit(
+            target_action=gz_spawn_node,
+            on_exit=[TimerAction(period=2.5, actions=[gz_pos_ctrl_spawner])],
+        )
+    )
+
+    bridge_args = [
+        "/clock@rosgraph_msgs/msg/Clock[gz.msgs.Clock",
+        "/sim/wrist_d435i/image@sensor_msgs/msg/Image[gz.msgs.Image",
+        "/sim/wrist_d435i/depth_image@sensor_msgs/msg/Image[gz.msgs.Image",
+        "/sim/wrist_d435i/camera_info@sensor_msgs/msg/CameraInfo[gz.msgs.CameraInfo",
+        "/sim/wrist_d435i/points@sensor_msgs/msg/PointCloud2[gz.msgs.PointCloudPacked",
+        "/sim/wrist_wrench@geometry_msgs/msg/WrenchStamped[gz.msgs.Wrench",
+        "/sim/rg2/rg2_finger_joint/cmd_pos@std_msgs/msg/Float64]gz.msgs.Double",
+        "/sim/rg2/rg2_right_outer_knuckle_joint/cmd_pos@std_msgs/msg/Float64]gz.msgs.Double",
+        "/sim/rg2/rg2_left_inner_knuckle_joint/cmd_pos@std_msgs/msg/Float64]gz.msgs.Double",
+        "/sim/rg2/rg2_right_inner_knuckle_joint/cmd_pos@std_msgs/msg/Float64]gz.msgs.Double",
+        "/sim/rg2/rg2_left_inner_finger_joint/cmd_pos@std_msgs/msg/Float64]gz.msgs.Double",
+        "/sim/rg2/rg2_right_inner_finger_joint/cmd_pos@std_msgs/msg/Float64]gz.msgs.Double",
+        "/sim/rg2/joint_states@sensor_msgs/msg/JointState[gz.msgs.Model",
+        "/sim/switch_panel/joint_states@sensor_msgs/msg/JointState[gz.msgs.Model",
+    ]
+    ros_gz_bridge = Node(
+        package="ros_gz_bridge",
+        executable="parameter_bridge",
+        name="cobot2_gz_bridge",
+        arguments=bridge_args,
+        remappings=[
+            ("/sim/wrist_d435i/image", "/camera/color/image_raw"),
+            ("/sim/wrist_d435i/depth_image", "/camera/aligned_depth_to_color/image_raw"),
+            ("/sim/wrist_d435i/camera_info", "/camera/color/camera_info"),
+            ("/sim/wrist_d435i/points", "/camera/depth/color/points"),
+        ],
+        output="screen",
+    )
+
+    gz_rg2_bridge = Node(
+        package="cobot2_sim",
+        executable="gz_rg2_bridge_node",
+        name="gz_rg2_bridge",
+        output="screen",
+    )
+    gz_ft_bridge = Node(
+        package="cobot2_sim",
+        executable="gz_ft_and_button_bridge",
+        name="gz_ft_and_button_bridge",
+        parameters=[{
+            "auto_register_tcp": PythonExpression([
+                "False if ('", LaunchConfiguration("start_executor"), "' == 'true' and '",
+                LaunchConfiguration("auto_move_lookout"), "' == 'true') else True"
+            ]),
+        }],
+        output="screen",
+    )
+
+    grasp_estimator = Node(
+        package="cobot2_perception",
+        executable="grasp_estimator_node",
+        name="cobot2_grasp_estimator",
+        parameters=[{
+            "perception_mode": LaunchConfiguration("perception_mode"),
+            "self_filter_mode": LaunchConfiguration("self_filter_mode"),
+            "floor_z_m": 0.099,
+        }],
+        condition=IfCondition(LaunchConfiguration("start_estimator")),
+        output="screen",
+    )
+
+    legacy_bridge = Node(
+        package="cobot2_perception",
+        executable="legacy_selected_object_bridge",
+        name="legacy_selected_object_bridge",
+        condition=IfCondition(LaunchConfiguration("start_legacy_bridge")),
+        output="screen",
+    )
+
+    task_executor = Node(
+        package="cobot2_control",
+        executable="task_executor_node",
+        name="cobot2_task_executor",
+        parameters=[{
+            "environment": "gazebo",
+            "use_rt_topics": True,
+            "virtual_assume_grasp": False,
+            "rg2_probe_timeout_s": 3.0,
+            "auto_move_lookout": LaunchConfiguration("auto_move_lookout"),
+            "enable_closed_loop_refine": LaunchConfiguration("enable_closed_loop_refine"),
+            "record_bag": LaunchConfiguration("record_bag"),
+            "bag_profile": LaunchConfiguration("bag_profile"),
+            "bag_dir": LaunchConfiguration("bag_dir"),
+        }],
+        condition=IfCondition(LaunchConfiguration("start_executor")),
+        output="screen",
+    )
+
+    on_gz_ctrl_ready = RegisterEventHandler(
+        OnProcessExit(target_action=gz_pos_ctrl_spawner, on_exit=[grasp_estimator, legacy_bridge, task_executor])
+    )
+
+    rviz_node = Node(
+        package="rviz2",
+        executable="rviz2",
+        arguments=["-d", LaunchConfiguration("rviz_config")],
+        condition=IfCondition(
+            PythonExpression(["'", LaunchConfiguration("rviz"), "' == 'true' and '", LaunchConfiguration("rviz_config"), "' != ''"])
+        ),
+        output="log",
+    )
+    rviz_node_default = Node(
+        package="rviz2",
+        executable="rviz2",
+        condition=IfCondition(
+            PythonExpression(["'", LaunchConfiguration("rviz"), "' == 'true' and '", LaunchConfiguration("rviz_config"), "' == ''"])
+        ),
+        output="log",
+    )
+
+    return LaunchDescription([
+        *args,
+        gz_resource_env,
+        run_emulator,
+        dsr_control_node,
+        dsr_jsb_spawner,
+        delay_dsr_ctrl,
+        gazebo_connection,
+        joint_state_pub,
+        robot_state_pub,
+        dsr_rsp,
+        gz_rsp,
+        gz_sim,
+        start_gz_spawn,
+        on_spawn_done,
+        ros_gz_bridge,
+        gz_rg2_bridge,
+        gz_ft_bridge,
+        on_gz_ctrl_ready,
+        rviz_node,
+        rviz_node_default,
+    ])

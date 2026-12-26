@@ -1,0 +1,26 @@
+mask_to_3d_node:
+  ros__parameters:
+    # Timestamp matching: exact seg stamp pair + nearest depth in ring buffer
+    max_depth_dt_s: 0.10
+    depth_buffer_size: 15
+    pending_max_size: 10
+
+    # Back-projection and filtering (tune min_depth_m for D455 ~0.45-0.52m)
+    erode_px: 3
+    min_depth_m: 0.15
+    max_depth_m: 4.0
+    iqr_k: 1.5
+    voxel_size_m: 0.01
+    min_points: 20
+
+    # Target selection for seg/target_cloud:
+    #   "highest_score" | "class_name" | "center" | "point_uv" (gaze/click via seg/target_uv)
+    target_select_mode: "highest_score"
+    target_class: ""
+
+    # Output options
+    publish_detections_3d: true
+    max_objects_3d: 20
+    publish_empty_cloud: false
+    use_sensor_qos: true
+    fallback_frame_id: "camera_color_optical_frame"

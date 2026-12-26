@@ -1,0 +1,16 @@
+# Long-running assistive manipulation task action with live feedback and preemption/cancel support
+cobot2_msgs/TaskGoalSpec goal
+---
+string task_id
+string status                     # SUCCEEDED | CANCELED | FAILED | NOT_IMPLEMENTED
+string phase
+bool holding_object
+string error_code
+string message
+string bag_path
+---
+string task_id
+string phase
+string step_label
+string message
+float32 progress

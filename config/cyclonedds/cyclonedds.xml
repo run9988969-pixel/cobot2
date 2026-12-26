@@ -1,0 +1,28 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<CycloneDDS xmlns="https://cdds.io/config"
+            xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+            xsi:schemaLocation="https://cdds.io/config https://raw.githubusercontent.com/eclipse-cyclonedds/cyclonedds/master/etc/cyclonedds.xsd">
+  <Domain id="any">
+    <General>
+      <!-- Avoid Linux kernel IP fragmentation (MTU 1500) that causes IpReasmFails on large images. -->
+      <MaxMessageSize>65500B</MaxMessageSize>
+      <FragmentSize>1400B</FragmentSize>
+      <Interfaces>
+        <!-- Auto-detect active NIC; pin name="<NIC_NAME>" only if multiple interfaces exist. -->
+        <NetworkInterface autodetermine="true" priority="default" multicast="true"/>
+      </Interfaces>
+      <AllowMulticast>true</AllowMulticast>
+    </General>
+    <Internal>
+      <SocketReceiveBufferSize min="64MB"/>
+      <SocketSendBufferSize min="64MB"/>
+    </Internal>
+    <!-- Uncomment only if multicast discovery is blocked across routers/APs.
+    <Discovery>
+      <Peers>
+        <Peer address="<PEER_IP>"/>
+      </Peers>
+    </Discovery>
+    -->
+  </Domain>
+</CycloneDDS>

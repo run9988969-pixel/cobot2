@@ -1,0 +1,18 @@
+# 두산 M0609 실기 100 Hz 실시간 상태·외력 토픽(/rt_topic/*) 활성화 오버라이드 설정
+#
+# 기본 dsr_controller2.yaml은 use_rt_topic_pub: false 로 되어 있어 서비스 폴링 폴백으로 동작합니다.
+# 실기에서 100 Hz 고속 외력 감시(/rt_topic/external_tcp_force)와 무폴링 포즈 수신을 활성화하려면
+# 브링업의 ros2_control_node 파라미터 파일 뒤에 본 파일을 추가하거나 dsr_controller2.yaml에 아래 항목을 반영하세요.
+# (주의: 브링업 실행 시 rt_host:=<제어기와 같은 대역의 로컬 PC IP> 인자가 정확해야 RT UDP가 수신됩니다.)
+
+/**:
+  dsr_controller2:
+    ros__parameters:
+      use_rt_topic_pub: true
+      rt_timer_ms: 10
+      rt_topic_keys:
+        - actual_tcp_position
+        - actual_tcp_velocity
+        - actual_joint_position
+        - external_tcp_force
+        - robot_state

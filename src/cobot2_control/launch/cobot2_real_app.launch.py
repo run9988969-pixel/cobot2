@@ -1,0 +1,88 @@
+#!/usr/bin/env python3
+"""실기(Real HW) · Virtual 브링업 위에서 구동하는 cobot2 인식·제어 앱 전용 런치 파일 (Gazebo 미포함).
+
+`m0609_rg2_bringup/launch/bringup.launch.py`가 띄운 실기/가상 드라이버(`/dsr01/dsr_controller2/*`,
+`/onrobot/*`, `/camera/*`, `/tf`)에 붙어 `cobot2_grasp_estimator`와 `cobot2_task_executor`만 정석 기동합니다.
+
+사용 예:
+  source scripts/ros_env.sh lan
+  ros2 launch cobot2_control cobot2_real_app.launch.py record_bag:=true rviz_debug:=true
+"""
+
+from __future__ import annotations
+
+from launch import LaunchDescription
+from launch.actions import DeclareLaunchArgument
+from launch.conditions import IfCondition
+from launch.substitutions import LaunchConfiguration, PythonExpression
+from launch_ros.actions import Node
+
+
+def generate_launch_description() -> LaunchDescription:
+    args = [
+        DeclareLaunchArgument("environment", default_value="real", description="real | virtual"),
+        DeclareLaunchArgument("namespace", default_value="/dsr01", description="Doosan controller namespace"),
+        DeclareLaunchArgument("perception_mode", default_value="auto", description="auto | remote_seg | local_rgbd_pca"),
+        DeclareLaunchArgument("self_filter_mode", default_value="urdf_mesh", description="urdf_mesh | z_slice"),
+        DeclareLaunchArgument("floor_z_m", default_value="0.099", description="Tabletop Z height in base_link [m]"),
+        DeclareLaunchArgument("auto_move_lookout", default_value="false", description="실기 안전을 위해 기본 false (HMI에서 수동 클릭)"),
+        DeclareLaunchArgument("enable_closed_loop_refine", default_value="true", description="2-Step Pre-grasp Look-again"),
+        DeclareLaunchArgument("record_bag", default_value="true", description="Record MCAP episode bags into <ws>/bag/"),
+        DeclareLaunchArgument("bag_profile", default_value="debug", description="debug | train"),
+        DeclareLaunchArgument("start_legacy_bridge", default_value="false", description="Optional /selected_object bridge"),
+        DeclareLaunchArgument("rviz_debug", default_value="false", description="Launch self-filter debug RViz2"),
+        DeclareLaunchArgument("rviz_config", default_value="config/rviz/self_filter_debug.rviz", description="RViz2 config path"),
+    ]
+
+    grasp_estimator = Node(
+        package="cobot2_perception",
+        executable="grasp_estimator_node",
+        name="cobot2_grasp_estimator",
+        parameters=[{
+            "perception_mode": LaunchConfiguration("perception_mode"),
+            "self_filter_mode": LaunchConfiguration("self_filter_mode"),
+            "floor_z_m": LaunchConfiguration("floor_z_m"),
+        }],
+        output="screen",
+    )
+
+    legacy_bridge = Node(
+        package="cobot2_perception",
+        executable="legacy_selected_object_bridge",
+        name="legacy_selected_object_bridge",
+        condition=IfCondition(LaunchConfiguration("start_legacy_bridge")),
+        output="screen",
+    )
+
+    task_executor = Node(
+        package="cobot2_control",
+        executable="task_executor_node",
+        name="cobot2_task_executor",
+        parameters=[{
+            "environment": LaunchConfiguration("environment"),
+            "namespace": LaunchConfiguration("namespace"),
+            "use_rt_topics": True,
+            "virtual_assume_grasp": PythonExpression(["'", LaunchConfiguration("environment"), "' == 'virtual'"]),
+            "auto_move_lookout": LaunchConfiguration("auto_move_lookout"),
+            "enable_closed_loop_refine": LaunchConfiguration("enable_closed_loop_refine"),
+            "record_bag": LaunchConfiguration("record_bag"),
+            "bag_profile": LaunchConfiguration("bag_profile"),
+        }],
+        output="screen",
+    )
+
+    rviz_node = Node(
+        package="rviz2",
+        executable="rviz2",
+        arguments=["-d", LaunchConfiguration("rviz_config")],
+        condition=IfCondition(LaunchConfiguration("rviz_debug")),
+        output="log",
+    )
+
+    return LaunchDescription([
+        *args,
+        grasp_estimator,
+        legacy_bridge,
+        task_executor,
+        rviz_node,
+    ])

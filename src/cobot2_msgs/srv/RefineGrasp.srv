@@ -1,0 +1,15 @@
+# 2-Step Closed-Loop (Pre-grasp Look-again / Visual Re-centering) refinement service
+cobot2_msgs/GraspTarget initial_target
+float64 roi_radius_m              # 3D search radius around initial target center [m]
+float64 max_drift_m               # maximum allowed center correction before DRIFT_EXCEEDED [m]
+bool wait_fresh_frame             # wait for RGB-D frame captured after request arrival
+float64 timeout_s                 # fresh frame timeout [s]
+---
+bool success
+string error_code                 # "" | NO_FRESH_FRAME | TF_UNAVAILABLE | TARGET_LOST | DRIFT_EXCEEDED | OBSTACLE_BLOCKED
+string message
+cobot2_msgs/GraspTarget refined_target
+float64 center_shift_m
+float64 yaw_shift_deg
+float64 width_delta_m
+float64 recommended_open_width_m

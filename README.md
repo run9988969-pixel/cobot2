@@ -2,6 +2,82 @@
 1
 로봇 카메라 화면에서 물체를 찾고, 두산 M0609 로봇과 OnRobot RG2 그리퍼로 집어 올리는 코드입니다.
 
+## 문서 및 추가 구성
+
+| 경로 | 설명 |
+|---|---|
+| [`docs/user_guide.html`](docs/user_guide.html) | **시각적 사용 설명서** (3-계층 구조도, Gazebo/실기 탭 명령, WASD·3D 트랙패드, 6-DoF 다이얼/Zg 바, `real_hw_assistant`, GitHub 공유 분류표) |
+| [`docs/experiments/exp01_self_filter_zslice_vs_urdf_mesh/report.md`](docs/experiments/exp01_self_filter_zslice_vs_urdf_mesh/report.md) | **Exp 01** Before(`Z-slice`) vs After(`URDF STL Mesh + tf2`) 정량·시각 비교 슬라이드 및 MCAP 에피소드 대시보드 |
+| [`docs/experiments/exp02_rgbd_3d_depth_edge_segmentation/report.md`](docs/experiments/exp02_rgbd_3d_depth_edge_segmentation/report.md) | **Exp 02** Before(`2D 이진 연결 성분`) vs After(`3D 깊이 단차 14mm 그래프 분리`) 케이스별 원본 PNG·비교 슬라이드·JSON 지표 |
+| [`docs/system_architecture.md`](docs/system_architecture.md) | 보조공학 로봇팔 전체 시스템 아키텍처, 모듈 배치, 리스크, 단계별 로드맵 |
+| [`docs/onrobot_fork_plan.md`](docs/onrobot_fork_plan.md) | `onrobot-ros2` 드라이버 fork 설계안, 오프라인 검증 현황, 팀 공유 절차 *(실기 검증 후 GitHub 공유 예정)* |
+| [`docs/real_hw_test_plan.md`](docs/real_hw_test_plan.md) | 실기 통합 테스트 런북 (`real_hw_assistant` 대화형 캘리브레이션, RG2 5단계, M0609 4단계, D435i 2단계, Wave 1 5단계) |
+| [`docs/package_structure.md`](docs/package_structure.md) | 팀 4파트 분담, 브랜치·폴더 경계, 고정 데이터 계약 및 패키지화 전략 |
+| [`docs/robot_task_design.md`](docs/robot_task_design.md) | `ArmStep`+`GripStep` 통일 프리미티브, 태스크 카탈로그, Fail-Hold 복구, `rosbag2_py` Raw MCAP 녹화/학습 확장 설계 |
+| [`docs/advanced_manipulation_roadmap.md`](docs/advanced_manipulation_roadmap.md) | Neo4j·온톨로지·3D 씬 그래프, MoveIt 2(통합 URDF/OctoMap), 6DoF 파지, Closed-loop 전환 조사 및 로드맵 |
+| [`docs/simulation_test_guide.md`](docs/simulation_test_guide.md) | 실기 전 3단계 가상 테스트 가이드 (RViz 가상 씬 · Gazebo Harmonic · Isaac Sim 5.1.0) |
+| `src/cobot2_msgs/` | 표준 ROS 2 타입 인터페이스 패키지 (`GraspTarget`/`TaskGoalSpec`/`ArmTelemetry`/`ButtonEvent` msg, `EstimateGrasp`/`RefineGrasp`/`QueryPoint3D` srv, `ExecuteTask`/`ManualMove` action) |
+| `src/cobot2_perception/` | GT-Free RGB-D 6-DoF 파지 추정, 장애물 회랑 간극 계산, 2스텝 근접 재관측(`RefineGrasp.srv`) 및 선택적 `/selected_object` 경계 브리지 |
+| `src/cobot2_control/` | `ArmStep`+`GripStep` 태스크 실행기, 좁은 폭 이동·`Pre-grasp` 지연 개방, `ExecuteTask`/`ManualMove` Action 서버, Dynamic Parameters, `bag/` Raw MCAP 녹화기 |
+| `src/cobot2_sim/` | Gazebo Harmonic 실물리 시뮬레이션 패키지 (일상 월드, 통합 URDF, 이벤트 기반 `cobot2_gazebo.launch.py`, RG2/F/T 브리지, `verify_gazebo_e2e`) |
+| `src/cobot2_hmi/` | 표준 ROS 2 Action/Service/Dynamic Parameter 클라이언트 기반 모듈형 HMI 콘솔 (`ros2 run cobot2_hmi cobot2_hmi`) |
+| `src/universal_seg_tools/` | 내재화한 범용 2D/3D 세그멘테이션 패키지 (`YOLOE`/`FastSAM` + `mask_to_3d_node`) |
+| `scripts/ros_env.sh` | 터미널 DDS/워크스페이스 전환 헬퍼 (`source scripts/ros_env.sh local` / `lan`) |
+| `config/cyclonedds/` | IP 단편화 방지용 팀 공용 CycloneDDS 설정 및 대화형 스크립트 (`setup_cyclonedds.sh`) |
+| `config/rviz/virtual_scene.rviz` | `/cobot2/virtual_scene` 마커가 기본 활성화된 RViz 리허설 설정 |
+| `config/rviz/self_filter_debug.rviz` | RG2 7개 링크 URDF STL Self-Filter 마커(`/cobot2/self_filter_markers`) · 색상 점군(`/cobot2/self_filter_cloud`) 실시간 RViz2 디버그 설정 |
+| `tests/` | 6-DoF·2스텝 Closed-Loop·ROS 2 Action/Service/Dynamic Parameter 통합 pytest 스위트 |
+
+### 표준 ROS 2 패키지 빌드 및 실행 (Gazebo + HMI)
+
+```bash
+# 1) 워크스페이스 빌드 (최초 1회 또는 코드 수정 시)
+source /opt/ros/jazzy/setup.bash && source ~/cobot2_ws/install/setup.bash
+colcon build --symlink-install
+
+# 2) 터미널 1: 로컬 격리 환경 전환 + Gazebo Harmonic 실물리 + RViz2 Self-Filter 디버그 동시 기동 (MCAP 녹화 포함)
+source scripts/ros_env.sh local
+ros2 launch cobot2_sim cobot2_gazebo.launch.py \
+  rviz:=true rviz_config:=config/rviz/self_filter_debug.rviz record_bag:=true
+
+# 3) 터미널 2: 모듈형 운영·디버그 HMI 콘솔 실행
+source scripts/ros_env.sh local
+ros2 run cobot2_hmi cobot2_hmi
+
+# (선택) 터미널 3: 실행 중 Before ↔ After 실시간 A/B 전환 및 녹화된 MCAP 대시보드 생성
+source scripts/ros_env.sh local
+ros2 param set /cobot2_grasp_estimator self_filter_mode z_slice      # Exp 01 Before 비교
+ros2 param set /cobot2_grasp_estimator self_filter_mode urdf_mesh    # Exp 01 After 복귀
+ros2 param set /cobot2_grasp_estimator depth_edge_jump_m 0.0         # Exp 02 Before(2D 연결성분) 비교
+ros2 param set /cobot2_grasp_estimator depth_edge_jump_m 0.014       # Exp 02 After(3D 14mm 단차 분리) 복귀
+ros2 run cobot2_perception plot_mcap_episode bag/<episode_dir> docs/experiments/mcap_check.png
+```
+
+### 실기 (Real Hardware: `M0609 + RG2 + D435i`) 기동 및 대화형 캘리브레이션
+
+```bash
+# 1) 터미널 1: 실기 브링업 기동 (cobot2_ws)
+source /opt/ros/jazzy/setup.bash && source ~/cobot2_ws/install/setup.bash
+ros2 launch m0609_rg2_bringup bringup.launch.py mode:=real host:=<로봇_IP> rt_host:=<RT_IP> camera:=true
+
+# 2) 터미널 2: cobot2 실기 앱 노드(인식 + 실행기) 기동
+source /opt/ros/jazzy/setup.bash && source ~/cobot2_ws/install/setup.bash && source install/setup.bash
+ros2 launch cobot2_control cobot2_real_app.launch.py record_bag:=true
+
+# 3) 터미널 3: 단계별 한글 설명이 나오는 프리플라이트 감사(--check-only) 및 대화형 TCP/floor_z_mm 캘리브레이션
+ros2 run cobot2_control real_hw_assistant --check-only   # 로봇 움직임 0 mm 무동작 감사
+ros2 run cobot2_control real_hw_assistant                # 대화형 TCP(222 mm)·작업대 높이(깊이+종이접촉)·마이크로 조그 보정
+
+# 4) 터미널 4: HMI 콘솔 기동 (1280x720 클릭 자동 스케일링 · TCP 3축 WASD/트랙패드 조그 · 6-DoF 반구 다이얼/Zg 바)
+ros2 run cobot2_hmi cobot2_hmi
+```
+
+> **하드웨어-소프트웨어 경계 안내**: 로봇·그리퍼 제어와 상태 조회는 기본적으로 브링업 ROS 인터페이스(`/dsr01/dsr_controller2/*`, `/onrobot/*`)를 통해 진행합니다. 만약 이 경계를 넘어 하위 통신(Modbus 등)을 직접 다뤄야 한다면, 충돌이나 시뮬·실기 호환성 영향을 고려해 **왜 필요한지 이유를 정리한 뒤 팀원과 먼저 상의해 주세요.**
+
+---
+
+## 기존 단일 스크립트 실행 구성
+
 | 파일 | 하는 일 | 로봇이 움직이나 |
 |---|---|---|
 | `live_click.py` | 카메라 화면에서 클릭한 물체의 이름을 찾고 계속 따라감 | 아니요 |

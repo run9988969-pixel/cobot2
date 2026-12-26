@@ -1,0 +1,260 @@
+<?xml version="1.0"?>
+<!--
+  Gazebo Harmonic (gz sim 8) 통합 로봇 URDF:
+    M0609 (100 Hz gz_ros2_control)
+    + tool0 6축 Force/Torque 센서 (wrist_ft)
+    + RealSense D435i 브라켓 + 가상 RGB-D 센서 (wrist_d435i, camera_color_optical_frame 정합)
+    + OnRobot RG2 그리퍼 (Gazebo Harmonic 네이티브 6축 JointPositionController + 고마찰 패드 콜리전)
+
+  참고: 기존 onrobot_rg2_gazebo.xacro는 Gazebo Classic 전용 플러그인(libgazebo_ros2_control.so,
+        libroboticsgroup_upatras_gazebo_mimic_joint_plugin.so)을 포함하므로 사용하지 않고,
+        Gazebo Harmonic 네이티브 플러그인으로 깨끗하게 대체합니다.
+-->
+<robot xmlns:xacro="http://ros.org/wiki/xacro" name="m0609_rg2_camera_gz">
+
+  <xacro:arg name="namespace" default="dsr01/gz"/>
+  <xacro:arg name="controllers_yaml" default=""/>
+
+  <!-- 1) M0609 팔 링크/조인트 (simple=true → 구형 dsr_gazebo 중복 제외) -->
+  <xacro:include filename="$(find dsr_description2)/xacro/macro.m0609.white.xacro"/>
+  <xacro:m0609 namespace="" simple="true"/>
+
+  <!-- 월드 고정 -->
+  <link name="world"/>
+  <joint name="world_fixed" type="fixed">
+    <origin xyz="0 0 0" rpy="0 0 0"/>
+    <parent link="world"/>
+    <child link="base_link"/>
+  </joint>
+
+  <!-- 2) M0609 6축 Gazebo Harmonic ros2_control (100 Hz) -->
+  <xacro:include filename="$(find dsr_description2)/ros2_control/m0609.gz_ros2_control.xacro"/>
+  <xacro:m0609_gz_ros2_control namespace="$(arg namespace)" update_rate="100"/>
+
+  <gazebo>
+    <plugin filename="gz_ros2_control-system" name="gz_ros2_control::GazeboSimROS2ControlPlugin">
+      <ros>
+        <namespace>$(arg namespace)</namespace>
+      </ros>
+      <parameters>$(arg controllers_yaml)</parameters>
+    </plugin>
+  </gazebo>
+
+  <!-- 3) tool0 프레임 + 6축 Force/Torque 센서 -->
+  <link name="tool0">
+    <inertial>
+      <mass value="0.01"/>
+      <inertia ixx="1e-6" ixy="0" ixz="0" iyy="1e-6" iyz="0" izz="1e-6"/>
+    </inertial>
+  </link>
+  <joint name="joint_6-tool0" type="fixed">
+    <origin rpy="3.1415926535 -1.570796327 0" xyz="0 0 0"/>
+    <parent link="link_6"/>
+    <child link="tool0"/>
+  </joint>
+
+  <gazebo reference="joint_6-tool0">
+    <preserveFixedJoint>true</preserveFixedJoint>
+    <sensor name="wrist_ft" type="force_torque">
+      <always_on>true</always_on>
+      <!-- 125 Hz (8 ms): 100 Hz(10 ms) gz_ros2_control과 위상 고정 앨리어싱 방지 (5샘플 중 최대 1회만 중첩 -> 5-median으로 임펄스 100% 제거) -->
+      <update_rate>125</update_rate>
+      <visualize>false</visualize>
+      <topic>/sim/wrist_wrench</topic>
+      <force_torque>
+        <frame>sensor</frame>
+        <measure_direction>child_to_parent</measure_direction>
+      </force_torque>
+    </sensor>
+  </gazebo>
+
+  <!-- 4) RealSense D435i 브라켓 + 카메라 링크 (m0609_rg2_bringup 동일 외삽) -->
+  <xacro:include filename="$(find m0609_rg2_bringup)/urdf/realsense_bracket.urdf.xacro"/>
+
+  <!-- camera_color_frame (+X 정면, +Y 좌, +Z 상)에 Gazebo rgbd_camera 부착,
+       optical_frame_id를 camera_color_optical_frame으로 지정해 TF·PointCloud 100% 정합 -->
+  <gazebo reference="camera_color_frame">
+    <sensor name="wrist_d435i" type="rgbd_camera">
+      <always_on>true</always_on>
+      <update_rate>15</update_rate>
+      <visualize>false</visualize>
+      <topic>/sim/wrist_d435i</topic>
+      <camera name="d435i">
+        <optical_frame_id>camera_color_optical_frame</optical_frame_id>
+        <horizontal_fov>1.211</horizontal_fov>  <!-- ~69.4 deg (D435i 실물 수평 화각) -->
+        <image>
+          <width>640</width>
+          <height>480</height>
+          <format>R8G8B8</format>
+        </image>
+        <clip>
+          <near>0.08</near>
+          <far>3.5</far>
+        </clip>
+        <depth_camera>
+          <clip>
+            <near>0.12</near>
+            <far>3.5</far>
+          </clip>
+        </depth_camera>
+        <noise>
+          <type>gaussian</type>
+          <mean>0.0</mean>
+          <stddev>0.002</stddev>
+        </noise>
+      </camera>
+    </sensor>
+  </gazebo>
+
+  <!-- 5) OnRobot RG2 그리퍼 (시각 STL 동일 + DART 안정 파지용 고마찰 패드 콜리전) -->
+  <link name="rg2_base_link">
+    <inertial>
+      <origin xyz="0 0 0.06" rpy="0 0 0"/>
+      <mass value="0.70"/>
+      <inertia ixx="1.0e-3" ixy="0" ixz="0" iyy="1.0e-3" iyz="0" izz="1.0e-3"/>
+    </inertial>
+    <visual>
+      <geometry><mesh filename="package://onrobot_rg_description/meshes/rg2/visual/base_link.stl"/></geometry>
+      <material name="rg2_white"><color rgba="0.82 0.82 0.82 1"/></material>
+    </visual>
+    <collision>
+      <origin xyz="0 0 0.065" rpy="0 0 0"/>
+      <geometry><box size="0.056 0.068 0.120"/></geometry>
+    </collision>
+  </link>
+  <joint name="joint0" type="fixed">
+    <parent link="tool0"/>
+    <child link="rg2_base_link"/>
+    <origin xyz="0.004 0.0 0.0" rpy="1.5708 0 1.5708"/>
+  </joint>
+
+  <xacro:macro name="rg2_finger_side_gz" params="side reflect">
+    <!-- outer knuckle (reflected actuator+gearbox inertia for stable 1ms DART PID) -->
+    <link name="rg2_${side}_outer_knuckle">
+      <inertial>
+        <origin xyz="0 0 0.02" rpy="0 0 0"/>
+        <mass value="0.05"/>
+        <inertia ixx="2e-3" ixy="0" ixz="0" iyy="2e-3" iyz="0" izz="2e-3"/>
+      </inertial>
+      <visual>
+        <geometry><mesh filename="package://onrobot_rg_description/meshes/rg2/visual/outer_knuckle.stl"/></geometry>
+        <material name="rg2_knuckle_${side}"><color rgba="0.80 0.80 0.80 1"/></material>
+      </visual>
+    </link>
+
+    <!-- inner knuckle (visual only to avoid self-collision lock in DART) -->
+    <link name="rg2_${side}_inner_knuckle">
+      <inertial>
+        <origin xyz="0 0 0.02" rpy="0 0 0"/>
+        <mass value="0.04"/>
+        <inertia ixx="2e-3" ixy="0" ixz="0" iyy="2e-3" iyz="0" izz="2e-3"/>
+      </inertial>
+      <visual>
+        <geometry><mesh filename="package://onrobot_rg_description/meshes/rg2/visual/inner_knuckle.stl"/></geometry>
+        <material name="rg2_iknuckle_${side}"><color rgba="0.80 0.80 0.80 1"/></material>
+      </visual>
+    </link>
+
+    <!-- inner finger: 실제 RG2 패드 STL 시각 + DART 고마찰 직육면체 패드 콜리전 -->
+    <link name="rg2_${side}_inner_finger">
+      <inertial>
+        <origin xyz="0 0 0.02" rpy="0 0 0"/>
+        <mass value="0.06"/>
+        <inertia ixx="2e-3" ixy="0" ixz="0" iyy="2e-3" iyz="0" izz="2e-3"/>
+      </inertial>
+      <visual>
+        <geometry><mesh filename="package://onrobot_rg_description/meshes/rg2/visual/inner_finger.stl"/></geometry>
+        <material name="rg2_finger_${side}"><color rgba="0.14 0.14 0.14 1"/></material>
+      </visual>
+      <collision name="${side}_pad_col">
+        <!-- inner face = +0.0105 m: q=-0.46 -> 109.8mm, q=+0.25 -> 62.0mm (rg2_gripper.py와 1:1 정합) -->
+        <origin xyz="0.0 0.0055 0.028" rpy="0 0 0"/>
+        <geometry><box size="0.022 0.010 0.046"/></geometry>
+      </collision>
+    </link>
+    <gazebo reference="rg2_${side}_inner_finger">
+      <mu1>2.5</mu1>
+      <mu2>2.5</mu2>
+      <kp>1000000.0</kp>
+      <kd>10.0</kd>
+      <minDepth>0.0005</minDepth>
+    </gazebo>
+
+    <joint name="rg2_${side}_inner_knuckle_joint" type="revolute">
+      <origin xyz="0 ${reflect * -0.007678} 0.1422970" rpy="0 0 ${(reflect - 1) * pi / 2}"/>
+      <parent link="rg2_base_link"/>
+      <child link="rg2_${side}_inner_knuckle"/>
+      <axis xyz="1 0 0"/>
+      <limit lower="-0.785398" upper="0.785398" velocity="5.0" effort="40"/>
+      <dynamics damping="0.02" friction="0.0"/>
+    </joint>
+
+    <joint name="rg2_${side}_inner_finger_joint" type="revolute">
+      <origin xyz="0 ${-(0.056770 - 0.017178)} ${0.163974 - 0.125797}" rpy="0 0 0"/>
+      <parent link="rg2_${side}_outer_knuckle"/>
+      <child link="rg2_${side}_inner_finger"/>
+      <axis xyz="1 0 0"/>
+      <limit lower="-0.872665" upper="0.872665" velocity="5.0" effort="40"/>
+      <dynamics damping="0.02" friction="0.0"/>
+    </joint>
+  </xacro:macro>
+
+  <xacro:rg2_finger_side_gz side="left" reflect="1.0"/>
+  <xacro:rg2_finger_side_gz side="right" reflect="-1.0"/>
+
+  <joint name="rg2_finger_joint" type="revolute">
+    <origin xyz="0 -0.017178 0.125797" rpy="0 0 0"/>
+    <parent link="rg2_base_link"/>
+    <child link="rg2_left_outer_knuckle"/>
+    <axis xyz="-1 0 0"/>
+    <limit lower="-0.558505" upper="0.785398" velocity="5.0" effort="40"/>
+    <dynamics damping="0.02" friction="0.0"/>
+  </joint>
+
+  <joint name="rg2_right_outer_knuckle_joint" type="revolute">
+    <parent link="rg2_base_link"/>
+    <child link="rg2_right_outer_knuckle"/>
+    <origin xyz="0 0.017178 0.125797" rpy="0 0 ${pi}"/>
+    <axis xyz="1 0 0"/>
+    <limit lower="-0.785398" upper="0.785398" velocity="5.0" effort="40"/>
+    <dynamics damping="0.02" friction="0.0"/>
+  </joint>
+
+  <!-- 6) Gazebo Harmonic 네이티브 RG2 6축 위치 제어기 + 상태 퍼블리셔
+       I=2e-3 kg*m^2, dt=1ms 기준: p=4.0 -> wn=44.7 rad/s, d=0.18 -> 임계감쇠(d*dt/I=0.09<<1),
+       cmd_max=0.70 Nm -> 패드 레버암 55mm에서 ~12.7 N/손가락(양손가락 합 ~25 N, 실기 RG2 15~20 N급,
+       테이블 하방 쐐기 외력 억제 + 0.35 kg 물체 10배 여유 파지) -->
+  <xacro:macro name="rg2_gz_joint_pos_ctrl" params="jname p_gain:=4.0 d_gain:=0.18 cmd_max:=0.70">
+    <gazebo>
+      <plugin filename="gz-sim-joint-position-controller-system" name="gz::sim::systems::JointPositionController">
+        <joint_name>${jname}</joint_name>
+        <topic>/sim/rg2/${jname}/cmd_pos</topic>
+        <p_gain>${p_gain}</p_gain>
+        <i_gain>0.0</i_gain>
+        <d_gain>${d_gain}</d_gain>
+        <cmd_max>${cmd_max}</cmd_max>
+        <cmd_min>-${cmd_max}</cmd_min>
+        <initial_position>0.0</initial_position>
+      </plugin>
+    </gazebo>
+  </xacro:macro>
+
+  <xacro:rg2_gz_joint_pos_ctrl jname="rg2_finger_joint"              p_gain="4.0" d_gain="0.18" cmd_max="0.35"/>
+  <xacro:rg2_gz_joint_pos_ctrl jname="rg2_right_outer_knuckle_joint" p_gain="4.0" d_gain="0.18" cmd_max="0.35"/>
+  <xacro:rg2_gz_joint_pos_ctrl jname="rg2_left_inner_knuckle_joint"  p_gain="3.0" d_gain="0.15" cmd_max="0.30"/>
+  <xacro:rg2_gz_joint_pos_ctrl jname="rg2_right_inner_knuckle_joint" p_gain="3.0" d_gain="0.15" cmd_max="0.30"/>
+  <xacro:rg2_gz_joint_pos_ctrl jname="rg2_left_inner_finger_joint"   p_gain="4.0" d_gain="0.18" cmd_max="0.35"/>
+  <xacro:rg2_gz_joint_pos_ctrl jname="rg2_right_inner_finger_joint"  p_gain="4.0" d_gain="0.18" cmd_max="0.35"/>
+
+  <gazebo>
+    <plugin filename="gz-sim-joint-state-publisher-system" name="gz::sim::systems::JointStatePublisher">
+      <topic>/sim/rg2/joint_states</topic>
+      <joint_name>rg2_finger_joint</joint_name>
+      <joint_name>rg2_right_outer_knuckle_joint</joint_name>
+      <joint_name>rg2_left_inner_knuckle_joint</joint_name>
+      <joint_name>rg2_right_inner_knuckle_joint</joint_name>
+      <joint_name>rg2_left_inner_finger_joint</joint_name>
+      <joint_name>rg2_right_inner_finger_joint</joint_name>
+    </plugin>
+  </gazebo>
+</robot>
