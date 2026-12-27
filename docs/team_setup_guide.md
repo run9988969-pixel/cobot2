@@ -19,15 +19,20 @@
 ### 실행
 ```bash
 # 1) 드라이버 워크스페이스에 onrobot-ros2 포크 브랜치 반영
-cd ~/cobot2_ws/src/onrobot-ros2
-git fetch origin
-git checkout feat/rg2-status-and-action
-git pull --ff-only origin feat/rg2-status-and-action
+# (최초 클론 시)
+git clone -b feat/rg2-status-and-action https://github.com/jsbzzz/onrobot-ros2.git ~/cobot2_ws/src/onrobot-ros2
 
-# 2) cobot2 저장소 최신화 (브랜치는 작업 대상 브랜치로 전환)
+# (이미 클론되어 있는 경우)
+cd ~/cobot2_ws/src/onrobot-ros2
+git remote add fork https://github.com/jsbzzz/onrobot-ros2.git 2>/dev/null || true
+git fetch fork
+git checkout -B feat/rg2-status-and-action fork/feat/rg2-status-and-action
+
+# 2) cobot2 저장소 최신화 (팀 공유 브랜치: feat/robot-tasks-share)
 cd ~/workspace/cobot2
 git fetch origin
-git status -sb
+git checkout feat/robot-tasks-share
+git pull --ff-only origin feat/robot-tasks-share
 ```
 
 ### 완료 확인
