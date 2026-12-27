@@ -20,11 +20,13 @@ def run_hmi(
     rgb_topic: str = "/camera/color/image_raw",
     grasp_overlay_topic: str = "/cobot2/grasp_overlay",
     seg_overlay_topic: str = "/seg/overlay",
+    use_compressed: bool = False,
 ) -> None:
     bridge = HmiRosBridge(
         rgb_topic=rgb_topic,
         grasp_overlay_topic=grasp_overlay_topic,
         seg_overlay_topic=seg_overlay_topic,
+        use_compressed=use_compressed,
     )
 
     root = tk.Tk()
@@ -87,6 +89,7 @@ def run_hmi(
     def _poll() -> None:
         cam_panel.refresh()
         force_panel.refresh()
+        task_panel.refresh()
         manual_panel.refresh()
         log_panel.refresh()
         with bridge.lock:
@@ -117,11 +120,13 @@ def main(args=None) -> None:
     parser.add_argument("--rgb-topic", default="/camera/color/image_raw")
     parser.add_argument("--grasp-overlay-topic", default="/cobot2/grasp_overlay")
     parser.add_argument("--seg-overlay-topic", default="/seg/overlay")
+    parser.add_argument("--compressed", action="store_true", help="실기 LAN 대역폭 보호: /compressed JPEG 토픽 구독")
     parsed, _ = parser.parse_known_args(args=args)
     run_hmi(
         rgb_topic=parsed.rgb_topic,
         grasp_overlay_topic=parsed.grasp_overlay_topic,
         seg_overlay_topic=parsed.seg_overlay_topic,
+        use_compressed=bool(parsed.compressed),
     )
 
 

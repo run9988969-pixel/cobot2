@@ -919,17 +919,23 @@ def create_executor_node(
                     tp = req.target_pose.pose
                     z_off = float(req.above_offset_m) if ctype == "move_above_point" else 0.0
                     q = tp.orientation
-                    if math.sqrt(q.x * q.x + q.y * q.y + q.z * q.z + q.w * q.w) > 1e-6:
+                    if ctype == "move_pose" and math.sqrt(q.x * q.x + q.y * q.y + q.z * q.z + q.w * q.w) > 1e-6:
                         target = pos_quat_to_doosan_pose(
                             [tp.position.x, tp.position.y, tp.position.z + z_off],
                             [q.x, q.y, q.z, q.w],
                             cur_zyz_deg=cur[3:6],
                         )
                     else:
+                        # move_above_point는 ROS 기본 단위 쿼터니언(0,0,0,1 -> ry=0° 천장향함!)을 쓰지 않고
+                        # 현재 수직 하향 자세(ry=180°)를 유지하며, 실기 바닥 높이 기준 안전 상공을 확보합니다.
+                        safe_z_mm = max(
+                            (tp.position.z + z_off) * 1000.0,
+                            float(self.zone_config.floor_z_mm) + z_off * 1000.0,
+                        )
                         target = [
                             tp.position.x * 1000.0,
                             tp.position.y * 1000.0,
-                            (tp.position.z + z_off) * 1000.0,
+                            safe_z_mm,
                             float(cur[3]),
                             180.0,
                             float(cur[5]),

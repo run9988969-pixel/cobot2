@@ -1392,7 +1392,8 @@ class RG2ActionAdapter:
             raise GripperError("RG2 GripperCommand 액션 서버에 연결할 수 없습니다.")
 
         goal = self._GripperCommand.Goal()
-        goal.command.position = width_mm_to_joint_rad(width_mm, clamp_to_urdf=True)
+        # 실물 RG2 0 mm(+0.8497 rad)까지 완전 닫힘 허용 (Gazebo 브리지는 자체적으로 URDF 한계 클램프)
+        goal.command.position = width_mm_to_joint_rad(width_mm, clamp_to_urdf=False)
         goal.command.max_effort = float(force_n)
 
         goal_fut = self._action_client.send_goal_async(goal)
@@ -2124,13 +2125,14 @@ class TaskExecutor:
                     command_summary=cmd_summary,
                 )
             vel = step.generator.vel_mm_s or constraints.travel_speed_mm_s
+            acc = max(vel, min(vel * 2.5, 80.0))
             try:
                 self.arm.send_move_line(
                     goal_pose,
                     vel,
-                    vel,
+                    acc,
                     rot_vel=step.generator.rot_vel_deg_s,
-                    rot_acc=step.generator.rot_vel_deg_s,
+                    rot_acc=max(step.generator.rot_vel_deg_s, min(step.generator.rot_vel_deg_s * 2.0, 60.0)),
                     ref=ref,
                     mode=0,
                 )
@@ -2141,13 +2143,15 @@ class TaskExecutor:
         elif isinstance(step.generator, TargetJoints):
             assert goal_joints is not None
             vel_j = step.generator.vel_deg_s or constraints.joint_speed_deg_s
-            self.arm.send_move_joint(goal_joints, vel_j, vel_j, mode=0)
+            acc_j = max(vel_j, min(vel_j * 2.0, 60.0))
+            self.arm.send_move_joint(goal_joints, vel_j, acc_j, mode=0)
 
         begin = quiet_since = time.monotonic()
         deadline = begin + limit_s
         last_pose = start_pose
         last_joints = start_joints
         is_hold = isinstance(step.generator, HoldCurrent)
+        motion_started = False
 
         try:
             while True:
@@ -2179,15 +2183,17 @@ class TaskExecutor:
                 busy = False
                 if isinstance(step.generator, TargetPose):
                     here_pose = self.arm.get_pose(ref=ref)
-                    busy = self.arm.is_motion_busy()
+                    busy = bool(self.arm.is_motion_busy() or (state == 2))
                     d_step, r_step = pose_gap(here_pose, last_pose or here_pose)
                     if busy or d_step > 0.2 or r_step > 0.2:
+                        motion_started = True
                         quiet_since = now
                         last_pose = here_pose
                 elif isinstance(step.generator, TargetJoints):
                     here_joints = self.arm.get_joints()
-                    busy = self.arm.is_joint_motion_busy()
+                    busy = bool(self.arm.is_joint_motion_busy() or (state == 2))
                     if busy or joint_gap(here_joints, last_joints or here_joints) > 0.15:
+                        motion_started = True
                         quiet_since = now
                         last_joints = here_joints
                 else:
@@ -2212,12 +2218,14 @@ class TaskExecutor:
                 reasons.extend(term_reasons)
 
                 short_stop_detail = ""
+                short_quiet_s = 0.65 if motion_started else 1.20
+                short_begin_s = 0.45 if motion_started else 1.20
                 if (
                     not is_hold
                     and not (flags & StopFlags.REACHED)
                     and not busy
-                    and (now - quiet_since >= 0.45)
-                    and (now - begin >= 0.35)
+                    and (now - quiet_since >= short_quiet_s)
+                    and (now - begin >= short_begin_s)
                 ):
                     flags |= StopFlags.SHORT_STOP
                     if goal_pose is not None and here_pose is not None:
@@ -2590,14 +2598,24 @@ class TaskExecutor:
     ) -> StepOutcome:
         """물체를 들고 있는 상태에서 지정 6D 포즈로 이동 → 소프트 터치 하강 → 해제 → 상승."""
         bounds = ctx.constraints.workspace_bounds or self.zone_config.bounds
-        if not bounds.contains_xyz(dest_pose[0], dest_pose[1], dest_pose[2]):
+        # 카메라 우클릭으로 빈 작업대 바닥(예: D435i Z=-0.1~3.6mm)을 지정한 경우,
+        # 파지 시 바닥 이격 높이(floor_z_mm + tip_above_table_mm) 및 min_z_mm 이상으로 안전 보정
+        safe_floor_z = max(
+            float(self.zone_config.floor_z_mm)
+            + max(float(ctx.tip_above_table_mm), float(self.zone_config.floor_gap_mm)),
+            float(bounds.min_z_mm),
+        )
+        place_pose = list(dest_pose)
+        if place_pose[2] < safe_floor_z:
+            place_pose[2] = safe_floor_z
+        if not bounds.contains_xyz(place_pose[0], place_pose[1], place_pose[2]):
             raise TaskExecutionError(
                 "OUT_OF_WORKSPACE",
-                f"배치 목적지가 작업 영역 밖입니다: ({dest_pose[0]:.1f}, {dest_pose[1]:.1f}, {dest_pose[2]:.1f})",
+                f"배치 목적지가 작업 영역 밖입니다: ({place_pose[0]:.1f}, {place_pose[1]:.1f}, {place_pose[2]:.1f})",
             )
 
-        above_z = min(dest_pose[2] + float(ctx.constraints.approach_clearance_mm), bounds.max_z_mm)
-        above_pose = [dest_pose[0], dest_pose[1], above_z, dest_pose[3], dest_pose[4], dest_pose[5]]
+        above_z = min(place_pose[2] + float(ctx.constraints.approach_clearance_mm), bounds.max_z_mm)
+        above_pose = [place_pose[0], place_pose[1], above_z, place_pose[3], place_pose[4], place_pose[5]]
 
         # 1) 상공 이동
         self._emit_event(ctx, TaskPhase.TRANSPORT, f"{step_prefix}_transport", {"above_pose": above_pose})
@@ -2619,7 +2637,7 @@ class TaskExecutor:
         self._emit_event(ctx, TaskPhase.DELIVER, f"{step_prefix}_descend_soft_touch")
         descend_outcome = self.execute_arm_step(
             ArmStep(
-                generator=TargetPose(dest_pose, vel_mm_s=ctx.constraints.descend_speed_mm_s),
+                generator=TargetPose(place_pose, vel_mm_s=ctx.constraints.descend_speed_mm_s),
                 termination=AnyOf(
                     ReachPose(),
                     ForceExceed("z", ctx.constraints.touch_force_n),

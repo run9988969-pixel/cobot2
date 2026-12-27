@@ -11,6 +11,8 @@
 
 from __future__ import annotations
 
+import os
+from ament_index_python.packages import get_package_share_directory
 from launch import LaunchDescription
 from launch.actions import DeclareLaunchArgument
 from launch.conditions import IfCondition
@@ -19,14 +21,19 @@ from launch_ros.actions import Node
 
 
 def generate_launch_description() -> LaunchDescription:
+    default_zones_real = os.path.join(
+        get_package_share_directory("cobot2_control"), "config", "zones_real.yaml"
+    )
     args = [
         DeclareLaunchArgument("environment", default_value="real", description="real | virtual"),
         DeclareLaunchArgument("namespace", default_value="/dsr01", description="Doosan controller namespace"),
         DeclareLaunchArgument("perception_mode", default_value="auto", description="auto | remote_seg | local_rgbd_pca"),
         DeclareLaunchArgument("self_filter_mode", default_value="urdf_mesh", description="urdf_mesh | z_slice"),
-        DeclareLaunchArgument("floor_z_m", default_value="0.099", description="Tabletop Z height in base_link [m]"),
+        DeclareLaunchArgument("floor_z_m", default_value="0.0036", description="D435i depth tabletop Z in base_link [m]"),
+        DeclareLaunchArgument("zones_config", default_value=default_zones_real, description="실기 TCP 기준 작업공간/구역 YAML"),
         DeclareLaunchArgument("auto_move_lookout", default_value="false", description="실기 안전을 위해 기본 false (HMI에서 수동 클릭)"),
         DeclareLaunchArgument("enable_closed_loop_refine", default_value="true", description="2-Step Pre-grasp Look-again"),
+        DeclareLaunchArgument("use_compressed", default_value="true", description="실기 LAN 대역폭 보호: JPEG/PNG compressed 토픽 구독"),
         DeclareLaunchArgument("record_bag", default_value="true", description="Record MCAP episode bags into <ws>/bag/"),
         DeclareLaunchArgument("bag_profile", default_value="debug", description="debug | train"),
         DeclareLaunchArgument("start_legacy_bridge", default_value="false", description="Optional /selected_object bridge"),
@@ -42,6 +49,7 @@ def generate_launch_description() -> LaunchDescription:
             "perception_mode": LaunchConfiguration("perception_mode"),
             "self_filter_mode": LaunchConfiguration("self_filter_mode"),
             "floor_z_m": LaunchConfiguration("floor_z_m"),
+            "use_compressed": LaunchConfiguration("use_compressed"),
         }],
         output="screen",
     )
@@ -61,6 +69,7 @@ def generate_launch_description() -> LaunchDescription:
         parameters=[{
             "environment": LaunchConfiguration("environment"),
             "namespace": LaunchConfiguration("namespace"),
+            "zones_config": LaunchConfiguration("zones_config"),
             "use_rt_topics": True,
             "virtual_assume_grasp": PythonExpression(["'", LaunchConfiguration("environment"), "' == 'virtual'"]),
             "auto_move_lookout": LaunchConfiguration("auto_move_lookout"),

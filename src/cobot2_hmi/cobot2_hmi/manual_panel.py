@@ -40,7 +40,7 @@ class ManualControlPanel(ttk.Frame):
         frame_bar = ttk.Frame(cjog)
         frame_bar.pack(fill="x", pady=(0, 3))
         ttk.Label(frame_bar, text="조그 기준:").pack(side="left")
-        self.jog_frame_var = tk.StringVar(value="tcp")
+        self.jog_frame_var = tk.StringVar(value="base_link")
         ttk.Radiobutton(frame_bar, text="TCP (그리퍼 기준)", value="tcp", variable=self.jog_frame_var).pack(side="left", padx=3)
         ttk.Radiobutton(frame_bar, text="Base (로봇 베이스 기준)", value="base_link", variable=self.jog_frame_var).pack(side="left", padx=3)
         self.ignore_bounds = tk.BooleanVar(value=False)

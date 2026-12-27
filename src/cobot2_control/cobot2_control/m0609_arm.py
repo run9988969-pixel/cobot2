@@ -609,17 +609,23 @@ class M0609Arm:
         return int(self._call_service("check_motion", timeout=timeout).status)
 
     def is_motion_busy(self) -> bool:
-        """현재 로봇이 이동 중인지 확인합니다 (`/rt_topic/actual_tcp_velocity` 우선, 미수신 시 폴백)."""
+        """현재 로봇이 이동 중인지 확인합니다 (`/rt_topic/robot_state==MOVING`·`actual_tcp_velocity` 우선, 미수신 시 폴백)."""
+        rt_state = self._get_fresh_rt("robot_state", min_len=1)
+        if rt_state is not None and int(round(rt_state[0])) == 2:
+            return True
         rt_vel = self._get_fresh_rt("actual_tcp_velocity", min_len=6)
         if rt_vel is not None:
             return (
-                math.hypot(rt_vel[0], rt_vel[1], rt_vel[2]) > 1.0
-                or max(abs(v) for v in rt_vel[3:6]) > 0.5
+                math.hypot(rt_vel[0], rt_vel[1], rt_vel[2]) > 0.5
+                or max(abs(v) for v in rt_vel[3:6]) > 0.3
             )
         return self.check_motion() != 0
 
     def is_joint_motion_busy(self) -> bool:
-        """관절 이동 중 여부 확인 (RT 관절 위치 스트림 수신 시 위치 변화량으로 판별, 아니면 폴백)."""
+        """관절 이동 중 여부 확인 (`robot_state==MOVING` 우선, 미수신 시 폴백)."""
+        rt_state = self._get_fresh_rt("robot_state", min_len=1)
+        if rt_state is not None and int(round(rt_state[0])) == 2:
+            return True
         rt_pos = self._get_fresh_rt("actual_joint_position", min_len=6)
         if rt_pos is not None:
             return False

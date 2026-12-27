@@ -58,7 +58,7 @@ def create_grasp_estimator_node():
     from rclpy.callback_groups import ReentrantCallbackGroup
     from rclpy.node import Node
     from rclpy.qos import qos_profile_sensor_data
-    from sensor_msgs.msg import CameraInfo, Image, PointCloud2, PointField
+    from sensor_msgs.msg import CameraInfo, CompressedImage, Image, PointCloud2, PointField
     from std_msgs.msg import ColorRGBA
     import tf2_ros
     from visualization_msgs.msg import Marker, MarkerArray
@@ -90,6 +90,7 @@ def create_grasp_estimator_node():
             self.declare_parameter("secondary_target_topic", "/cobot2/secondary_target")
             self.declare_parameter("overlay_topic", "/cobot2/grasp_overlay")
             self.declare_parameter("overlay_hz", 10.0)
+            self.declare_parameter("use_compressed", False)
 
             self.mode = str(self.get_parameter("perception_mode").value)
             self.floor_z_m = float(self.get_parameter("floor_z_m").value)
@@ -98,6 +99,7 @@ def create_grasp_estimator_node():
             self.self_filter_padding_m = float(self.get_parameter("self_filter_padding_m").value)
             self.depth_edge_jump_m = float(self.get_parameter("depth_edge_jump_m").value)
             self.publish_sf_debug = bool(self.get_parameter("publish_self_filter_debug").value)
+            self.use_compressed = bool(self.get_parameter("use_compressed").value)
             self.add_on_set_parameters_callback(self._on_params)
 
             self.urdf_self_filter: Optional[UrdfMeshSelfFilter] = None
@@ -115,7 +117,12 @@ def create_grasp_estimator_node():
             self.lock = threading.Lock()
             self.depth_cond = threading.Condition(self.lock)
             self.latest_rgb: Optional[np.ndarray] = None
+            self._latest_rgb_comp_bytes: Optional[bytes] = None
+            self._latest_rgb_comp_mono: float = 0.0
+            self._decoded_rgb_mono: float = -1.0
             self.latest_depth_m: Optional[np.ndarray] = None
+            self._latest_depth_comp: Optional[Tuple[bytes, str]] = None
+            self._decoded_depth_mono: float = -1.0
             self.latest_depth_mono: float = 0.0
             self.latest_info: Optional[Tuple[float, float, float, float]] = None
             self.latest_cam_frame: str = "camera_color_optical_frame"
@@ -133,8 +140,12 @@ def create_grasp_estimator_node():
             self.secondary_pub = self.create_publisher(
                 GraspTarget, str(self.get_parameter("secondary_target_topic").value), 10
             )
+            overlay_topic = str(self.get_parameter("overlay_topic").value)
             self.overlay_pub = self.create_publisher(
-                Image, str(self.get_parameter("overlay_topic").value), qos_profile_sensor_data
+                Image, overlay_topic, qos_profile_sensor_data
+            )
+            self.overlay_comp_pub = self.create_publisher(
+                CompressedImage, f"{overlay_topic}/compressed", qos_profile_sensor_data
             )
             self.sf_markers_pub = self.create_publisher(MarkerArray, "/cobot2/self_filter_markers", 10)
             self.sf_cloud_pub = self.create_publisher(PointCloud2, "/cobot2/self_filter_cloud", 10)
@@ -142,14 +153,29 @@ def create_grasp_estimator_node():
                 PointStamped, str(self.get_parameter("target_uv_topic").value), 10
             )
 
-            self.create_subscription(
-                Image, str(self.get_parameter("rgb_topic").value), self._on_rgb,
-                qos_profile_sensor_data, callback_group=self.cb,
-            )
-            self.create_subscription(
-                Image, str(self.get_parameter("depth_topic").value), self._on_depth,
-                qos_profile_sensor_data, callback_group=self.cb,
-            )
+            rgb_topic = str(self.get_parameter("rgb_topic").value)
+            depth_topic = str(self.get_parameter("depth_topic").value)
+            if self.use_compressed:
+                rgb_comp = rgb_topic if rgb_topic.endswith("/compressed") else f"{rgb_topic}/compressed"
+                dep_comp = depth_topic if depth_topic.endswith("/compressedDepth") else f"{depth_topic}/compressedDepth"
+                self.create_subscription(
+                    CompressedImage, rgb_comp, self._on_rgb_compressed,
+                    qos_profile_sensor_data, callback_group=self.cb,
+                )
+                self.create_subscription(
+                    CompressedImage, dep_comp, self._on_depth_compressed,
+                    qos_profile_sensor_data, callback_group=self.cb,
+                )
+                self.get_logger().info(f"Compressed 모드 활성: rgb={rgb_comp}, depth={dep_comp}")
+            else:
+                self.create_subscription(
+                    Image, rgb_topic, self._on_rgb,
+                    qos_profile_sensor_data, callback_group=self.cb,
+                )
+                self.create_subscription(
+                    Image, depth_topic, self._on_depth,
+                    qos_profile_sensor_data, callback_group=self.cb,
+                )
             self.create_subscription(
                 CameraInfo, str(self.get_parameter("camera_info_topic").value), self._on_info,
                 qos_profile_sensor_data, callback_group=self.cb,
@@ -308,6 +334,37 @@ def create_grasp_estimator_node():
             with self.lock:
                 self.latest_rgb = rgb
 
+        def _on_rgb_compressed(self, msg: CompressedImage) -> None:
+            # 30Hz 전 프레임 즉시 디코딩을 피하고 raw 바이트만 보관 -> _tick_overlay(10Hz)에서 지연 디코딩
+            if not msg.data:
+                return
+            raw_bytes = bytes(msg.data)
+            with self.lock:
+                self._latest_rgb_comp_bytes = raw_bytes
+                self._latest_rgb_comp_mono = time.monotonic()
+
+        def _get_latest_rgb(self) -> Optional[np.ndarray]:
+            with self.lock:
+                raw_bytes = self._latest_rgb_comp_bytes
+                comp_mono = self._latest_rgb_comp_mono
+                dec_mono = self._decoded_rgb_mono
+                cached = self.latest_rgb
+            if raw_bytes is not None and comp_mono > dec_mono:
+                import cv2
+
+                try:
+                    buf = np.frombuffer(raw_bytes, dtype=np.uint8)
+                    bgr = cv2.imdecode(buf, cv2.IMREAD_COLOR)
+                    if bgr is not None:
+                        rgb = cv2.cvtColor(bgr, cv2.COLOR_BGR2RGB)
+                        with self.lock:
+                            self.latest_rgb = rgb
+                            self._decoded_rgb_mono = comp_mono
+                        return rgb
+                except Exception:
+                    return cached
+            return cached
+
         def _on_depth(self, msg: Image) -> None:
             try:
                 raw = self.bridge.imgmsg_to_cv2(msg, desired_encoding="passthrough")
@@ -316,8 +373,48 @@ def create_grasp_estimator_node():
                 return
             with self.depth_cond:
                 self.latest_depth_m = dm
+                self._latest_depth_comp = None
+                self.latest_depth_mono = time.monotonic()
+                self._decoded_depth_mono = self.latest_depth_mono
+                self.depth_cond.notify_all()
+
+        def _on_depth_compressed(self, msg: CompressedImage) -> None:
+            # 30Hz 1280x720 16-bit PNG 상시 디코딩(CPU 100%)을 방지: 바이트만 저장하고 클릭/Refine 시 지연 디코딩
+            if len(msg.data) <= 12:
+                return
+            raw_bytes = bytes(msg.data)
+            fmt = str(msg.format or "")
+            with self.depth_cond:
+                self._latest_depth_comp = (raw_bytes, fmt)
                 self.latest_depth_mono = time.monotonic()
                 self.depth_cond.notify_all()
+
+        def _get_latest_depth_m(self) -> Optional[np.ndarray]:
+            with self.lock:
+                comp = self._latest_depth_comp
+                d_mono = self.latest_depth_mono
+                dec_mono = self._decoded_depth_mono
+                cached = self.latest_depth_m
+            if comp is not None and d_mono > dec_mono:
+                import cv2
+
+                raw_bytes, fmt = comp
+                try:
+                    buf = np.frombuffer(raw_bytes, dtype=np.uint8)
+                    fmt_l = fmt.lower()
+                    payload = buf[12:] if "compresseddepth" in fmt_l else buf
+                    raw = cv2.imdecode(payload, cv2.IMREAD_UNCHANGED)
+                    if raw is None and "compresseddepth" not in fmt_l and buf.size > 12:
+                        raw = cv2.imdecode(buf[12:], cv2.IMREAD_UNCHANGED)
+                    if raw is not None:
+                        dm = depth_image_to_meters(raw)
+                        with self.lock:
+                            self.latest_depth_m = dm
+                            self._decoded_depth_mono = d_mono
+                        return dm
+                except Exception:
+                    return cached
+            return cached
 
         def _on_info(self, msg: CameraInfo) -> None:
             intr = (float(msg.k[0]), float(msg.k[4]), float(msg.k[2]), float(msg.k[5]))
@@ -458,8 +555,8 @@ def create_grasp_estimator_node():
             override_quat_xyzw: Optional[Tuple[float, float, float, float]] = None,
             forward_uv: bool = True,
         ) -> GraspEstimate:
+            dm = self._get_latest_depth_m()
             with self.lock:
-                dm = self.latest_depth_m
                 intr = self.latest_info
                 cam_frame = self.latest_cam_frame
                 self.last_click_uv = (u, v)
@@ -587,14 +684,14 @@ def create_grasp_estimator_node():
                         if rem <= 0.0:
                             break
                         self.depth_cond.wait(timeout=rem)
-                    if self.latest_depth_m is None or self.latest_depth_mono <= t_req:
+                    if (self.latest_depth_m is None and self._latest_depth_comp is None) or self.latest_depth_mono <= t_req:
                         response.success = False
                         response.error_code = "NO_FRESH_FRAME"
                         response.message = f"Pre-grasp 도착 후 {timeout_s:.1f}s 내 새 깊이 프레임을 수신하지 못했습니다."
                         return response
-                dm = self.latest_depth_m
                 intr = self.latest_info
                 cam_frame = self.latest_cam_frame
+            dm = self._get_latest_depth_m()
 
             if dm is None or intr is None:
                 response.success = False
@@ -649,8 +746,8 @@ def create_grasp_estimator_node():
             return response
 
         def _srv_query_point_3d(self, request: QueryPoint3D.Request, response: QueryPoint3D.Response):
+            dm = self._get_latest_depth_m()
             with self.lock:
-                dm = self.latest_depth_m
                 intr = self.latest_info
                 cam_frame = self.latest_cam_frame
             T_base_cam = self._lookup_T_base_cam(cam_frame)
@@ -680,8 +777,12 @@ def create_grasp_estimator_node():
             return response
 
         def _tick_overlay(self) -> None:
+            want_raw = (not self.use_compressed) or (self.overlay_pub.get_subscription_count() > 0)
+            want_comp = self.overlay_comp_pub.get_subscription_count() > 0
+            if not want_raw and not want_comp:
+                return
+            rgb = self._get_latest_rgb()
             with self.lock:
-                rgb = self.latest_rgb
                 intr = self.latest_info
                 cam_frame = self.latest_cam_frame
                 primary = self.primary_target
@@ -703,10 +804,23 @@ def create_grasp_estimator_node():
                 open_width_m=rec_open,
             )
             try:
-                out_msg = self.bridge.cv2_to_imgmsg(vis, encoding="rgb8")
-                out_msg.header.stamp = self.get_clock().now().to_msg()
-                out_msg.header.frame_id = cam_frame
-                self.overlay_pub.publish(out_msg)
+                now_msg = self.get_clock().now().to_msg()
+                if not self.use_compressed or self.overlay_pub.get_subscription_count() > 0:
+                    out_msg = self.bridge.cv2_to_imgmsg(vis, encoding="rgb8")
+                    out_msg.header.stamp = now_msg
+                    out_msg.header.frame_id = cam_frame
+                    self.overlay_pub.publish(out_msg)
+                if self.overlay_comp_pub.get_subscription_count() > 0:
+                    import cv2
+
+                    ok, enc = cv2.imencode(".jpg", cv2.cvtColor(vis, cv2.COLOR_RGB2BGR), [int(cv2.IMWRITE_JPEG_QUALITY), 82])
+                    if ok:
+                        cmsg = CompressedImage()
+                        cmsg.header.stamp = now_msg
+                        cmsg.header.frame_id = cam_frame
+                        cmsg.format = "jpeg"
+                        cmsg.data = enc.tobytes()
+                        self.overlay_comp_pub.publish(cmsg)
             except Exception:
                 pass
 

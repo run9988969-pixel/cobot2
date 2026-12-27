@@ -381,9 +381,18 @@ def compute_corridor_clearance_m(
     pos_pc = strip_pc[strip_pc > 0.0]
     neg_pc = -strip_pc[strip_pc < 0.0]
 
-    # Require >= 8 obstacle points per side to avoid single-pixel depth noise collapsing the corridor
-    d_pos = float(np.percentile(pos_pc, 5.0)) if pos_pc.size >= 8 else float("inf")
-    d_neg = float(np.percentile(neg_pc, 5.0)) if neg_pc.size >= 8 else float("inf")
+    # 실기 고해상도(1280x720) 구형 물체의 얇은 경계 링/플라잉 픽셀 오탐 방지:
+    # 최소 점 개수(>=12)와 닫힘 축 방향 실물 두께(p95 - p05 >= 4mm)를 함께 요구
+    def _valid_side_dist(arr: np.ndarray) -> float:
+        if arr.size < 12:
+            return float("inf")
+        p05, p95 = np.percentile(arr, [5.0, 95.0])
+        if float(p95 - p05) < 0.004:
+            return float("inf")
+        return float(p05)
+
+    d_pos = _valid_side_dist(pos_pc)
+    d_neg = _valid_side_dist(neg_pc)
     d_min = min(d_pos, d_neg)
     clearance_width_m = round(2.0 * d_min, 4) if math.isfinite(d_min) else 0.0
 
@@ -654,10 +663,36 @@ def estimate_grasp_from_rgbd_click(
             if nz.size > 0:
                 seed_lbl = int(np.bincount(nz).argmax())
         if seed_lbl > 0 and num_labels > 1:
-            comp_pts = pts_base_grid[cc_map == seed_lbl]
+            seed_mask = cc_map == seed_lbl
+            comp_pts = pts_base_grid[seed_mask]
             dist_xy = np.linalg.norm(comp_pts[:, :2] - p_seed_base[:2], axis=1)
             pts_obj = comp_pts[dist_xy <= max(cluster_radius_m, 0.13)]
-            neighbor_roi_base = pts_base_grid[above_2d & (cc_map != seed_lbl)]
+            # 구형·곡면 물체(오렌지·사과 등)의 급경사 테두리에서 14mm 깊이 단차로 떨어져 나온
+            # 얇은 자가-실루엣 링/소형 플라잉 픽셀을 인접 장애물(neighbor_roi_base)에서 제외
+            other_mask = above_2d & (~seed_mask)
+            try:
+                import cv2
+
+                halo_r = 6 if w >= 1000 else 3
+                min_comp_px = 35 if w >= 1000 else 15
+                kernel = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (2 * halo_r + 1, 2 * halo_r + 1))
+                seed_halo = cv2.dilate(seed_mask.astype(np.uint8), kernel) > 0
+                clean_other = np.zeros_like(other_mask, dtype=bool)
+                other_lbls = np.unique(cc_map[other_mask])
+                for ol in other_lbls:
+                    if ol <= 0 or ol == seed_lbl:
+                        continue
+                    om = cc_map == ol
+                    cnt = int(np.count_nonzero(om))
+                    if cnt < min_comp_px:
+                        continue
+                    # 성분의 85% 이상이 타깃 실루엣 좁은 테두리(halo) 안에만 있으면 자가-테두리로 간주
+                    if (np.count_nonzero(om & seed_halo) / float(cnt)) >= 0.85:
+                        continue
+                    clean_other |= om
+                neighbor_roi_base = pts_base_grid[clean_other]
+            except Exception:
+                neighbor_roi_base = pts_base_grid[other_mask]
     except Exception:
         pts_obj = np.empty((0, 3), dtype=np.float64)
     t_cc_ms = (time.perf_counter() - t_cc0) * 1000.0

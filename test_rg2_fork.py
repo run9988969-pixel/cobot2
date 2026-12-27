@@ -19,7 +19,9 @@ from __future__ import annotations
 
 import argparse
 from collections import deque
+import csv
 import math
+from pathlib import Path
 import queue
 import sys
 import threading
@@ -140,7 +142,10 @@ def _make_mock_node(action_name: str):
             pass
 
         def restartPowerCycle(self) -> None:
-            pass
+            with self.lock:
+                for k in self.safety_flags:
+                    self.safety_flags[k] = 0
+                self.busy = 0
 
     class MockOnRobotRGNode(OnRobotRGNode):
         def __init__(self):
@@ -156,12 +161,22 @@ def _make_mock_node(action_name: str):
             self.command.rgfr = self.default_force
             self.stop = False
             self.status = None
+            self._goal_lock = threading.Lock()
+            self._goal_active = False
             self.logger = rclpy.logging.get_logger("OnRobotRGMock")
             self.gripper = FakeGripper(self)
             self.set_command_srv = self.create_service(
                 SetCommand,
                 "/onrobot/sendCommand",
                 self.sendCommandCallback,
+                callback_group=self.reentrant,
+            )
+            from std_srvs.srv import Trigger
+
+            self.restart_power_srv = self.create_service(
+                Trigger,
+                "/onrobot/restartPower",
+                self.restartPowerCycle,
                 callback_group=self.reentrant,
             )
             self.gripper_srv = rclpy.action.ActionServer(
@@ -181,15 +196,17 @@ def _make_mock_node(action_name: str):
 class RG2TestClient:
     """`/onrobot/status`, `GripperCommand` 액션, `/onrobot/sendCommand` 비동기 클라이언트."""
 
-    def __init__(self, action_name: str, status_topic: str = "/onrobot/status"):
+    def __init__(self, action_name: str, status_topic: str = "/onrobot/status", record_csv: Optional[str] = None):
         import rclpy
         from rclpy.action import ActionClient
         from onrobot_rg_msgs.msg import OnRobotRGInput
         from onrobot_rg_msgs.srv import SetCommand
         from control_msgs.action import GripperCommand
+        from std_srvs.srv import Trigger
 
         self._GripperCommand = GripperCommand
         self._SetCommand = SetCommand
+        self._Trigger = Trigger
         self.node = rclpy.create_node("rg2_fork_tester")
         self.action_name = action_name
         self.lock = threading.Lock()
@@ -199,10 +216,24 @@ class RG2TestClient:
         self.active_goal_handle = None
         self.events: "queue.Queue[str]" = queue.Queue()
         self.latest_result: Optional[dict] = None
+        self.current_label: str = "빈손"
+        self._last_cmd_meta: tuple[float, float] = (0.0, 0.0)
+        self.csv_path: Optional[Path] = Path(record_csv) if record_csv else None
+        self.log_path: Optional[Path] = self.csv_path.with_suffix(".log") if self.csv_path else None
+        if self.csv_path is not None:
+            self.csv_path.parent.mkdir(parents=True, exist_ok=True)
+            if not self.csv_path.exists():
+                with self.csv_path.open("w", newline="", encoding="utf-8") as fp:
+                    csv.writer(fp).writerow([
+                        "timestamp", "label", "event", "target_width_mm", "target_force_n",
+                        "status", "gwdf_mm", "ggwd_mm", "gfof_mm", "result_width_mm",
+                        "reached", "stalled", "BUSY", "GRIP", "S1_P", "S1_T", "S2_P", "S2_T", "SAFETY", "note",
+                    ])
 
         self.node.create_subscription(OnRobotRGInput, status_topic, self._on_status, 10)
         self.action_client = ActionClient(self.node, GripperCommand, action_name)
         self.legacy_client = self.node.create_client(SetCommand, "/onrobot/sendCommand")
+        self.restart_client = self.node.create_client(Trigger, "/onrobot/restartPower")
 
     def _on_status(self, msg) -> None:
         now = time.monotonic()
@@ -224,21 +255,93 @@ class RG2TestClient:
                 hz = 0.0
             return self.latest_status, age, hz
 
+    def set_label(self, text: str) -> None:
+        with self.lock:
+            self.current_label = (text or "").strip() or "미지정"
+
+    def get_label(self) -> str:
+        with self.lock:
+            return self.current_label
+
+    def _append_csv(
+        self,
+        event: str,
+        *,
+        target_w: Optional[float] = None,
+        target_f: Optional[float] = None,
+        status_str: str = "",
+        res_w: Optional[float] = None,
+        reached: Optional[bool] = None,
+        stalled: Optional[bool] = None,
+        note: str = "",
+    ) -> None:
+        if self.csv_path is None:
+            return
+        snap, _, _ = self.get_snapshot()
+        bits = (snap or {}).get("bits", {})
+        row = [
+            time.strftime("%Y-%m-%d %H:%M:%S"),
+            self.get_label(),
+            event,
+            "" if target_w is None else f"{target_w:.1f}",
+            "" if target_f is None else f"{target_f:.1f}",
+            status_str,
+            "" if snap is None else f"{snap['gwdf_mm']:.1f}",
+            "" if snap is None else f"{snap['ggwd_mm']:.1f}",
+            "" if snap is None else f"{snap['gfof_mm']:.1f}",
+            "" if res_w is None else f"{res_w:.1f}",
+            "" if reached is None else str(bool(reached)),
+            "" if stalled is None else str(bool(stalled)),
+            int(bool(bits.get("BUSY", False))),
+            int(bool(bits.get("GRIP", False))),
+            int(bool(bits.get("S1_P", False))),
+            int(bool(bits.get("S1_T", False))),
+            int(bool(bits.get("S2_P", False))),
+            int(bool(bits.get("S2_T", False))),
+            int(bool(bits.get("SAFETY", False))),
+            note,
+        ]
+        try:
+            with self.csv_path.open("a", newline="", encoding="utf-8") as fp:
+                csv.writer(fp).writerow(row)
+        except Exception:
+            pass
+
     def log(self, text: str) -> None:
         ts = time.strftime("%H:%M:%S")
-        self.events.put(f"[{ts}] {text}")
+        lbl = self.get_label()
+        line = f"[{ts}] [{lbl}] {text}"
+        self.events.put(line)
+        if self.log_path is not None:
+            try:
+                with self.log_path.open("a", encoding="utf-8") as fp:
+                    fp.write(line + "\n")
+            except Exception:
+                pass
+
+    def record_snapshot(self, note: str = "수동 스냅샷") -> None:
+        snap, _, _ = self.get_snapshot()
+        if snap is None:
+            self.log("SNAPSHOT: 아직 /onrobot/status 수신 전")
+            return
+        btxt = " ".join(f"{k}={int(v)}" for k, v in snap["bits"].items())
+        self.log(f"SNAPSHOT gwdf={snap['gwdf_mm']:.1f}mm ggwd={snap['ggwd_mm']:.1f}mm gfof={snap['gfof_mm']:.1f}mm | {btxt}")
+        self._append_csv("SNAPSHOT", note=note)
 
     def send_action(self, width_mm: float, force_n: float) -> None:
         if not self.action_client.wait_for_server(timeout_sec=1.5):
             self.log(f"ERROR: 액션 서버 없음 ({self.action_name})")
             return
         goal = self._GripperCommand.Goal()
-        goal.command.position = width_mm_to_joint_rad(width_mm, clamp_to_urdf=True)
+        # 실물 RG2는 0 mm가 +0.8497 rad이므로 URDF 0.7854 rad로 자르지 않고 전체 스트로크 전달
+        goal.command.position = width_mm_to_joint_rad(width_mm, clamp_to_urdf=False)
         goal.command.max_effort = float(force_n)
+        self._last_cmd_meta = (float(width_mm), float(force_n))
         self.log(
             f"ACTION GOAL -> width={width_mm:.1f} mm ({goal.command.position:.3f} rad), "
             f"max_effort={force_n:.1f} N"
         )
+        self._append_csv("ACTION_GOAL", target_w=width_mm, target_f=force_n)
         fut = self.action_client.send_goal_async(goal)
         fut.add_done_callback(self._on_goal_response)
 
@@ -282,6 +385,16 @@ class RG2TestClient:
             f"RESULT [{status_str}] width={w_mm:.1f} mm, effort={res.effort:.1f} N, "
             f"reached={res.reached_goal}, stalled={res.stalled}"
         )
+        tw, tf = self._last_cmd_meta
+        self._append_csv(
+            "ACTION_RESULT",
+            target_w=tw,
+            target_f=tf,
+            status_str=status_str,
+            res_w=w_mm,
+            reached=res.reached_goal,
+            stalled=res.stalled,
+        )
 
     def cancel_active(self) -> None:
         with self.lock:
@@ -307,6 +420,22 @@ class RG2TestClient:
                 self.log(f"LEGACY 응답: success={res.success}, message={res.message!r}")
             except Exception as exc:
                 self.log(f"ERROR: LEGACY 호출 실패 ({exc})")
+
+        fut.add_done_callback(_done)
+
+    def send_restart_power(self) -> None:
+        if not self.restart_client.wait_for_service(timeout_sec=1.5):
+            self.log("ERROR: /onrobot/restartPower 서비스 없음")
+            return
+        self.log("SAFETY RESET: /onrobot/restartPower 호출 (Compute Box 2~3초 재부팅)...")
+        fut = self.restart_client.call_async(self._Trigger.Request())
+
+        def _done(f):
+            try:
+                res = f.result()
+                self.log(f"RESTART 응답: success={res.success}, message={res.message!r}")
+            except Exception as exc:
+                self.log(f"ERROR: RESTART 호출 실패 ({exc})")
 
         fut.add_done_callback(_done)
 
@@ -362,6 +491,27 @@ def run_gui(client: RG2TestClient, mock_node=None) -> None:
         lbl.grid(row=1, column=col, padx=3, pady=(8, 0))
         bit_labels[name] = lbl
 
+    # 라벨 / 자동 녹화 패널
+    rec_frame = ttk.LabelFrame(root, text="실험 라벨 / 메모 (자동 CSV · 로그 녹화 태그)", padding=8)
+    rec_frame.pack(fill="x", padx=10, pady=4)
+    label_var = tk.StringVar(value=client.get_label())
+
+    def _on_label_change(*_):
+        client.set_label(label_var.get())
+
+    label_var.trace_add("write", _on_label_change)
+    ttk.Label(rec_frame, text="대상 물체 / 상황:").pack(side="left")
+    ttk.Entry(rec_frame, textvariable=label_var, width=22).pack(side="left", padx=6)
+    for preset_lbl in ("빈손", "폼보드", "종이컵", "얇은_자", "S1_S2안전"):
+        ttk.Button(
+            rec_frame, text=preset_lbl, width=7, command=lambda v=preset_lbl: label_var.set(v)
+        ).pack(side="left", padx=2)
+    ttk.Button(
+        rec_frame, text="스냅샷 기록", command=lambda: client.record_snapshot("GUI 수동 스냅샷")
+    ).pack(side="right", padx=3)
+    if client.csv_path is not None:
+        client.log(f"자동 녹화 시작 -> {client.csv_path}")
+
     # 제어 패널
     ctrl = ttk.LabelFrame(root, text=f"GripperCommand 액션 ({client.action_name})", padding=10)
     ctrl.pack(fill="x", padx=10, pady=6)
@@ -399,7 +549,7 @@ def run_gui(client: RG2TestClient, mock_node=None) -> None:
     btns = ttk.Frame(ctrl)
     btns.grid(row=2, column=0, columnspan=4, sticky="we", pady=(12, 0))
     ttk.Button(
-        btns, text="열기 (110 mm)", command=lambda: client.send_action(MAX_WIDTH_MM, force_var.get())
+        btns, text="열기 (100 mm)", command=lambda: client.send_action(100.0, force_var.get())
     ).pack(side="left", padx=3)
     ttk.Button(
         btns, text="닫기 (0 mm)", command=lambda: client.send_action(0.0, force_var.get())
@@ -420,8 +570,8 @@ def run_gui(client: RG2TestClient, mock_node=None) -> None:
         command=client.cancel_active,
     ).pack(side="right", padx=3)
 
-    # 레거시 / Mock 옵션 패널
-    extra = ttk.LabelFrame(root, text="하위 호환 (/onrobot/sendCommand) 및 Mock 옵션", padding=10)
+    # 레거시 / 안전 해제 / Mock 옵션 패널
+    extra = ttk.LabelFrame(root, text="하위 호환 (/onrobot/sendCommand) · 안전 해제 · Mock 옵션", padding=10)
     extra.pack(fill="x", padx=10, pady=6)
     ttk.Button(extra, text="Legacy 'o' (열기)", command=lambda: client.send_legacy("o")).pack(
         side="left", padx=3
@@ -429,6 +579,16 @@ def run_gui(client: RG2TestClient, mock_node=None) -> None:
     ttk.Button(extra, text="Legacy 'c' (닫기)", command=lambda: client.send_legacy("c")).pack(
         side="left", padx=3
     )
+    tk.Button(
+        extra,
+        text="안전 잠금 해제 (restartPower)",
+        bg="#e67700",
+        fg="white",
+        activebackground="#d9480f",
+        activeforeground="white",
+        padx=10,
+        command=client.send_restart_power,
+    ).pack(side="left", padx=6)
 
     if mock_node is not None:
         obj_var = tk.BooleanVar(value=False)
@@ -589,6 +749,12 @@ def main() -> None:
         default="/onrobot/gripper_cmd",
         help="GripperCommand 액션 이름 (기본: /onrobot/gripper_cmd)",
     )
+    parser.add_argument(
+        "--record",
+        default=None,
+        help="자동 CSV/로그 저장 경로 (미지정 시 results/rg2_hw_<시각>.csv 자동 생성)",
+    )
+    parser.add_argument("--no-record", action="store_true", help="자동 CSV/로그 저장 끄기")
     args = parser.parse_args()
 
     if args.self_test:
@@ -599,13 +765,17 @@ def main() -> None:
     if args.mock:
         _configure_local_dds()
 
+    record_csv = None
+    if not args.no_record and not args.status:
+        record_csv = args.record or f"results/rg2_hw_{time.strftime('%Y%m%d_%H%M%S')}.csv"
+
     import rclpy
     from rclpy.executors import MultiThreadedExecutor
 
     try:
         rclpy.init()
         mock_node = _make_mock_node(args.action_name) if args.mock else None
-        client = RG2TestClient(args.action_name)
+        client = RG2TestClient(args.action_name, record_csv=record_csv)
     except Exception as exc:
         print(
             f"[오류] ROS 2 노드 초기화 실패: {exc}\n"

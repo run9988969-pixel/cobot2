@@ -1,0 +1,56 @@
+# cobot2 실기 환경(M0609 + RG2 + D435i) 전용 작업 공간 · 구역 파라미터
+# Gazebo 기본 zones.yaml(floor_z_mm=99.0)과 분리하여 실기 실측값을 유지합니다.
+# 실측 기준 (2026-12-27):
+#   - 실제 TCP(GripperDA_v2, ~210.5mm) 작업대 바닥 접촉 Z ≈ 29.5 mm (28.6 mm @ 63.2 N)
+#   - D435i 비접촉 깊이 평면 Z = 3.6 mm (RMS 1.2 mm, 기울기 0.41°) -> grasp_estimator floor_z_m:=0.0036
+#   - M0609 6축 관절 토크 F/T 히스테리시스 ≈ 2~3 N -> pull_threshold_n=5.5 N, touch_force_n=8.0 N
+
+workspace:
+  floor_z_mm: 29.5              # 실기 TCP 기준 작업대 바닥 높이 (mm)
+  floor_gap_mm: 8.0             # 작업대에서 손가락 끝 최소 이격 거리 (mm)
+  grip_depth_mm: 75.0           # 물체 상면에서 손가락이 내려가는 최대 깊이 (mm)
+  max_grasp_width_mm: 95.0      # RG2 안전 파지 최대 폭 (mm)
+  min_object_height_mm: 15.0    # 파지 가능한 최소 물체 높이 (mm)
+  # X/Y 작업 영역은 추후 실기 테이블 모서리 티칭 기능으로 확정 전까지 M0609 물리 반경(±850mm)으로 열어두고,
+  # 작업대 충돌 방지를 위한 바닥 하한(min_z_mm=31.0)만 엄격히 유지합니다.
+  area_x_mm: [-850.0, 850.0]    # Base 기준 허용 X 범위 (mm, 티칭 전 물리 여유 범위)
+  area_y_mm: [-850.0, 850.0]    # Base 기준 허용 Y 범위 (mm, 티칭 전 물리 여유 범위)
+  min_z_mm: 31.0                # Base 기준 절대 하한 Z (mm, 실기 작업대 충돌 방지 가드)
+  max_z_mm: 850.0               # Base 기준 절대 상한 Z (mm)
+  lookout_joints_deg: [0.0, -5.0, 80.0, 0.0, 105.0, 0.0]
+  default_tcp_name: "GripperDA_v2"
+
+defaults:
+  approach_clearance_mm: 120.0
+  transit_gripper_width_mm: 20.0
+  finger_margin_per_side_mm: 11.0
+  enable_closed_loop_refine: true
+  lift_mm: 100.0
+  travel_speed_mm_s: 35.0       # 실기 초기 검증용 보수적 이동 속도
+  descend_speed_mm_s: 15.0
+  joint_speed_deg_s: 25.0
+  grip_force_n: 15.0
+  touch_force_n: 8.0
+  pull_threshold_n: 5.5         # 실기 히스테리시스(2~3 N) 2배 이상 여유
+  handover_timeout_s: 15.0
+  safety_max_force_n: 20.0
+  fail_hold: true
+  max_retries: 0
+
+zones:
+  user_handover:
+    description: "사용자에게 물체를 전달하는 기본 위치 (Base 기준 mm, ZYZ deg)"
+    base_pose_mm: [480.0, 0.0, 340.0, 0.0, 135.0, 0.0]
+  place_default:
+    description: "목적지 미지정 시 기본 내려놓기 위치"
+    base_pose_mm: [420.0, 200.0, 95.0, 0.0, 180.0, 0.0]
+  safe_drop:
+    description: "Fail-Hold 중단 후 안전하게 내려놓을 임시 구역"
+    base_pose_mm: [380.0, 180.0, 85.0, 0.0, 180.0, 0.0]
+  tidy_tray:
+    description: "정리 트레이 슬롯 좌표 목록 (순차 배치)"
+    slots_base_pose_mm:
+      - [360.0, -220.0, 85.0, 0.0, 180.0, 0.0]
+      - [460.0, -220.0, 85.0, 0.0, 180.0, 0.0]
+      - [360.0, -120.0, 85.0, 0.0, 180.0, 0.0]
+      - [460.0, -120.0, 85.0, 0.0, 180.0, 0.0]

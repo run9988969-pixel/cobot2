@@ -43,6 +43,7 @@ class HmiRosBridge:
         rgb_topic: str = "/camera/color/image_raw",
         grasp_overlay_topic: str = "/cobot2/grasp_overlay",
         seg_overlay_topic: str = "/seg/overlay",
+        use_compressed: bool = False,
     ) -> None:
         from cobot2_msgs.action import ExecuteTask, ManualMove
         from cobot2_msgs.msg import ArmTelemetry, ButtonEvent, GraspTarget as GraspTargetMsg
@@ -55,7 +56,7 @@ class HmiRosBridge:
         from rclpy.callback_groups import ReentrantCallbackGroup
         from rclpy.executors import MultiThreadedExecutor
         from rclpy.qos import qos_profile_sensor_data
-        from sensor_msgs.msg import Image
+        from sensor_msgs.msg import CompressedImage, Image
         from std_msgs.msg import Float64MultiArray
         from std_srvs.srv import Trigger
 
@@ -114,10 +115,17 @@ class HmiRosBridge:
         self.srv_reset_tidy = self.node.create_client(Trigger, "/cobot2/reset_tidy_slots", callback_group=self.cb)
         self.srv_tare_ft = self.node.create_client(Trigger, "/cobot2/tare_ft", callback_group=self.cb)
 
-        # Typed Subscriptions
-        self.node.create_subscription(Image, rgb_topic, self._on_rgb, qos_profile_sensor_data, callback_group=self.cb)
-        self.node.create_subscription(Image, grasp_overlay_topic, self._on_grasp_overlay, qos_profile_sensor_data, callback_group=self.cb)
-        self.node.create_subscription(Image, seg_overlay_topic, self._on_seg_overlay, qos_profile_sensor_data, callback_group=self.cb)
+        # Typed Subscriptions (use_compressed=True avoids raw LAN saturation with real HW bringup)
+        if use_compressed:
+            def _to_comp(t: str) -> str:
+                return t if t.endswith("/compressed") else f"{t}/compressed"
+            self.node.create_subscription(CompressedImage, _to_comp(rgb_topic), self._on_rgb_comp, qos_profile_sensor_data, callback_group=self.cb)
+            self.node.create_subscription(CompressedImage, _to_comp(grasp_overlay_topic), self._on_grasp_overlay_comp, qos_profile_sensor_data, callback_group=self.cb)
+            self.node.create_subscription(CompressedImage, _to_comp(seg_overlay_topic), self._on_seg_overlay_comp, qos_profile_sensor_data, callback_group=self.cb)
+        else:
+            self.node.create_subscription(Image, rgb_topic, self._on_rgb, qos_profile_sensor_data, callback_group=self.cb)
+            self.node.create_subscription(Image, grasp_overlay_topic, self._on_grasp_overlay, qos_profile_sensor_data, callback_group=self.cb)
+            self.node.create_subscription(Image, seg_overlay_topic, self._on_seg_overlay, qos_profile_sensor_data, callback_group=self.cb)
         self.node.create_subscription(GraspTargetMsg, "/cobot2/primary_target", self._on_primary_target, 10, callback_group=self.cb)
         self.node.create_subscription(GraspTargetMsg, "/cobot2/secondary_target", self._on_secondary_target, 10, callback_group=self.cb)
         self.node.create_subscription(ArmTelemetry, "/cobot2/telemetry", self._on_telemetry, 10, callback_group=self.cb)
@@ -137,6 +145,52 @@ class HmiRosBridge:
         return f"{prefix}-{int(time.time())}-{self._seq}"
 
     # ----- Typed Callbacks -----
+
+    @staticmethod
+    def _decode_compressed_rgb(msg) -> Optional[np.ndarray]:
+        import cv2
+
+        buf = np.frombuffer(msg.data, dtype=np.uint8)
+        if buf.size == 0:
+            return None
+        bgr = cv2.imdecode(buf, cv2.IMREAD_COLOR)
+        if bgr is None:
+            return None
+        return cv2.cvtColor(bgr, cv2.COLOR_BGR2RGB)
+
+    def _on_rgb_comp(self, msg) -> None:
+        now = time.monotonic()
+        with self.lock:
+            # 오버레이가 정상 수신 중이면 중복 원본 RGB 디코딩 생략 + 12 Hz 상한 스로틀(CPU 절감)
+            if self._overlay_times and (now - self._overlay_times[-1]) < 0.8:
+                return
+            if self._rgb_times and (now - self._rgb_times[-1]) < 0.08:
+                return
+        rgb = self._decode_compressed_rgb(msg)
+        if rgb is None:
+            return
+        with self.lock:
+            self.latest_rgb = rgb
+            self._rgb_times.append(now)
+
+    def _on_grasp_overlay_comp(self, msg) -> None:
+        now = time.monotonic()
+        with self.lock:
+            if self._overlay_times and (now - self._overlay_times[-1]) < 0.08:
+                return
+        rgb = self._decode_compressed_rgb(msg)
+        if rgb is None:
+            return
+        with self.lock:
+            self.latest_grasp_overlay = rgb
+            self._overlay_times.append(now)
+
+    def _on_seg_overlay_comp(self, msg) -> None:
+        rgb = self._decode_compressed_rgb(msg)
+        if rgb is None:
+            return
+        with self.lock:
+            self.latest_seg_overlay = rgb
 
     def _on_rgb(self, msg) -> None:
         try:
@@ -434,6 +488,8 @@ class HmiRosBridge:
             ):
                 return
             self._manual_in_flight = True
+            my_token = getattr(self, "_manual_token", 0) + 1
+            self._manual_token = my_token
 
         def _worker():
             try:
@@ -486,7 +542,11 @@ class HmiRosBridge:
                     return
 
                 send_fut = self.act_manual.send_goal_async(goal)
+                t_send = time.monotonic()
                 while not send_fut.done():
+                    if time.monotonic() - t_send > 5.0:
+                        self.log("WARN", f"[수동:{kind}] 액션 수락 응답 시간 초과(5s) — 상태를 해제합니다.")
+                        return
                     time.sleep(0.02)
                 gh = send_fut.result()
                 if gh is None or not gh.accepted:
@@ -496,15 +556,27 @@ class HmiRosBridge:
                 with self.lock:
                     self._active_manual_gh = gh
                 res_fut = gh.get_result_async()
+                t_res = time.monotonic()
                 while not res_fut.done():
+                    if time.monotonic() - t_res > 25.0:
+                        try:
+                            gh.cancel_goal_async()
+                        except Exception:
+                            pass
+                        self.log("WARN", f"[수동:{kind}] 완료 응답 시간 초과(25s) — 자동 취소 및 잠금 해제.")
+                        return
                     time.sleep(0.04)
-                with self.lock:
-                    self._active_manual_gh = None
-                res = res_fut.result().result
+                res_wrap = res_fut.result()
+                if res_wrap is None or res_wrap.result is None:
+                    self.log("WARN", f"[수동:{kind}] 빈 결과 수신")
+                    return
+                res = res_wrap.result
                 self.log("MANUAL" if res.success else "ERROR", f"[수동:{kind}] {res.message}")
             finally:
                 with self.lock:
-                    self._manual_in_flight = False
+                    if getattr(self, "_manual_token", 0) == my_token:
+                        self._active_manual_gh = None
+                        self._manual_in_flight = False
 
         threading.Thread(target=_worker, daemon=True).start()
 

@@ -110,6 +110,7 @@ def main(args=None) -> None:
     parser.add_argument("--namespace", default="/dsr01", help="두산 컨트롤러 네임스페이스")
     parser.add_argument("--expected-tcp", default="GripperDA_v2", help="권장 활성 TCP 이름")
     parser.add_argument("--tcp-z-mm", type=float, default=222.0, help="RG2 끝단 TCP Z 오프셋 (mm)")
+    parser.add_argument("--compressed", action="store_true", help="실기 LAN 대역폭 보호: /compressed 및 /compressedDepth 구독")
     parsed, ros_args = parser.parse_known_args(args=args)
 
     import rclpy
@@ -125,7 +126,7 @@ def main(args=None) -> None:
     from rclpy.executors import MultiThreadedExecutor
     from rclpy.node import Node
     from rclpy.qos import qos_profile_sensor_data
-    from sensor_msgs.msg import CameraInfo, Image
+    from sensor_msgs.msg import CameraInfo, CompressedImage, Image
     from std_msgs.msg import Float64MultiArray
     import tf2_ros
 
@@ -180,11 +181,56 @@ def main(args=None) -> None:
         with lock:
             state["tel"] = msg
 
-    node.create_subscription(Image, "/camera/color/image_raw", _on_rgb, qos_profile_sensor_data)
-    node.create_subscription(Image, "/camera/aligned_depth_to_color/image_raw", _on_depth, qos_profile_sensor_data)
+    def _on_rgb_comp(msg: CompressedImage):
+        import cv2
+
+        try:
+            buf = np.frombuffer(msg.data, dtype=np.uint8)
+            img = cv2.imdecode(buf, cv2.IMREAD_COLOR) if buf.size > 0 else None
+            if img is not None:
+                with lock:
+                    state["rgb_wh"] = (int(img.shape[1]), int(img.shape[0]))
+        except Exception:
+            pass
+
+    def _on_depth_comp(msg: CompressedImage):
+        import cv2
+
+        try:
+            buf = np.frombuffer(msg.data, dtype=np.uint8)
+            if buf.size <= 12:
+                return
+            fmt = (msg.format or "").lower()
+            payload = buf[12:] if "compresseddepth" in fmt else buf
+            raw = cv2.imdecode(payload, cv2.IMREAD_UNCHANGED)
+            if raw is None and "compresseddepth" not in fmt:
+                raw = cv2.imdecode(buf[12:], cv2.IMREAD_UNCHANGED)
+            if raw is None:
+                return
+            arr = np.asarray(raw, dtype=np.float64)
+            if raw.dtype == np.uint16:
+                arr = arr * 0.001
+                arr[raw == 0] = np.nan
+            else:
+                arr[~np.isfinite(arr) | (arr <= 0.0)] = np.nan
+            with lock:
+                state["depth_m"] = arr
+        except Exception:
+            pass
+
+    if parsed.compressed:
+        node.create_subscription(CompressedImage, "/camera/color/image_raw/compressed", _on_rgb_comp, qos_profile_sensor_data)
+        node.create_subscription(CompressedImage, "/camera/aligned_depth_to_color/image_raw/compressedDepth", _on_depth_comp, qos_profile_sensor_data)
+    else:
+        node.create_subscription(Image, "/camera/color/image_raw", _on_rgb, qos_profile_sensor_data)
+        node.create_subscription(Image, "/camera/aligned_depth_to_color/image_raw", _on_depth, qos_profile_sensor_data)
     node.create_subscription(CameraInfo, "/camera/color/camera_info", _on_info, qos_profile_sensor_data)
+    ns_prefix = parsed.namespace.rstrip("/")
     node.create_subscription(Float64MultiArray, "/rt_topic/external_tcp_force", _on_rt_ft, 10)
     node.create_subscription(Float64MultiArray, "/rt_topic/actual_tcp_position", _on_rt_tcp, 10)
+    if ns_prefix:
+        node.create_subscription(Float64MultiArray, f"{ns_prefix}/rt_topic/external_tcp_force", _on_rt_ft, 10)
+        node.create_subscription(Float64MultiArray, f"{ns_prefix}/rt_topic/actual_tcp_position", _on_rt_tcp, 10)
     node.create_subscription(ArmTelemetry, "/cobot2/telemetry", _on_tel, 10)
 
     ex = MultiThreadedExecutor(num_threads=4)

@@ -23,6 +23,7 @@ class TaskAndConfigPanel(ttk.Frame):
         df.pack(fill="x", pady=(0, 6))
 
         self.dest_mode = tk.StringVar(value="zone")
+        self._last_secondary_obj_id: Optional[int] = None
         r1 = ttk.Frame(df)
         r1.pack(fill="x", pady=1)
         ttk.Radiobutton(r1, text="등록 구역:", value="zone", variable=self.dest_mode).pack(side="left")
@@ -184,3 +185,14 @@ class TaskAndConfigPanel(ttk.Frame):
             enable_closed_loop_refine=bool(self.var_closed_loop.get()),
         )
         self.bridge.log("INFO", f"ExecuteTask Action 전송: {action} (2-step={self.var_closed_loop.get()}, safety={c['safety_max_force_n']}N)")
+
+    def refresh(self) -> None:
+        """카메라 우클릭으로 새 2차/목표 지점이 지정되면 목적지 모드를 자동으로 '우클릭 3D 지점'으로 전환."""
+        with self.bridge.lock:
+            sec = self.bridge.secondary_target
+        sec_id = id(sec) if (sec is not None and sec.grasp_ok and sec.base_mm) else None
+        if sec_id is not None and sec_id != self._last_secondary_obj_id:
+            self._last_secondary_obj_id = sec_id
+            if self.dest_mode.get() != "secondary":
+                self.dest_mode.set("secondary")
+                self.bridge.log("INFO", "우클릭 3D 지점 수신 -> 목적지 모드를 '우클릭 3D 지점'으로 자동 전환했습니다.")
