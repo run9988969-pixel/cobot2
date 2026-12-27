@@ -1247,6 +1247,7 @@ class GripStep:
     width_mm: float
     force_n: float = 15.0
     expect_object: Optional[bool] = None
+    min_grip_width_mm: float = 0.0
     timeout_s: float = 8.0
     label: str = ""
 
@@ -1257,6 +1258,7 @@ class GripStep:
             "width_mm": float(self.width_mm),
             "force_n": float(self.force_n),
             "expect_object": self.expect_object,
+            "min_grip_width_mm": float(self.min_grip_width_mm),
             "timeout_s": float(self.timeout_s),
         }
 
@@ -2311,11 +2313,20 @@ class TaskExecutor:
         )
         duration = time.monotonic() - begin
 
-        if step.expect_object is True and not fb.grip_detected:
-            raise GraspMissedError(
-                f"GripStep({step.label}) 완료 후 물체가 감지되지 않았습니다 "
-                f"(width={fb.width_mm}, force={step.force_n:.1f} N)."
+        if step.expect_object is True:
+            closed_empty = (
+                step.min_grip_width_mm > 0.0
+                and fb.width_mm is not None
+                and float(fb.width_mm) <= float(step.min_grip_width_mm)
             )
+            if (not fb.grip_detected) or closed_empty:
+                reason = (
+                    f"최소 파지 폭 이하로 닫혀 빈손/미끄러짐으로 판정 "
+                    f"(width={fb.width_mm:.1f} <= {step.min_grip_width_mm:.1f} mm)"
+                    if closed_empty and fb.grip_detected
+                    else f"물체가 감지되지 않았습니다 (width={fb.width_mm}, force={step.force_n:.1f} N)"
+                )
+                raise GraspMissedError(f"GripStep({step.label}) 완료 후 {reason}.")
 
         return StepOutcome(
             step_type="GripStep",
@@ -2518,8 +2529,18 @@ class TaskExecutor:
             )
         )
 
-        # 파지 (`expect_object=True`, 실패 시 옵션 재시도 또는 안전 상승 후 GRASP_MISSED)
-        self._emit_event(ctx, TaskPhase.GRASP, "close_gripper", {"force_n": ctx.constraints.grip_force_n})
+        # 파지 (`expect_object=True`, 실기 RG2 빈손 닫힘 1.0~1.5mm 오탐 방지를 위해 최소 폭 병행 검사)
+        t_lbl = (command.target.name or "").strip().lower()
+        thin_object = any(k in t_lbl for k in ("paper", "card", "sandpaper", "ruler", "tissue")) or (
+            float(command.target.width_mm) <= 6.0 or float(command.target.height_mm) <= 6.0
+        )
+        min_grip_w_mm = 0.0 if thin_object else 4.0
+        self._emit_event(
+            ctx,
+            TaskPhase.GRASP,
+            "close_gripper",
+            {"force_n": ctx.constraints.grip_force_n, "min_grip_width_mm": min_grip_w_mm},
+        )
         try:
             ctx.step_history.append(
                 self.execute_grip_step(
@@ -2527,6 +2548,7 @@ class TaskExecutor:
                         width_mm=0.0,
                         force_n=ctx.constraints.grip_force_n,
                         expect_object=True,
+                        min_grip_width_mm=min_grip_w_mm,
                         label="pick_grasp",
                     ),
                     cancel_event=ctx.cancel_event,
@@ -3424,13 +3446,20 @@ def _skill_push_slide(executor: TaskExecutor, command: TaskCommand, ctx: _RunCon
 
     vec = np.array([dx_goal - tx, dy_goal - ty], dtype=np.float64)
     dist = float(np.linalg.norm(vec))
-    if dist < 10.0:
-        raise TaskExecutionError("INVALID_DESTINATION", "PUSH_SLIDE 이동 거리가 너무 짧습니다 (< 10 mm).")
+    # 물체 중심이 목적지(dx_goal, dy_goal)에 멈추도록 진행 반대 방향으로 (반폭 + 패드 반두께) 보정
+    contact_offset_mm = float(command.target.width_mm) * 0.5 + 9.0
+    if dist < max(10.0, contact_offset_mm + 5.0):
+        raise TaskExecutionError(
+            "INVALID_DESTINATION",
+            f"PUSH_SLIDE 이동 거리({dist:.1f} mm)가 물체 접촉 오프셋({contact_offset_mm:.1f} mm)보다 짧습니다.",
+        )
     u = vec / dist
 
     backoff_mm = max(45.0, float(command.target.width_mm) * 0.5 + 25.0)
     sx = tx - float(u[0]) * backoff_mm
     sy = ty - float(u[1]) * backoff_mm
+    ex = dx_goal - float(u[0]) * contact_offset_mm
+    ey = dy_goal - float(u[1]) * contact_offset_mm
     z_push = max(
         float(executor.zone_config.floor_z_mm)
         + max(float(command.target.height_mm) * 0.5, float(executor.zone_config.floor_gap_mm)),
@@ -3438,17 +3467,22 @@ def _skill_push_slide(executor: TaskExecutor, command: TaskCommand, ctx: _RunCon
     )
     z_above = min(z_push + float(ctx.constraints.approach_clearance_mm), bounds.max_z_mm)
 
-    if not bounds.contains_xyz(sx, sy, z_push) or not bounds.contains_xyz(dx_goal, dy_goal, z_push):
+    if not bounds.contains_xyz(sx, sy, z_push) or not bounds.contains_xyz(ex, ey, z_push):
         raise TaskExecutionError(
             "OUT_OF_WORKSPACE",
-            f"PUSH_SLIDE 시작({sx:.1f},{sy:.1f}) 또는 목표({dx_goal:.1f},{dy_goal:.1f})가 작업 영역 밖입니다.",
+            f"PUSH_SLIDE 시작({sx:.1f},{sy:.1f}) 또는 목표({ex:.1f},{ey:.1f})가 작업 영역 밖입니다.",
         )
 
-    ori = [float(cur_pose[3]), 180.0, float(cur_pose[5])]
+    # 닫힌 두 손가락의 넓은 앞면이 진행 방향 u를 정면으로 밀도록 닫힘축(+Y)을 u에 수직 정렬
+    y_ax = np.array([-float(u[1]), float(u[0]), 0.0], dtype=np.float64)
+    z_ax = np.array([0.0, 0.0, -1.0], dtype=np.float64)
+    x_ax = np.cross(y_ax, z_ax)
+    push_quat = Rotation.from_matrix(np.column_stack([x_ax, y_ax, z_ax])).as_quat()
+    ori = grasp_quat_to_doosan_zyz(push_quat, cur_zyz_deg=cur_pose[3:6], symmetric_jaw=True)
     start_above = [sx, sy, z_above] + ori
     start_low = [sx, sy, z_push] + ori
-    end_low = [dx_goal, dy_goal, z_push] + ori
-    end_above = [dx_goal, dy_goal, z_above] + ori
+    end_low = [ex, ey, z_push] + ori
+    end_above = [ex, ey, z_above] + ori
     c_move = ctx.constraints.copy_with(keep_level=False)
 
     # 1) 빈손 닫기 (`expect_object=False`)
@@ -3495,7 +3529,12 @@ def _skill_push_slide(executor: TaskExecutor, command: TaskCommand, ctx: _RunCon
     )
 
     # 3) 수평 밀기 (`ReachPose` OR 저항 외력 한계)
-    executor._emit_event(ctx, TaskPhase.DELIVER, "push_slide", {"goal_xy": [dx_goal, dy_goal]})
+    executor._emit_event(
+        ctx,
+        TaskPhase.DELIVER,
+        "push_slide",
+        {"goal_xy": [dx_goal, dy_goal], "tcp_end_xy": [round(ex, 1), round(ey, 1)], "contact_offset_mm": round(contact_offset_mm, 1)},
+    )
     push_limit = min(float(ctx.constraints.safety_max_force_n) * 0.75, max(12.0, float(ctx.constraints.touch_force_n) * 1.5))
     push_out = executor.execute_arm_step(
         ArmStep(

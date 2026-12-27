@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import argparse
+import signal
 import tkinter as tk
 from tkinter import ttk
 
@@ -103,7 +104,26 @@ def run_hmi(
             )
         root.after(70, _poll)
 
-    root.protocol("WM_DELETE_WINDOW", root.destroy)
+    closing = False
+
+    def _safe_close() -> None:
+        nonlocal closing
+        if closing:
+            return
+        closing = True
+        try:
+            root.destroy()
+        except Exception:
+            pass
+
+    def _on_sigint(_signum, _frame) -> None:
+        try:
+            root.after(0, _safe_close)
+        except Exception:
+            _safe_close()
+
+    signal.signal(signal.SIGINT, _on_sigint)
+    root.protocol("WM_DELETE_WINDOW", _safe_close)
     bridge.log(
         "INFO",
         "준비 완료. [관찰자세 (LOOKOUT)] 후 클릭(PCA) 또는 두 손가락 드래그로 타깃을 지정하고 ExecuteTask를 실행하세요.",
@@ -111,6 +131,8 @@ def run_hmi(
     root.after(70, _poll)
     try:
         root.mainloop()
+    except KeyboardInterrupt:
+        _safe_close()
     finally:
         bridge.shutdown()
 
