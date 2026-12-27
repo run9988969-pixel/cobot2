@@ -650,7 +650,7 @@ def estimate_grasp_from_rgbd_click(
                 source="rgbd_click_pca2d",
             )
         )
-    _, p_seed_base = bp
+    p_seed_cam, p_seed_base = bp
     h, w = depth_m.shape[:2]
     fx, fy, cx, cy = intrinsics
     u0, u1 = max(0, u - roi_radius_px), min(w, u + roi_radius_px + 1)
@@ -714,15 +714,28 @@ def estimate_grasp_from_rgbd_click(
             dist_xy = np.linalg.norm(comp_pts[:, :2] - p_seed_base[:2], axis=1)
             pts_obj = comp_pts[dist_xy <= max(cluster_radius_m, 0.13)]
             # 구형·곡면 물체(오렌지·사과 등)의 급경사 테두리에서 14mm 깊이 단차로 떨어져 나온
-            # 얇은 자가-실루엣 링/소형 플라잉 픽셀을 인접 장애물(neighbor_roi_base)에서 제외
+            # 얇은 자가-실루엣 링 및 D435i 시차 그림자(NaN) 너머의 바닥 스테레오 블리드 파편을
+            # 인접 장애물(neighbor_roi_base)에서 제외:
+            #   1) inner_halo (~3.0 mm): 급경사 자체 테두리 링 (높이 무관)
+            #   2) bleed_halo (~5.5 mm): 시차 그림자 너머 바닥 근처 낮은 블리드 (z_p90 <= floor + 26 mm)
+            #      -> 타깃 바로 옆(4~5 mm)에 서 있는 키 큰 실제 장애물은 높이 상한으로 보존
             other_mask = above_2d & (~seed_mask)
             try:
                 import cv2
 
-                halo_r = 6 if w >= 1000 else 3
+                px_per_m = fx / max(0.15, float(p_seed_cam[2]))
+                inner_halo_r = int(np.clip(round(0.0030 * px_per_m), 3, 10))
+                bleed_halo_r = int(np.clip(round(0.0055 * px_per_m), inner_halo_r + 2, 16))
                 min_comp_px = 35 if w >= 1000 else 15
-                kernel = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (2 * halo_r + 1, 2 * halo_r + 1))
-                seed_halo = cv2.dilate(seed_mask.astype(np.uint8), kernel) > 0
+                k_inner = cv2.getStructuringElement(
+                    cv2.MORPH_ELLIPSE, (2 * inner_halo_r + 1, 2 * inner_halo_r + 1)
+                )
+                k_bleed = cv2.getStructuringElement(
+                    cv2.MORPH_ELLIPSE, (2 * bleed_halo_r + 1, 2 * bleed_halo_r + 1)
+                )
+                seed_inner_halo = cv2.dilate(seed_mask.astype(np.uint8), k_inner) > 0
+                seed_bleed_halo = cv2.dilate(seed_mask.astype(np.uint8), k_bleed) > 0
+                bleed_z_cap_m = float(floor_z_m) + 0.026
                 clean_other = np.zeros_like(other_mask, dtype=bool)
                 other_lbls = np.unique(cc_map[other_mask])
                 for ol in other_lbls:
@@ -732,9 +745,14 @@ def estimate_grasp_from_rgbd_click(
                     cnt = int(np.count_nonzero(om))
                     if cnt < min_comp_px:
                         continue
-                    # 성분의 85% 이상이 타깃 실루엣 좁은 테두리(halo) 안에만 있으면 자가-테두리로 간주
-                    if (np.count_nonzero(om & seed_halo) / float(cnt)) >= 0.85:
+                    # 1) 3 mm 밀착 자가-테두리 링 제거
+                    if (np.count_nonzero(om & seed_inner_halo) / float(cnt)) >= 0.85:
                         continue
+                    # 2) 5.5 mm 시차 그림자 너머의 낮은 스테레오 블리드(<= 26 mm) 제거
+                    if (np.count_nonzero(om & seed_bleed_halo) / float(cnt)) >= 0.85:
+                        om_z_p90 = float(np.percentile(pts_base_grid[om, 2], 90.0))
+                        if om_z_p90 <= bleed_z_cap_m:
+                            continue
                     clean_other |= om
                 neighbor_roi_base = pts_base_grid[clean_other]
             except Exception:
