@@ -14,6 +14,7 @@ from typing import Any, Dict, List, Optional, Sequence, Tuple
 import numpy as np
 from scipy.spatial.transform import Rotation
 
+from .grasp_selector import AntipodalSelection, select_best_grasp_local_antipodal
 from .pca_2d import Pca2DConfig, build_topdown_rotation, estimate_grasp_2d_pca, normalize_pi_yaw
 
 DEFAULT_APPROACH_DIST_M = 0.12
@@ -454,8 +455,18 @@ def estimate_grasp_from_cloud_base(
     override_grasp_z_m: Optional[float] = None,
     override_quat_xyzw: Optional[Sequence[float]] = None,
     approach_distance_m: float = DEFAULT_APPROACH_DIST_M,
+    grasp_algorithm: str = "local_antipodal",
+    click_xy_m: Optional[Tuple[float, float]] = None,
+    pin_click_center: bool = False,
+    selection_out: Optional[List[AntipodalSelection]] = None,
 ) -> GraspEstimate:
-    """Estimate a canonical 6-DoF `GraspEstimate` from a `base_link` object point cloud `(N, 3)` [m]."""
+    """Estimate a canonical 6-DoF `GraspEstimate` from a `base_link` object point cloud `(N, 3)` [m].
+
+    `grasp_algorithm`:
+      - `"local_antipodal"` (default): multi-anchor interior sampling + ±10 mm local cross-section width
+        + parallel-side antipodal & unobstructed corridor yaw scoring.
+      - `"pca_2d"`: legacy global 2D PCA minor-axis estimator (baseline / A-B comparison).
+    """
     pts = np.asarray(pts_base, dtype=np.float64).reshape(-1, 3)
     pts = pts[np.all(np.isfinite(pts), axis=1)]
     if pts.shape[0] < 8:
@@ -475,29 +486,61 @@ def estimate_grasp_from_cloud_base(
     center_xy_m = np.median(pts[:, :2], axis=0)
     yaw_deg = 0.0
     width_m = float(np.ptp(pts[:, 0]))
+    clearance_m: Optional[float] = None
+    side_obs_m: Optional[float] = None
+    used_antipodal = False
 
-    if pts.shape[0] >= 25:
-        pca_cfg = Pca2DConfig(
+    alg = (grasp_algorithm or "local_antipodal").strip().lower()
+    if alg == "local_antipodal" and pts.shape[0] >= 12 and override_quat_xyzw is None:
+        sel_click = override_center_xy_m if override_center_xy_m is not None else click_xy_m
+        sel_pin = bool(pin_click_center or (override_center_xy_m is not None))
+        sel = select_best_grasp_local_antipodal(
+            pts,
+            neighbor_roi_base=all_roi_base,
             floor_z_m=floor_z_m,
-            floor_point_margin_m=0.003,
-            min_valid_points=20,
-            max_gripper_open_m=DEFAULT_MAX_OPEN_M,
-            width_occlusion_scale=1.12,
-            tool_convention="doosan_z",
+            z_top_m=z_top_m,
+            corridor_fn=compute_corridor_clearance_m,
+            open_width_fn=compute_minimal_open_width_m,
+            click_xy_m=sel_click,
+            pin_click_center=sel_pin,
+            override_yaw_deg=override_yaw_deg,
+            override_width_m=override_width_m,
         )
-        res = estimate_grasp_2d_pca(pts, cfg=pca_cfg)
-        if res is not None:
-            center_xy_m = res.pos_m[:2]
-            yaw_deg = float(res.yaw_deg)
-            yaw_r = math.radians(yaw_deg)
-            u_close = np.array([math.cos(yaw_r), math.sin(yaw_r)], dtype=np.float64)
-            proj_c = (pts[:, :2] - center_xy_m[None, :]) @ u_close
-            span_96_m = float(np.percentile(proj_c, 98.0) - np.percentile(proj_c, 2.0))
-            width_m = max(0.006, float(res.width_minor_m), min(DEFAULT_MAX_OPEN_M, span_96_m))
-            z_top_m = max(z_top_m, float(res.z_surface_m))
-            height_m = max(0.002, z_top_m - floor_z_m)
-    else:
-        width_m = max(0.006, min(float(np.ptp(pts[:, 0])), float(np.ptp(pts[:, 1]))))
+        if selection_out is not None:
+            selection_out.append(sel)
+        if sel.best is not None:
+            b = sel.best
+            center_xy_m = np.array(b.center_xy_m, dtype=np.float64)
+            yaw_deg = float(b.yaw_deg)
+            width_m = float(b.width_m)
+            clearance_m = float(b.clearance_width_m)
+            side_obs_m = float(b.side_obstacle_m)
+            score = float(b.score)
+            used_antipodal = True
+
+    if not used_antipodal:
+        if pts.shape[0] >= 25:
+            pca_cfg = Pca2DConfig(
+                floor_z_m=floor_z_m,
+                floor_point_margin_m=0.003,
+                min_valid_points=20,
+                max_gripper_open_m=DEFAULT_MAX_OPEN_M,
+                width_occlusion_scale=1.12,
+                tool_convention="doosan_z",
+            )
+            res = estimate_grasp_2d_pca(pts, cfg=pca_cfg)
+            if res is not None:
+                center_xy_m = res.pos_m[:2]
+                yaw_deg = float(res.yaw_deg)
+                yaw_r = math.radians(yaw_deg)
+                u_close = np.array([math.cos(yaw_r), math.sin(yaw_r)], dtype=np.float64)
+                proj_c = (pts[:, :2] - center_xy_m[None, :]) @ u_close
+                span_96_m = float(np.percentile(proj_c, 98.0) - np.percentile(proj_c, 2.0))
+                width_m = max(0.006, float(res.width_minor_m), min(DEFAULT_MAX_OPEN_M, span_96_m))
+                z_top_m = max(z_top_m, float(res.z_surface_m))
+                height_m = max(0.002, z_top_m - floor_z_m)
+        else:
+            width_m = max(0.006, min(float(np.ptp(pts[:, 0])), float(np.ptp(pts[:, 1]))))
 
     manual_used = False
     if override_center_xy_m is not None:
@@ -505,12 +548,13 @@ def estimate_grasp_from_cloud_base(
         manual_used = True
     if override_yaw_deg is not None:
         yaw_deg = float(math.degrees(normalize_pi_yaw(math.radians(float(override_yaw_deg)))))
-        yaw_r = math.radians(yaw_deg)
-        u_close = np.array([math.cos(yaw_r), math.sin(yaw_r)], dtype=np.float64)
-        proj_c = (pts[:, :2] - center_xy_m[None, :]) @ u_close
-        if proj_c.size >= 8 and override_width_m is None:
-            span_manual = float(np.percentile(proj_c, 98.0) - np.percentile(proj_c, 2.0))
-            width_m = max(0.006, min(0.094, span_manual))
+        if not used_antipodal and override_width_m is None:
+            yaw_r = math.radians(yaw_deg)
+            u_close = np.array([math.cos(yaw_r), math.sin(yaw_r)], dtype=np.float64)
+            proj_c = (pts[:, :2] - center_xy_m[None, :]) @ u_close
+            if proj_c.size >= 8:
+                span_manual = float(np.percentile(proj_c, 98.0) - np.percentile(proj_c, 2.0))
+                width_m = max(0.006, min(0.094, span_manual))
         manual_used = True
     if override_width_m is not None:
         width_m = max(0.006, min(0.094, float(override_width_m)))
@@ -524,15 +568,16 @@ def estimate_grasp_from_cloud_base(
     if manual_used and not source.startswith("manual"):
         source = f"manual_drag({source})"
 
-    clearance_m, side_obs_m = compute_corridor_clearance_m(
-        all_roi_base,
-        pts,
-        center_xy_m,
-        width_m,
-        yaw_deg,
-        floor_z_m,
-        z_top_m=z_top_m,
-    )
+    if clearance_m is None or side_obs_m is None or manual_used:
+        clearance_m, side_obs_m = compute_corridor_clearance_m(
+            all_roi_base,
+            pts,
+            center_xy_m,
+            width_m,
+            yaw_deg,
+            floor_z_m,
+            z_top_m=z_top_m,
+        )
     return GraspEstimate(
         grasp_ok=True,
         reason="",
@@ -572,6 +617,7 @@ def estimate_grasp_from_rgbd_click(
     override_quat_xyzw: Optional[Sequence[float]] = None,
     pin_click_center: bool = False,
     depth_edge_jump_m: float = 0.014,
+    grasp_algorithm: str = "local_antipodal",
     return_debug: bool = False,
 ):
     """Estimate `GraspEstimate` from a clicked pixel `(u, v)` using 3D depth-edge-aware connected components + PCA."""
@@ -712,11 +758,18 @@ def estimate_grasp_from_rgbd_click(
         if override_center_xy_m is not None
         else ((float(p_seed_base[0]), float(p_seed_base[1])) if pin_click_center else None)
     )
+    alg = (grasp_algorithm or "local_antipodal").strip().lower()
+    src_tag = (
+        ("rgbd_click_3d_cc_antipodal" if depth_edge_jump_m > 0.0 else "rgbd_click_2d_cc_antipodal")
+        if alg == "local_antipodal"
+        else ("rgbd_click_3d_cc_pca" if depth_edge_jump_m > 0.0 else "rgbd_click_2d_cc_pca")
+    )
+    sel_holder: List[AntipodalSelection] = []
     est = estimate_grasp_from_cloud_base(
         pts_obj,
         floor_z_m=floor_z_m,
         label=label,
-        source="rgbd_click_3d_cc_pca" if depth_edge_jump_m > 0.0 else "rgbd_click_2d_cc_pca",
+        source=src_tag,
         score=82.0,
         all_roi_base=neighbor_roi_base,
         override_yaw_deg=override_yaw_deg,
@@ -724,6 +777,10 @@ def estimate_grasp_from_rgbd_click(
         override_center_xy_m=eff_center_xy,
         override_grasp_z_m=override_grasp_z_m,
         override_quat_xyzw=override_quat_xyzw,
+        grasp_algorithm=alg,
+        click_xy_m=(float(p_seed_base[0]), float(p_seed_base[1])),
+        pin_click_center=bool(pin_click_center),
+        selection_out=sel_holder,
     )
     if return_debug:
         return est, {
@@ -733,6 +790,7 @@ def estimate_grasp_from_rgbd_click(
             "roi_bounds_px": (u0, v0, u1, v1),
             "cc_map": cc_map,
             "seed_lbl": seed_lbl,
+            "antipodal_selection": sel_holder[0] if sel_holder else None,
             "depth_edge_jump_m": float(depth_edge_jump_m),
             "cc_ms": round(t_cc_ms, 3),
         }
@@ -883,6 +941,7 @@ def refine_grasp_from_close_rgbd(
     t_pca0 = time.perf_counter()
     is_manual = str(initial.source).startswith("manual")
     init_yaw_deg = initial.yaw_deg
+    is_tilted_6dof = abs(float(initial.approach_axis[2])) < 0.98
     est = estimate_grasp_from_cloud_base(
         pts_obj,
         floor_z_m=floor_z_m,
@@ -894,6 +953,8 @@ def refine_grasp_from_close_rgbd(
         override_width_m=initial.width_m if is_manual else None,
         override_grasp_z_m=initial.grasp_z_override_m,
         approach_distance_m=initial.approach_distance_m,
+        grasp_algorithm="pca_2d" if is_tilted_6dof else "local_antipodal",
+        click_xy_m=(float(init_pos[0]), float(init_pos[1])),
     )
     t_pca_ms = (time.perf_counter() - t_pca0) * 1000.0
     if not est.grasp_ok:
@@ -1005,6 +1066,7 @@ def refine_grasp_from_points_base(
     neighbor_pts = kept[r_kept > roi_radius_m]
 
     t_pca0 = time.perf_counter()
+    is_tilted_6dof = abs(float(initial.approach_axis[2])) < 0.98
     est = estimate_grasp_from_cloud_base(
         pts_obj,
         floor_z_m=floor_z_m,
@@ -1013,6 +1075,8 @@ def refine_grasp_from_points_base(
         score=max(initial.score, 90.0),
         all_roi_base=neighbor_pts,
         approach_distance_m=initial.approach_distance_m,
+        grasp_algorithm="pca_2d" if is_tilted_6dof else "local_antipodal",
+        click_xy_m=(float(init_pos[0]), float(init_pos[1])),
     )
     t_pca_ms = (time.perf_counter() - t_pca0) * 1000.0
 

@@ -79,6 +79,7 @@ def create_grasp_estimator_node():
             self.declare_parameter("self_filter_mode", "urdf_mesh")  # urdf_mesh (canonical) | z_slice (legacy baseline)
             self.declare_parameter("self_filter_padding_m", 0.008)
             self.declare_parameter("depth_edge_jump_m", 0.014)  # >0: 3D depth-edge cut (canonical), <=0: legacy 2D cc
+            self.declare_parameter("grasp_algorithm", "local_antipodal")  # local_antipodal (canonical) | pca_2d (legacy)
             self.declare_parameter("publish_self_filter_debug", True)
             self.declare_parameter("rgb_topic", "/camera/color/image_raw")
             self.declare_parameter("depth_topic", "/camera/aligned_depth_to_color/image_raw")
@@ -98,6 +99,7 @@ def create_grasp_estimator_node():
             self.self_filter_mode = str(self.get_parameter("self_filter_mode").value).strip().lower()
             self.self_filter_padding_m = float(self.get_parameter("self_filter_padding_m").value)
             self.depth_edge_jump_m = float(self.get_parameter("depth_edge_jump_m").value)
+            self.grasp_algorithm = str(self.get_parameter("grasp_algorithm").value).strip().lower()
             self.publish_sf_debug = bool(self.get_parameter("publish_self_filter_debug").value)
             self.use_compressed = bool(self.get_parameter("use_compressed").value)
             self.add_on_set_parameters_callback(self._on_params)
@@ -233,6 +235,11 @@ def create_grasp_estimator_node():
                     self.self_filter_padding_m = max(0.0, min(0.04, float(p.value)))
                 elif p.name == "depth_edge_jump_m":
                     self.depth_edge_jump_m = max(0.0, min(0.10, float(p.value)))
+                elif p.name == "grasp_algorithm":
+                    val = str(p.value).strip().lower()
+                    if val not in ("local_antipodal", "pca_2d"):
+                        return SetParametersResult(successful=False, reason="grasp_algorithm must be local_antipodal or pca_2d")
+                    self.grasp_algorithm = val
                 elif p.name == "publish_self_filter_debug":
                     self.publish_sf_debug = bool(p.value)
             return SetParametersResult(successful=True)
@@ -612,6 +619,7 @@ def create_grasp_estimator_node():
                 override_quat_xyzw=override_quat_xyzw,
                 pin_click_center=bool(pin_click_center),
                 depth_edge_jump_m=self.depth_edge_jump_m,
+                grasp_algorithm=self.grasp_algorithm,
             )
             self._publish_target(est, role=role)
             return est

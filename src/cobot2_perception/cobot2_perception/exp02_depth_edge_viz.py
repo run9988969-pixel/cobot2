@@ -313,6 +313,7 @@ def _evaluate_exp02_case(sc: Dict[str, Any], edge_jump_m: float) -> Tuple[Any, D
         floor_z_m=sc["floor_z_m"],
         label=sc["label"],
         depth_edge_jump_m=edge_jump_m,
+        grasp_algorithm="pca_2d",
         return_debug=True,
     )
     pts_obj = dbg["pts_obj"]
