@@ -1,6 +1,23 @@
 # cobot2 (협동2)
-1
+
 로봇 카메라 화면에서 물체를 찾고, 두산 M0609 로봇과 OnRobot RG2 그리퍼로 집어 올리는 코드입니다.
+
+> **실행 전 필수: 개발 환경 설정 & 최신 업데이트 브리핑 (2026-12-28 기준)**
+>
+> 처음 받거나 오랜만에 동기화하는 경우 **실행·개발 전에 아래 순서대로 환경부터 맞추세요.** 상세 절차와 단계별 완료 확인 명령은 [`docs/team_setup_guide.md`](docs/team_setup_guide.md), 시각적 사용 설명서는 [`docs/user_guide.html`](docs/user_guide.html)에 정리되어 있습니다.
+>
+> 1. **브랜치·포크 동기화**: `cobot2` 공유 브랜치 `origin/feat/robot-tasks-share` + RG2 드라이버 포크 `https://github.com/jsbzzz/onrobot-ros2.git` (`feat/rg2-status-and-action`)
+> 2. **DDS 멀티캐스트 플러딩 차단 (실기 단절 방지)**:
+>    - 단일 PC(실기·Gazebo·Mock): 모든 터미널에 **`source scripts/ros_env.sh local`**
+>    - 멀티 PC(M0609/RG2와 동일 스위치·공유기): [`config/cyclonedds/cyclonedds_unicast.xml`](config/cyclonedds/cyclonedds_unicast.xml)을 `~/.config/cyclonedds/`에 복사해 PC IP를 채운 뒤 **`source scripts/ros_env.sh unicast`**
+> 3. **실기 고대역폭 방지**: 앱·HMI 실행 시 `--compressed` 옵션 사용 및 `dsr_controller2.yaml` 50 Hz RT(`rt_timer_ms: 20`) 확인
+>
+> **최근 주요 변경 요약 (2026-12-26~28)**:
+> - **패키지 구조 정리**: `src/cobot2_msgs`, `cobot2_perception`, `cobot2_control`, `cobot2_hmi`, `cobot2_sim`, `universal_seg_tools` *(내부 파일 분할 및 타 파트 인터페이스 최종 합의는 후속 예정)*
+> - **파지·인식**: `local_antipodal`(`distanceTransform` + 국소 단면·회랑 회피, 실기 MAE `19.12 → 4.16 mm`), 3D 깊이 단차 분리(`14 mm`), 물리 반경 2-존 자가-테두리/블리드 필터, URDF STL Self-Filter, 2스텝 근접 재관측(`RefineGrasp.srv`)
+> - **제어·태스크·드라이버**: `ArmStep`+`GripStep` 프리미티브, `ExecuteTask`/`ManualMove` Action, 7종 태스크(`HANDOVER`/`PLACE_AT`/`PLACE_ON_OBJECT`/`TIDY`/`PRESS`/`PUSH_SLIDE`/`RETURN_LOOKOUT`), `GRASP_MISSED` 빈손 닫힘 감지, `PUSH_SLIDE` 수직 정렬·중심 오프셋, `zones_real.yaml` 분리, `onrobot-ros2` 포크 버그 수정 4종
+> - **HMI 콘솔**: WASD·3D 트랙패드 조그(`base_link` 기본), 6-DoF 반구 다이얼 & `Zg` 바, 지연 디코딩·`12 Hz` 스로틀, 타입 전용 브리지 메서드(`send_jog_pose`, `send_move_gripper` 등), 행별 `[적용]`·`[변경분 적용 (N건)]`·시작 시 `GetParameters` 자동 동기화, `Ctrl+C` 깔끔 종료
+> - **AI 에이전트/자동화 안내**: 저장소 루트 [`AGENTS.md`](AGENTS.md)에 `fetch` 후 우선 브리핑할 항목과 핵심 안전 규칙이 요약되어 있습니다.
 
 ## 문서 및 추가 구성
 

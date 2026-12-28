@@ -2,9 +2,10 @@
 # ROS 2 DDS / Workspace environment switcher for cobot2 (source this file, do not execute).
 #
 # Usage:
-#   source scripts/ros_env.sh local [DOMAIN_ID]          # Isolated single-PC (Gazebo / Mock / pytest)
-#   source scripts/ros_env.sh lan   [DOMAIN_ID] [XML]    # Multi-PC LAN (4060 PC <-> laptop <-> robot PC)
-#   source scripts/ros_env.sh status                     # Show active ROS 2 / DDS settings
+#   source scripts/ros_env.sh local   [DOMAIN_ID]          # Isolated single-PC (Gazebo / Mock / single-PC real HW)
+#   source scripts/ros_env.sh unicast [DOMAIN_ID] [XML]    # Multi-PC on shared robot switch/router (AllowMulticast=false)
+#   source scripts/ros_env.sh lan     [DOMAIN_ID] [XML]    # Multi-PC LAN using cyclonedds.xml (legacy multicast template)
+#   source scripts/ros_env.sh status                       # Show active ROS 2 / DDS settings
 
 if [[ "${BASH_SOURCE[0]}" == "${0}" ]]; then
   echo "[cobot2 ros_env] Please source this script: source scripts/ros_env.sh local" >&2
@@ -44,6 +45,21 @@ case "${_COBOT2_MODE}" in
     fi
     echo "[cobot2 ros_env] LOCAL mode enabled (ROS_AUTOMATIC_DISCOVERY_RANGE=LOCALHOST, CYCLONEDDS_URI unset, ROS_DOMAIN_ID=${ROS_DOMAIN_ID:-0}, BAG_DIR=${COBOT2_BAG_DIR})"
     ;;
+  unicast)
+    _cobot2_source_ws
+    export ROS_AUTOMATIC_DISCOVERY_RANGE=SUBNET
+    if [[ -n "${_COBOT2_DOMAIN}" ]]; then
+      export ROS_DOMAIN_ID="${_COBOT2_DOMAIN}"
+    fi
+    if [[ -n "${_COBOT2_XML}" && -f "${_COBOT2_XML}" ]]; then
+      export CYCLONEDDS_URI="file://${_COBOT2_XML}"
+    elif [[ -f "${HOME}/.config/cyclonedds/cyclonedds_unicast.xml" ]]; then
+      export CYCLONEDDS_URI="file://${HOME}/.config/cyclonedds/cyclonedds_unicast.xml"
+    else
+      export CYCLONEDDS_URI="file://${_COBOT2_WS_ROOT}/config/cyclonedds/cyclonedds_unicast.xml"
+    fi
+    echo "[cobot2 ros_env] UNICAST mode enabled (AllowMulticast=false, CYCLONEDDS_URI=${CYCLONEDDS_URI}, ROS_DOMAIN_ID=${ROS_DOMAIN_ID:-0}, BAG_DIR=${COBOT2_BAG_DIR})"
+    ;;
   lan|multi|real)
     _cobot2_source_ws
     export ROS_AUTOMATIC_DISCOVERY_RANGE=SUBNET
@@ -58,6 +74,7 @@ case "${_COBOT2_MODE}" in
       export CYCLONEDDS_URI="file://${_COBOT2_WS_ROOT}/config/cyclonedds/cyclonedds.xml"
     fi
     echo "[cobot2 ros_env] LAN mode enabled (ROS_AUTOMATIC_DISCOVERY_RANGE=SUBNET, CYCLONEDDS_URI=${CYCLONEDDS_URI}, ROS_DOMAIN_ID=${ROS_DOMAIN_ID:-0}, BAG_DIR=${COBOT2_BAG_DIR})"
+    echo "[cobot2 ros_env] NOTE: On a switch/router shared with M0609/RG2, prefer 'local' (single PC) or 'unicast' (multi-PC) to prevent multicast flooding."
     ;;
   status)
     echo "ROS_DISTRO=${ROS_DISTRO:-<unset>}"
@@ -69,7 +86,7 @@ case "${_COBOT2_MODE}" in
     echo "COBOT2_BAG_DIR=${COBOT2_BAG_DIR:-<unset>}"
     ;;
   *)
-    echo "[cobot2 ros_env] Unknown mode '${_COBOT2_MODE}'. Use: local | lan | status" >&2
+    echo "[cobot2 ros_env] Unknown mode '${_COBOT2_MODE}'. Use: local | unicast | lan | status" >&2
     return 1
     ;;
 esac

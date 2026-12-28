@@ -1,4 +1,14 @@
-# 팀 공용 CycloneDDS 설정 (`cyclonedds.xml`)
+# 팀 공용 CycloneDDS 설정 (`cyclonedds.xml` / `cyclonedds_unicast.xml`)
+
+> **필수 확인 (실기 로봇·그리퍼 단절 방지)**
+> - **단일 PC 실행(실기·Gazebo·Mock)**: CycloneDDS XML 대신 반드시 `source scripts/ros_env.sh local`을 사용하세요 (`ROS_AUTOMATIC_DISCOVERY_RANGE=LOCALHOST`, `CYCLONEDDS_URI` 해제).
+> - **멀티 PC 실행(M0609/RG2와 동일 스위치·공유기 사용)**: `AllowMulticast=true`가 켜지면 카메라·RT 멀티캐스트 패킷이 로봇(`192.168.1.100`)·그리퍼(`192.168.1.1`) 포트로 플러딩되어 하트비트 알람(`3014`)과 Modbus(`502`) 타임아웃이 발생합니다. **반드시 [`cyclonedds_unicast.xml`](cyclonedds_unicast.xml)을 `~/.config/cyclonedds/`로 복사해 PC IP만 `<Peers>`에 입력한 뒤 `source scripts/ros_env.sh unicast`로 실행하세요.**
+>   ```bash
+>   mkdir -p ~/.config/cyclonedds
+>   cp config/cyclonedds/cyclonedds_unicast.xml ~/.config/cyclonedds/cyclonedds_unicast.xml
+>   # 편집기로 ~/.config/cyclonedds/cyclonedds_unicast.xml 의 <Peer address="..."/> 에 실제 PC IP 입력
+>   source scripts/ros_env.sh unicast
+>   ```
 
 대용량 이미지·Depth·`PointCloud2` 전송 시 Linux 커널 IP 단편화 재조립 실패(`IpReasmFails`)로 인해 `BEST_EFFORT` 프레임이 통째로 폐기되는 문제를 막기 위한 공용 설정입니다.
 
