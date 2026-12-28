@@ -250,6 +250,9 @@ class CameraLight:
     computed from the raw depth."""
     WANT = {"pointcloud.enable": False, "align_depth.enable": False,
             "camera.depth.image_rect_raw.compressedDepth.png_level": 1}
+    # The camera node can come up with "jpeg" here (seen 2026-12-28 after its USB reset). Depth can not be sent as JPEG,
+    # so nothing at all is published, without an error. Set to png and NOT put back: jpeg never works.
+    DEPTH_FORMAT = "camera.depth.image_rect_raw.compressedDepth.format"
 
     def __init__(self, node, camera="/camera"):
         self.old = {}
@@ -278,6 +281,11 @@ class CameraLight:
 
     def start(self):
         try:
+            fmt = self.call(self.get, GetParameters.Request(names=[self.DEPTH_FORMAT])).values
+            if fmt and fmt[0].string_value and fmt[0].string_value != "png":
+                bad = self.apply({self.DEPTH_FORMAT: "png"})
+                print(f"[scan] depth format was '{fmt[0].string_value}' (sends no depth), "
+                      + ("could NOT be changed" if bad else "changed to png"), flush=True)
             names = list(self.WANT)
             now = self.call(self.get, GetParameters.Request(names=names)).values
             now = {n: parameter_value_to_python(v) for n, v in zip(names, now)}
@@ -296,6 +304,20 @@ class CameraLight:
             print("[scan] camera settings put back" + (f", except {', '.join(failed)}" if failed else ""), flush=True)
         except Exception as e:  # noqa: BLE001
             print(f"[scan] WARNING: camera settings not put back ({e}). Restart the camera, or set {self.old}", flush=True)
+
+
+def images_missing(node, timeout=8.0):
+    """Names of the compressed streams that send no image. camera_info keeps coming when the images do not, so only a
+    real image counts. Called before the bag starts: there is never a second subscriber (that would cause multicast)."""
+    left = {"color": threading.Event(), "depth": threading.Event()}
+    subs = [node.create_subscription(CompressedImage, photo.STREAMS[n][0] + photo.COMPRESSED[n],
+                                     lambda m, e=e: e.set() if len(m.data) else None, qos_profile_sensor_data)
+            for n, e in left.items()]
+    end = time.time() + timeout
+    missing = [n for n, e in left.items() if not e.wait(max(0.0, end - time.time()))]
+    for sub in subs:
+        node.destroy_subscription(sub)
+    return missing
 
 
 INTRINSICS = Path(__file__).resolve().parent.parent / "camera_intrinsics.json"
@@ -429,6 +451,7 @@ class Photographer(Node):
         self.create_timer(0.1, self.check_still)
         self.done = []
         self.busy = False
+        self.face_sub = None
         threading.Thread(target=self.worker, daemon=True).start()
 
     def idle(self):
@@ -453,8 +476,38 @@ class Photographer(Node):
         if ev.get("source") == "scan_sweep" and ev.get("event") == "arrived":
             self.travel = 0.0                                   # this stop is handled here, not by auto
             self.request(ev["t_ns"] + int(self.delay * 1e9), f"{ev.get('label', 'pose')}", "sweep", ev)
+        elif ev.get("source") == "scan_sweep" and ev.get("event") in ("face_on", "face_off"):
+            self.face_pictures(ev["event"] == "face_on")
         elif ev.get("source") == "scan_sweep" and ev.get("event") == "extra_photo":
             self.request(ev["t_ns"], f"{ev.get('label', 'extra')}", "sweep", ev)
+
+    def face_pictures(self, on):
+        """While the user is placed in front of the cameras: both pictures as files for face_check.py, 6 per second.
+        Only here a second subscriber reads the colour stream, for seconds, with the robot standing still."""
+        if self.face_sub is not None:
+            self.destroy_subscription(self.face_sub)
+            self.face_sub = None
+        folder = self.session / "face"
+        if not on:
+            for f in ("realsense.jpg", "webcam.jpg"):
+                (folder / f).unlink(missing_ok=True)
+            return
+        if self.webcam is None:
+            return
+        folder.mkdir(exist_ok=True)
+        last = [0.0]
+
+        def save(m):
+            frames = self.webcam.frames
+            if time.time() - last[0] < 0.16 or not frames or self.face_sub is None:
+                return
+            last[0] = time.time()
+            for name, data in (("realsense.jpg", bytes(m.data)), ("webcam.jpg", frames[-1][1].tobytes())):
+                tmp = folder / (name + ".tmp")
+                tmp.write_bytes(data)
+                os.replace(tmp, folder / name)
+        self.face_sub = self.create_subscription(CompressedImage, photo.STREAMS["color"][0] + photo.COMPRESSED["color"],
+                                                 save, qos_profile_sensor_data)
 
     def check_still(self):
         if not self.auto or not self.last_move_ns:
@@ -639,6 +692,17 @@ def main():
     if args.images == "compressed" and not args.keep_camera:
         light = CameraLight(node)
         light.start()
+    if args.images == "compressed" and not args.no_photos:
+        missing = images_missing(node)
+        if missing:
+            print(f"[scan] ERROR: the camera stream sends no {' and no '.join(missing)} image", flush=True)
+            if light is not None:
+                light.restore()
+            for _, p in procs:
+                if p.poll() is None:
+                    os.killpg(p.pid, signal.SIGINT)
+            os._exit(3)                 # nothing recorded yet; the console reader thread would hold a normal exit
+        print("[scan] colour and depth images arrive", flush=True)
 
     before = graph_snapshot(node)
     params = dump_params(before["nodes"], session / "params")

@@ -41,6 +41,7 @@ import os
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 import wave
 from datetime import datetime
@@ -86,6 +87,7 @@ class Stop(Exception):
 # sounds for the person at the webcam: (frequency Hz, seconds) notes, 0 Hz = pause
 SOUNDS = {"ready": [(660, 0.18), (0, 0.12), (660, 0.18)],                                  # get ready, robot on its way
           "look": [(990, 0.7)],                                                            # look at the webcam, hold still
+          "adjust": [(330, 0.25)],                                                         # move: a camera misses the face
           "done": [(880, 0.12), (0, 0.08), (880, 0.12), (0, 0.08), (880, 0.12)]}           # finished, you can move
 
 
@@ -194,8 +196,8 @@ class Robot:
     def fkin(self, joints):
         return list(self.call(Fkin, pos=[float(v) for v in joints], ref=0).conv_posx)
 
-    def check_ready(self):
-        end = time.time() + 2.0                  # give discovery of the other PCs time
+    def check_ready(self, wait=2.0):
+        end = time.time() + wait                 # give discovery of the other PCs time
         while time.time() < end:
             rclpy.spin_once(self.node, timeout_sec=0.05)
         names = self.node.get_node_names()
@@ -240,9 +242,10 @@ class Robot:
                     return e
         return None
 
-    def move(self, target, lin, ang, joints=None, jvel=10.0):
+    def move(self, target, lin, ang, joints=None, jvel=10.0, at_rest=None):
         """move_line (or move_joint when joints are given) to target and watch state, force and
-        arrival (one call at a time). Either way arrival is judged on the TCP pose."""
+        arrival (one call at a time). Either way arrival is judged on the TCP pose. at_rest: called once
+        when it stands still at the target, before the last checks."""
         base_force = self.force()
         start = self.posx()
         far, turn = pose_gap(start, target)
@@ -271,6 +274,9 @@ class Robot:
             busy = self.call(CheckMotion).status != 0
             if busy or max(pose_gap(here, last)) > 0.2:
                 quiet, last = time.time(), here
+            elif at_rest and time.time() - begin > 1.2 and max(pose_gap(here, target)) < 1:
+                at_rest()
+                at_rest = None
             elif time.time() - quiet > 0.7 and time.time() - begin > 1.2:
                 left, twist = pose_gap(here, target)
                 if left < 2 and twist < 1:
@@ -394,6 +400,19 @@ def fast_steps(args):
     return steps
 
 
+# --parts: the --quick rows each calibration needs. The table needs the wall rows too: without them only 67 % of the
+# table is seen, with them 97 %; the wall needs the raised look rows (24 -> 46 %, same as all rows). 2026-12-28 photos.
+PARTS = {"table": ("table", "fill", "wall"), "wall": ("wall", "look"), "webcam": ("user",)}
+
+
+def part_steps(args):
+    """The --quick rows of the chosen --parts, each row once, in the usual order."""
+    want = {g for p in args.parts for g in PARTS[p]}
+    if "webcam" in args.parts and not args.user_pose:
+        raise Stop("--parts webcam needs --user-pose")
+    return [s for s in quick_steps(args) if ("user" if s[1] == "look user" else s[0]) in want]
+
+
 def plan(robot, args, start=None):
     """start = (TCP pose, joints, solution space) plans from there instead of from where the robot is now."""
     now = start[0] if start else robot.posx()
@@ -418,7 +437,9 @@ def plan(robot, args, start=None):
     start_pts = points(T0)
     rows, problems = [], []
     prev_j = list(j0)
-    if args.fast:
+    if args.parts:
+        steps = part_steps(args)
+    elif args.fast:
         steps = fast_steps(args)
     elif args.quick:
         steps = quick_steps(args)
@@ -702,7 +723,9 @@ def start_recorder(session, args):
     end = time.time() + 40
     while time.time() < end:
         if proc.poll() is not None:
-            raise Stop("recorder exited; see recorder_console.log")
+            why = [l.split("ERROR:", 1)[1].strip() for l in
+                   (session / "recorder_console.log").read_text(errors="ignore").splitlines() if "ERROR:" in l]
+            raise Stop((why[-1] + "; restart the camera. " if why else "") + "recorder exited; see recorder_console.log")
         if "RECORDING" in (session / "recorder_console.log").read_text(errors="ignore"):
             print("recorder running")
             return proc
@@ -725,8 +748,77 @@ def stop_recorder(proc):
         print("recorder terminated")
 
 
-def make_mosaic(session):
-    """Stitched table / wall pictures from the still photos (photo_mosaic.py, a few seconds)."""
+class FaceCheck:
+    """At 'look user' the robot waits here until BOTH cameras see the whole face; the person moves, not the robot."""
+
+    def __init__(self, session):
+        self.folder, self.words, self.proc = session / "face", [], None
+        self.folder.mkdir(exist_ok=True)
+        try:
+            self.proc = subprocess.Popen([str(HERE.parent / ".venv/bin/python"), str(HERE / "face_check.py"), str(self.folder)],
+                                         stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True, start_new_session=True,
+                                         stderr=open(self.folder / "face_check.log", "w"))
+            threading.Thread(target=self.read, daemon=True).start()
+        except OSError as e:
+            print(f"(no face check: {e})")
+
+    def read(self):
+        for line in self.proc.stdout:
+            self.words.append(line.strip())
+
+    def wait(self, robot, posx, timeout, need=4):
+        """True = both cameras see the face, False = not within the time, None = the check itself does not work."""
+        if self.proc is None:
+            return None
+        end = time.time() + 20
+        while "ready" not in self.words:
+            if self.proc.poll() is not None or time.time() > end:
+                print("   face check does not work (see face/face_check.log); taking the photos without it")
+                return None
+            time.sleep(0.05)
+        robot.mark(event="face_on")
+        try:
+            self.proc.stdin.write("start " + ",".join(f"{v:.3f}" for v in posx) + "\n")
+            self.proc.stdin.flush()
+            start, seen, shown, beep = time.time(), 1, None, time.time()
+            while time.time() - start < timeout:
+                if self.proc.poll() is not None:
+                    print("   face check stopped (see face/face_check.log); taking the photos without it")
+                    return None
+                new = self.words[seen:]
+                if new:
+                    if new[-1] != shown and (new[-1] != "ok" or shown is None):
+                        shown = new[-1]
+                        print(f"   face check: {shown}")
+                    if len(self.words) > need and all(w == "ok" for w in self.words[-need:]):
+                        print("   face check: ok")
+                        return True
+                    if new[-1] != "ok" and time.time() - beep > 3.0:
+                        beep = time.time()
+                        sound("adjust")
+                time.sleep(0.05)
+            print(f"   face check: FAILED, the face was not in both cameras within {timeout:g} s; no photos of the user")
+            (self.folder / "failed.txt").write_text(shown or "no-image")
+            return False
+        except OSError:
+            return None
+        finally:
+            robot.mark(event="face_off")
+
+    def close(self):
+        if self.proc is not None and self.proc.poll() is None:
+            self.proc.terminate()
+
+
+def make_mosaic(session, pictures=True, webcam=True):
+    """Stitched table / wall pictures from the still photos (photo_mosaic.py, a few seconds), then the webcam pose."""
+    if pictures:
+        make_pictures(session)
+    if webcam:
+        find_webcam_pose(session)
+
+
+def make_pictures(session):
     py = HERE.parent / ".venv-map" / "bin" / "python"
     if not py.exists() or not (session / "snaps").is_dir():
         print("(no mosaic: .venv-map or photos missing)")
@@ -740,6 +832,9 @@ def make_mosaic(session):
         print(f"  table picture: {session / 'mosaic' / 'table.png'}")
     if (session / "mosaic" / "wall.png").exists():
         print(f"  wall picture:  {session / 'mosaic' / 'wall.png'}")
+
+
+def find_webcam_pose(session):
     py2 = HERE.parent / ".venv" / "bin" / "python"           # mediapipe lives in the eye-tracking venv
     if py2.exists() and any((session / "snaps").glob("*/webcam.png")):
         print("\nfinding the webcam pose from the face (webcam_calib.py) ...")
@@ -808,13 +903,15 @@ def main():
     ap.add_argument("--look-arm", type=lambda v: [float(x) for x in v.split(",")], default=[-10.0, 40.0, 70.0],
                     metavar="J2,J3,J5", help="arm shape for the look poses (deg)")
     ap.add_argument("--user-pose", type=lambda v: [float(x) for x in v.split(",")] if v else None,
-                    default=[-48.0, -20.0, 40.0, 0.0, 90.0, 0.0], metavar="J1..J6",
+                    default=[-60.0, -20.0, 40.0, 0.0, 90.0, 0.0], metavar="J1..J6",     # -48 cut the face off (18:05 scan)
                     help="look pose toward the webcam and the user (deg); '' to leave it out")
     ap.add_argument("--user-photos", type=int, default=3, help="photo pairs taken at the look user pose")
     ap.add_argument("--user-gap", type=float, default=0.7, help="seconds between those photos")
     ap.add_argument("--user-lead", type=float, default=3.0, help="seconds between the get-ready sound and that move")
     ap.add_argument("--user-settle", type=float, default=1.5, help="seconds between the look-now sound and the photo")
-    ap.add_argument("--sound-test", action="store_true", help="only play the three sounds; no robot")
+    ap.add_argument("--face-wait", type=float, default=30.0,
+                    help="at look user: seconds to wait until both cameras see the whole face (0 = do not check)")
+    ap.add_argument("--sound-test", action="store_true", help="only play the sounds; no robot")
     ap.add_argument("--keep-y", type=float, default=-300.0,
                     help="no checked point (tip, flange, camera, along joint paths) may go below this y (mm): "
                          "keeps the arm away from the user on the -Y side")
@@ -823,6 +920,9 @@ def main():
                     help="short set: 12 photo poses (+2 extra of the user) instead of 44, about the same coverage")
     ap.add_argument("--fast", action="store_true",
                     help="per-session check, about 30 s: 2 table/wall poses + the user pose (joint moves)")
+    ap.add_argument("--parts", type=lambda v: [p for p in PARTS if p in v.split(",")] if set(v.split(",")) <= set(PARTS)
+                    else ap.error(f"--parts: choose from {','.join(PARTS)}"), default=None, metavar="table,wall,webcam",
+                    help="only the --quick rows these calibrations need (webcam = find it again after it was moved)")
     ap.add_argument("--overview-pose", type=float, nargs=6, default=[0.0, -35.0, 30.0, 0.0, 130.0, 0.0],
                     metavar="J1..J6", help="--fast: high pose looking forward and down at the table and wall")
     ap.add_argument("--overview-side-pose", type=float, nargs=6, default=[-60.0, -40.0, 80.0, 0.0, 130.0, 0.0],
@@ -847,7 +947,7 @@ def main():
     ap.add_argument("--snap-delay", type=float, default=0.3, help="seconds after arrival before the photo")
     args = ap.parse_args()
     if args.sound_test:
-        for kind, text in (("ready", "get ready"), ("look", "look at the webcam, hold still"), ("done", "done")):
+        for kind, text in (("ready", "get ready"), ("adjust", "a camera misses your face, move a little"), ("look", "look at the webcam, hold still"), ("done", "done")):
             print(f"{kind}: {text}")
             p = sound(kind)
             if p is not None and p.wait() != 0:
@@ -856,6 +956,8 @@ def main():
         return
     if args.home and args.go_start:
         ap.error("--home and --go-start do not go together")
+    if args.parts and (args.full or args.fast):
+        ap.error("--parts does not go together with --full or --fast")
     if args.full:
         args.fill = args.wall = args.look = True
 
@@ -868,6 +970,7 @@ def main():
     robot = Robot()
     robot.events = open(session / "sweep_events.jsonl", "a", encoding="utf-8")
     recorder, done, p = None, False, None
+    faces, user_seen = None, True
     try:
         robot.check_ready()
         if args.go_start:
@@ -886,6 +989,8 @@ def main():
             return
         if not args.no_record:
             recorder = start_recorder(session, args)
+            if args.face_wait > 0 and not args.no_snap and any(r["label"] == "look user" for r in p["rows"]):
+                faces = FaceCheck(session)
         if args.confirm:
             ask("\nHold the emergency stop. Move now?")
         else:
@@ -904,6 +1009,13 @@ def main():
                 time.sleep(args.user_lead)
             robot.mark(event="move_start", k=k, label=r["label"], target=r["pose"])
             robot.move(r["pose"], args.lin, args.ang, joints=r["joints"] if r.get("joint_move") else None, jvel=args.jvel)
+            if person and faces is not None and faces.wait(robot, robot.posx(), args.face_wait) is False:
+                # the table and wall photos are good, so the scan still ends in the normal way
+                user_seen = False
+                sound("done")
+                robot.mark(event="passed", k=k, label=r["label"], posx=robot.posx(), posj=robot.posj())
+                print(f"[{k + 1}/{len(p['rows'])}] {r['label']} skipped")
+                continue
             if person:
                 print("   look user: LOOK at the webcam now and hold still ...")
                 sound("look")
@@ -960,13 +1072,16 @@ def main():
         print("\nSTOP: interrupted")
         halt(robot)
     finally:
+        if faces is not None:
+            faces.close()
         stop_recorder(recorder)
         robot.events.close()
         if p is not None and not args.check:
             try:
                 summary(session, p)
                 if done and not args.no_mosaic:
-                    make_mosaic(session)
+                    make_mosaic(session, pictures=args.parts != ["webcam"],
+                                webcam=user_seen and (not args.parts or "webcam" in args.parts))
             except Exception as e:  # noqa: BLE001
                 print(f"(summary failed: {e})")
         robot.node.destroy_node()

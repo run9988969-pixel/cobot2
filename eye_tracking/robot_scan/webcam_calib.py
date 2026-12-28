@@ -32,8 +32,10 @@ PRIOR = Path(__file__).resolve().parent / "webcam_prior.json"
 
 def webcam_body(depth, Kc, T, guess=None, pixel=None, radius=45, near=100.0):
     """3D position (base frame) of the webcam body seen in a RealSense photo: the depth cluster around the
-    projected guess (or a given pixel in the original image). Returns (position, pixel, n points) or None."""
+    projected guess, or around what is seen AT a given pixel of the original image (then the guess is not used:
+    the webcam may be anywhere). Returns (position, pixel, n points) or None."""
     h, w = depth.shape
+    clicked = pixel is not None
     if pixel is None:
         q = (guess - T[:3, 3]) @ T[:3, :3]
         if q[2] <= 0:
@@ -46,13 +48,49 @@ def webcam_body(depth, Kc, T, guess=None, pixel=None, radius=45, near=100.0):
     z = depth[ys, xs].astype(float)
     m = z > 0
     P = np.c_[(xs[m] - Kc[0, 2]) * z[m] / Kc[0, 0], (ys[m] - Kc[1, 2]) * z[m] / Kc[1, 1], z[m]] @ T[:3, :3].T + T[:3, 3]
-    ref = guess if guess is not None else np.median(P, axis=0)
+    if clicked:
+        at = np.hypot(xs[m] - u0, ys[m] - v0) < 8
+        if at.sum() < 10:
+            return None
+        ref = np.median(P[at], axis=0)
+    else:
+        ref = guess
     sel = np.linalg.norm(P - ref, axis=1) < near
     if sel.sum() < 30:
         return None
     c = np.median(P[sel], axis=0)
     sel = np.linalg.norm(P - c, axis=1) < 60.0                 # tighten around the body
     return np.median(P[sel], axis=0), (u0, v0), int(sel.sum())
+
+
+def last_position(session):
+    """Webcam position of the newest good calibration of another scan (it may have moved since the prior)."""
+    for f in sorted(SCANS.glob("*/webcam_calib/webcam_calib.json"), reverse=True):
+        if f.parent.parent.name != session.name:
+            return np.array(json.loads(f.read_text())["position_mm"], float)
+    return None
+
+
+def save_where(out, name, color, T, body):
+    """where.png: the RealSense photo, upright, with a mark on what was taken for the webcam. The reprojection
+    error can NOT show a wrong position (30 cm off still gave under 25 px), so a person has to look at this.
+    where.json: what calib_ui.py needs to turn a click on where.png into --webcam-pixel."""
+    h, w = color.shape[:2]
+    up, back = upright(color, T)
+    uh, uw = up.shape[:2]
+    up = up.copy()
+    corners = back(np.array([[0, 0], [1, 0], [0, 1]], float))      # upright pixel -> original pixel is linear
+    if body is not None:
+        A = np.c_[corners[1] - corners[0], corners[2] - corners[0]]
+        c = np.linalg.solve(A, np.array(body[1], float) - corners[0])
+        c = (int(round(c[0])), int(round(c[1])))
+        cv2.circle(up, c, 45, (0, 0, 0), 7)
+        cv2.circle(up, c, 45, (0, 255, 0), 3)
+        cv2.drawMarker(up, c, (0, 255, 0), cv2.MARKER_CROSS, 24, 2)
+    cv2.imwrite(str(out / "where.png"), up)
+    (out / "where.json").write_text(json.dumps(dict(photo=name, found=body is not None, size=[uw, uh],
+                                                    origin=corners[0].tolist(), dx=(corners[1] - corners[0]).tolist(),
+                                                    dy=(corners[2] - corners[0]).tolist())))
 
 
 def pose_matrix(p):
@@ -72,34 +110,40 @@ def camera_mount(session):
     return np.load(found[-1]), str(found[-1])
 
 
-def landmarker():
+def faces_finder():
+    """find(bgr, min_height) -> the 478 landmarks (pixels) of the LARGEST face, or None. Faces lower than min_height (share
+    of the picture) do not count: other people sit in the background of the RealSense picture."""
     import mediapipe as mp
     from mediapipe.tasks import python as mpt
     from mediapipe.tasks.python import vision
-    opts = vision.FaceLandmarkerOptions(base_options=mpt.BaseOptions(model_asset_path=str(FACE_MODEL)), num_faces=1)
+    opts = vision.FaceLandmarkerOptions(base_options=mpt.BaseOptions(model_asset_path=str(FACE_MODEL)), num_faces=4)
     det = vision.FaceLandmarker.create_from_options(opts)
 
-    def once(bgr):
+    def tall(f):
+        return np.ptp(f[:, 1])
+
+    def once(bgr, low):
         res = det.detect(mp.Image(image_format=mp.ImageFormat.SRGB,
                                   data=np.ascontiguousarray(cv2.cvtColor(bgr, cv2.COLOR_BGR2RGB))))
-        if not res.face_landmarks:
-            return None
         h, w = bgr.shape[:2]
-        return np.array([[p.x * w, p.y * h] for p in res.face_landmarks[0]])
+        found = [np.array([[p.x * w, p.y * h] for p in f]) for f in res.face_landmarks]
+        return max((f for f in found if tall(f) >= low), key=tall, default=None)
 
-    def run(bgr):
+    def find(bgr, min_height=0.07):
         """Whole image first; if no face (a small face in a big photo is missed), half-size tiles."""
-        lm = once(bgr)
+        h, w = bgr.shape[:2]
+        low = min_height * h
+        lm = once(bgr, low)
         if lm is not None:
             return lm
-        h, w = bgr.shape[:2]
+        tiles = []
         for y0 in (0, h // 4, h // 2):
             for x0 in (0, w // 4, w // 2):
-                lm = once(bgr[y0:y0 + h // 2, x0:x0 + w // 2])
+                lm = once(bgr[y0:y0 + h // 2, x0:x0 + w // 2], low)
                 if lm is not None:
-                    return lm + [x0, y0]
-        return None
-    return run
+                    tiles.append(lm + [x0, y0])
+        return max(tiles, key=tall, default=None)
+    return find
 
 
 def upright(img, T):
@@ -138,7 +182,8 @@ def main():
     ap.add_argument("--webcam-at", type=lambda v: np.array([float(x) for x in v.split(",")]), default=None,
                     metavar="X,Y,Z", help="webcam position in the base frame (mm); skips the depth measurement")
     ap.add_argument("--webcam-pixel", type=lambda v: [float(x) for x in v.split(",")], default=None, metavar="U,V",
-                    help="webcam body pixel in the first photo's ORIGINAL (unrotated) colour image, if it moved")
+                    help="webcam body pixel in the first usable photo's ORIGINAL (unrotated) colour image, if it moved. "
+                         "Its place is then measured there, wherever it is")
     ap.add_argument("--max-dt", type=float, default=300.0,
                     help="skip pairs whose webcam and RealSense frames are further apart than this (ms)")
     ap.add_argument("--free", action="store_true", help="also solve the position from the face (unreliable)")
@@ -147,11 +192,13 @@ def main():
     out = session / "webcam_calib"
     out.mkdir(exist_ok=True)
     X, mount_file = camera_mount(session)
-    find = landmarker()
+    find = faces_finder()
 
     obj, img, eyes, used, K, bodies = [], [], [], [], None, []
-    guess = args.webcam_at if args.webcam_at is not None else (
-        np.array(json.loads(PRIOR.read_text())["position_mm"], float) if PRIOR.exists() else None)
+    # where to look for the webcam: the newest good calibration, then the prior. Only 10 cm around them is
+    # searched; a webcam that moved further needs --webcam-pixel (calib_ui.py: click on it)
+    guesses = [last_position(session), np.array(json.loads(PRIOR.read_text())["position_mm"], float) if PRIOR.exists() else None]
+    guesses = [g for g in guesses if g is not None]
     known = []                                                    # (joints, posx) of photos with a pose
     for d in sorted((session / "snaps").iterdir()):
         pj = json.loads((d / "pose.json").read_text())
@@ -201,11 +248,22 @@ def main():
         P = np.c_[(p[:, 0] - Kc[0, 2]) * z / Kc[0, 0], (p[:, 1] - Kc[1, 2]) * z / Kc[1, 1], z]
         W = P @ T[:3, :3].T + T[:3, 3]
         obj.append(W[ok]); img.append(lm_wc[ok]); used.append(d.name)
-        if args.webcam_at is None and (guess is not None or args.webcam_pixel):
-            b = webcam_body(depth, Kc, T, guess, args.webcam_pixel if len(used) == 1 else None)
+        b = None
+        if args.webcam_at is None:
+            if args.webcam_pixel and len(used) == 1:
+                b = webcam_body(depth, Kc, T, pixel=args.webcam_pixel)
+                guesses = [] if b is None else [b[0]]             # the click counts, not the old places
+            else:
+                for g in guesses:
+                    b = webcam_body(depth, Kc, T, g)
+                    if b is not None:
+                        guesses = [g]                             # the other photos show the same webcam
+                        break
             if b is not None:
                 bodies.append(b[0])
                 print(f"   webcam body seen at pixel {b[1]}: {np.round(b[0]).astype(int).tolist()} mm ({b[2]} depth points)")
+        if len(used) == 1:
+            save_where(out, d.name, color, T, b)
         eyes.append(W[list(EYES)].mean(0) if ok[list(EYES)].all() else None)
         print(f"{d.name}: {ok.sum()} landmark pairs, face {np.nanmedian(z):.0f} mm from the RealSense, "
               f"webcam frame {wj['minus_color_stamp_ms']:+.0f} ms from the RealSense frame")
