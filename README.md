@@ -23,6 +23,7 @@
 
 | 경로 | 설명 |
 |---|---|
+| [`docs/team_setup_guide.md`](docs/team_setup_guide.md) | **전체 환경 세팅 & 단계별 검증 가이드** (포크·RT·비동기 설계 근거, 멀티 PC 분산 실행, 런치/노드 옵션표, 체크리스트, 문제 해결) |
 | [`docs/user_guide.html`](docs/user_guide.html) | **시각적 사용 설명서** (3-계층 구조도, Gazebo/실기 탭 명령, WASD·3D 트랙패드, 6-DoF 다이얼/Zg 바, `real_hw_assistant`, GitHub 공유 분류표) |
 | [`docs/experiments/exp01_self_filter_zslice_vs_urdf_mesh/report.md`](docs/experiments/exp01_self_filter_zslice_vs_urdf_mesh/report.md) | **Exp 01** Before(`Z-slice`) vs After(`URDF STL Mesh + tf2`) 정량·시각 비교 슬라이드 및 MCAP 에피소드 대시보드 |
 | [`docs/experiments/exp02_rgbd_3d_depth_edge_segmentation/report.md`](docs/experiments/exp02_rgbd_3d_depth_edge_segmentation/report.md) | **Exp 02** Before(`2D 이진 연결 성분`) vs After(`3D 깊이 단차 14mm 그래프 분리`) 케이스별 원본 PNG·비교 슬라이드·JSON 지표 |
@@ -39,29 +40,78 @@
 | `src/cobot2_sim/` | Gazebo Harmonic 실물리 시뮬레이션 패키지 (일상 월드, 통합 URDF, 이벤트 기반 `cobot2_gazebo.launch.py`, RG2/F/T 브리지, `verify_gazebo_e2e`) |
 | `src/cobot2_hmi/` | 표준 ROS 2 Action/Service/Dynamic Parameter 클라이언트 기반 모듈형 HMI 콘솔 (`ros2 run cobot2_hmi cobot2_hmi`) |
 | `src/universal_seg_tools/` | 내재화한 범용 2D/3D 세그멘테이션 패키지 (`YOLOE`/`FastSAM` + `mask_to_3d_node`) |
-| `scripts/ros_env.sh` | 터미널 DDS/워크스페이스 전환 헬퍼 (`source scripts/ros_env.sh local` / `lan`) |
+| `scripts/ros_env.sh` | 터미널 DDS/워크스페이스 전환 헬퍼 (`source scripts/ros_env.sh local` / `unicast` / `lan` / `status`) |
 | `config/cyclonedds/` | IP 단편화 방지용 팀 공용 CycloneDDS 설정 및 대화형 스크립트 (`setup_cyclonedds.sh`) |
 | `config/rviz/virtual_scene.rviz` | `/cobot2/virtual_scene` 마커가 기본 활성화된 RViz 리허설 설정 |
 | `config/rviz/self_filter_debug.rviz` | RG2 7개 링크 URDF STL Self-Filter 마커(`/cobot2/self_filter_markers`) · 색상 점군(`/cobot2/self_filter_cloud`) 실시간 RViz2 디버그 설정 |
 | `tests/` | 6-DoF·2스텝 Closed-Loop·ROS 2 Action/Service/Dynamic Parameter 통합 pytest 스위트 |
 
-### 표준 ROS 2 패키지 빌드 및 실행 (Gazebo + HMI)
+### 빠른 환경 세팅 (실기 · Gazebo 공통)
+
+상세 단계별 완료 확인 명령과 문제 해결표는 [`docs/team_setup_guide.md`](docs/team_setup_guide.md)를 참고하세요.
+
+#### 1) 저장소 클론 및 `onrobot-ros2` 포크 반영
+상위 제어에서 직접 Modbus(`192.168.1.1:502`)로 우회하지 않고 **표준 ROS 2 인터페이스**로 RG2를 안전하게 제어하기 위해 포크(`feat/rg2-status-and-action`: 레지스터 `268` 상태 비트마스크, `ggwd`/`gwdf` 정합, `/onrobot/gripper_cmd` Action + 중복 Goal 거절, `pymodbus 3.x` `restartPower` 크래시 수정)를 사용합니다.
 
 ```bash
-# 1) 워크스페이스 빌드 (최초 1회 또는 코드 수정 시)
-source /opt/ros/jazzy/setup.bash && source ~/cobot2_ws/install/setup.bash
-colcon build --symlink-install
+# 드라이버 워크스페이스에 onrobot-ros2 포크 반영
+git clone -b feat/rg2-status-and-action https://github.com/jsbzzz/onrobot-ros2.git ~/cobot2_ws/src/onrobot-ros2
 
-# 2) 터미널 1: 로컬 격리 환경 전환 + Gazebo Harmonic 실물리 + RViz2 Self-Filter 디버그 동시 기동 (MCAP 녹화 포함)
+# cobot2 공유 브랜치 동기화
+cd ~/workspace/cobot2
+git fetch origin && git checkout feat/robot-tasks-share && git pull --ff-only origin feat/robot-tasks-share
+```
+
+#### 2) `doosan-robot2` RT 토픽 설정 (`50 Hz`)
+동기 서비스 폴링 경합·지연을 줄이고 외력 정지 및 실시간 텔레메트리를 안정적으로 받기 위해 `~/cobot2_ws/src/doosan-robot2/dsr_controller2/config/dsr_controller2.yaml`에 아래 값을 확인하세요 (`actual_joint_position` 중복 제거 필수: `300 → 250 msgs/s`).
+
+```yaml
+      use_rt_topic_pub: true
+      rt_timer_ms: 20                      # 50 Hz (서비스 콜백 큐 여유 확보)
+      rt_topic_keys:
+        - actual_tcp_position
+        - actual_tcp_velocity
+        - actual_joint_position
+        - external_tcp_force
+        - robot_state
+```
+
+#### 3) 빌드 (`--symlink-install`)
+```bash
+cd ~/cobot2_ws && source /opt/ros/jazzy/setup.bash
+colcon build --symlink-install --packages-select onrobot_rg_control
+
+cd ~/workspace/cobot2 && source /opt/ros/jazzy/setup.bash && source ~/cobot2_ws/install/setup.bash
+colcon build --symlink-install --packages-select cobot2_msgs cobot2_perception cobot2_control cobot2_hmi
+```
+
+#### 4) 네트워크 / DDS 격리 (`scripts/ros_env.sh`)
+- **단일 PC (실기·Gazebo·Mock)**: 모든 터미널에서 반드시 `local` 모드를 source합니다.
+  ```bash
+  source ~/workspace/cobot2/scripts/ros_env.sh local
+  ```
+- **멀티 PC (M0609/RG2와 동일 스위치·공유기)**: PC당 1회 유니캐스트 XML을 생성한 뒤(`AllowMulticast=false`, **PC IP만** 입력·로봇/그리퍼 IP 제외) 모든 터미널에서 `unicast` 모드를 source합니다.
+  ```bash
+  # 최초 1회
+  ./config/cyclonedds/setup_cyclonedds.sh --unicast --peers <MAIN_PC_IP>,<LAPTOP_IP_1>,<LAPTOP_IP_2>
+  # 이후 터미널마다 (모드 전환 시 ros2 daemon stop && ros2 daemon start)
+  source ~/workspace/cobot2/scripts/ros_env.sh unicast 4
+  ```
+  > `ros_env.sh lan`은 `AllowMulticast=true` 템플릿을 사용하므로 M0609/RG2 공유 스위치·공유기에서는 사용하지 마세요.
+
+### 표준 ROS 2 패키지 실행 (Gazebo + HMI)
+
+```bash
+# 터미널 1: 로컬 격리 + Gazebo Harmonic 실물리 + RViz2 Self-Filter 디버그 동시 기동 (MCAP 녹화 포함)
 source scripts/ros_env.sh local
 ros2 launch cobot2_sim cobot2_gazebo.launch.py \
   rviz:=true rviz_config:=config/rviz/self_filter_debug.rviz record_bag:=true
 
-# 3) 터미널 2: 모듈형 운영·디버그 HMI 콘솔 실행
+# 터미널 2: 모듈형 운영·디버그 HMI 콘솔 실행
 source scripts/ros_env.sh local
 ros2 run cobot2_hmi cobot2_hmi
 
-# (선택) 터미널 3: 실행 중 Before ↔ After 실시간 A/B 전환 및 녹화된 MCAP 대시보드 생성
+# (선택) 실행 중 Before ↔ After 실시간 A/B 전환 및 녹화된 MCAP 대시보드 생성
 source scripts/ros_env.sh local
 ros2 param set /cobot2_grasp_estimator self_filter_mode z_slice      # Exp 01 Before 비교
 ros2 param set /cobot2_grasp_estimator self_filter_mode urdf_mesh    # Exp 01 After 복귀
@@ -70,24 +120,33 @@ ros2 param set /cobot2_grasp_estimator depth_edge_jump_m 0.014       # Exp 02 Af
 ros2 run cobot2_perception plot_mcap_episode bag/<episode_dir> docs/experiments/mcap_check.png
 ```
 
-### 실기 (Real Hardware: `M0609 + RG2 + D435i`) 기동 및 대화형 캘리브레이션
+### 실기 (Real Hardware: `M0609 + RG2 + D435i`) 기동 및 캘리브레이션
+
+> **안전 수칙**: 티칭펜던트(TP)에서 **TCP = `GripperDA_v2` (Z ≈ 208 mm), Tool Weight ≈ 1.4 kg** 활성화 후 자동(Auto) 모드로 전환하세요. 브링업 재기동 시에는 `5~10초` 대기합니다.
 
 ```bash
-# 1) 터미널 1: 실기 브링업 기동 (cobot2_ws)
-source /opt/ros/jazzy/setup.bash && source ~/cobot2_ws/install/setup.bash
-ros2 launch m0609_rg2_bringup bringup.launch.py mode:=real host:=<로봇_IP> rt_host:=<RT_IP> camera:=true
+# 1) 터미널 1: 실기 브링업 기동 (멀티 PC일 때는 unicast 4로 교체)
+source ~/workspace/cobot2/scripts/ros_env.sh local
+ros2 launch m0609_rg2_bringup bringup.launch.py mode:=real host:=192.168.1.100 camera:=true rviz:=false
 
-# 2) 터미널 2: cobot2 실기 앱 노드(인식 + 실행기) 기동
-source /opt/ros/jazzy/setup.bash && source ~/cobot2_ws/install/setup.bash && source install/setup.bash
-ros2 launch cobot2_control cobot2_real_app.launch.py record_bag:=true
+# 2) 터미널 2: cobot2 실기 앱 노드(인식 + 실행기, zones_real.yaml / floor_z_m=0.0036 / compressed 기본)
+source ~/workspace/cobot2/scripts/ros_env.sh local
+ros2 launch cobot2_control cobot2_real_app.launch.py record_bag:=false
 
-# 3) 터미널 3: 단계별 한글 설명이 나오는 프리플라이트 감사(--check-only) 및 대화형 TCP/floor_z_mm 캘리브레이션
-ros2 run cobot2_control real_hw_assistant --check-only   # 로봇 움직임 0 mm 무동작 감사
-ros2 run cobot2_control real_hw_assistant                # 대화형 TCP(222 mm)·작업대 높이(깊이+종이접촉)·마이크로 조그 보정
+# 3) 터미널 3: 프리플라이트 감사(--check-only, 로봇 움직임 0 mm)
+source ~/workspace/cobot2/scripts/ros_env.sh local
+ros2 run cobot2_control real_hw_assistant --check-only --compressed --tcp-z-mm 208.0 --expected-tcp GripperDA_v2
 
-# 4) 터미널 4: HMI 콘솔 기동 (1280x720 클릭 자동 스케일링 · TCP 3축 WASD/트랙패드 조그 · 6-DoF 반구 다이얼/Zg 바)
-ros2 run cobot2_hmi cobot2_hmi
+# 4) 터미널 4: HMI 콘솔 기동 (압축 토픽 지연 디코딩 · 12 Hz 스로틀 · base_link 기본 조그)
+source ~/workspace/cobot2/scripts/ros_env.sh local
+ros2 run cobot2_hmi cobot2_hmi --compressed
 ```
+
+### 주요 노드 개별 실행 · 멀티 PC 분산 배치
+
+- **PC A (브링업/제어)**: `m0609_rg2_bringup` + `ros2 run cobot2_control task_executor_node --ros-args -p environment:=real -p zones_config:=$(ros2 pkg prefix cobot2_control)/share/cobot2_control/config/zones_real.yaml -p use_rt_topics:=true -p auto_move_lookout:=false`
+- **PC B (GPU/운영)**: `ros2 run universal_seg_tools seg_node` / `mask_to_3d_node` (선택) + `ros2 run cobot2_perception grasp_estimator_node --ros-args -p perception_mode:=auto -p floor_z_m:=0.0036 -p use_compressed:=true` + `ros2 run cobot2_hmi cobot2_hmi --compressed`
+- **런치 인자 상세 및 비동기 이동(`sync_type=1`: `amovel`/`amovej`) 설계 근거**: [`docs/team_setup_guide.md`](docs/team_setup_guide.md) 참고
 
 > **하드웨어-소프트웨어 경계 안내**: 로봇·그리퍼 제어와 상태 조회는 기본적으로 브링업 ROS 인터페이스(`/dsr01/dsr_controller2/*`, `/onrobot/*`)를 통해 진행합니다. 만약 이 경계를 넘어 하위 통신(Modbus 등)을 직접 다뤄야 한다면, 충돌이나 시뮬·실기 호환성 영향을 고려해 **왜 필요한지 이유를 정리한 뒤 팀원과 먼저 상의해 주세요.**
 
