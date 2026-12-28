@@ -1,0 +1,10 @@
+.env
+__pycache__/
+*.pyc
+.pytest_cache/
+build/
+install/
+log/
+logs/
+resource/vosk-model-*/
+resource/.download/

@@ -1,0 +1,13 @@
+# 이 컴퓨터(Python 3.12)에 설치되어 있는 버전
+# openwakeword 는 install.sh 가 따로 설치한다.
+openai==2.54.0
+langchain-openai==1.8.11
+langchain-core==1.9.6
+python-dotenv==1.2.4
+ai-edge-litert==2.5.0
+onnxruntime==1.32.0
+sounddevice==0.5.6
+vosk==0.3.45
+srt==3.5.3
+numpy==1.26.4
+scipy==1.11.4
