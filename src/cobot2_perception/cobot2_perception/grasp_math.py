@@ -213,6 +213,39 @@ def segment_3d_depth_connected_components(
     return int(n_comp) + 1, cc_map
 
 
+# 근접 재관측(stride=2)에서 물체로 인정하는 최소 점 수. 바닥 깊이 잡음 조각은 보통 이보다 작습니다.
+REFINE_MIN_COMPONENT_PTS = 60
+
+
+def select_target_component(
+    cc_map: np.ndarray,
+    num_labels: int,
+    roi_mask: np.ndarray,
+    pts_base_grid: np.ndarray,
+    center_xy: np.ndarray,
+    *,
+    near_radius_m: float = 0.02,
+) -> Tuple[int, int]:
+    """`(선택한 라벨, 가장 큰 덩어리의 점 수)`를 반환합니다. 고를 덩어리가 없으면 라벨은 0입니다.
+
+    처음 지정한 위치 둘레에 점이 가장 많은 덩어리를 고릅니다. 중앙값 거리로 고르면 끝을 클릭한 긴 물체가
+    클릭 근처의 작은 잡음 조각에 밀립니다. 둘레에 아무것도 없으면 중앙값이 가장 가까운 덩어리를 씁니다.
+    """
+    labels = np.where(roi_mask, cc_map, 0)
+    sizes = np.bincount(labels.ravel(), minlength=max(1, num_labels))
+    sizes[0] = 0
+    big = np.flatnonzero(sizes >= REFINE_MIN_COMPONENT_PTS)
+    largest = int(sizes.max())
+    if big.size == 0:
+        return 0, largest
+    r = np.hypot(pts_base_grid[..., 0] - center_xy[0], pts_base_grid[..., 1] - center_xy[1])
+    near = np.bincount(labels[r <= near_radius_m].ravel(), minlength=sizes.size)[big]
+    if near.max() > 0:
+        return int(big[int(np.argmax(near))]), largest
+    dists = [float(np.linalg.norm(np.median(pts_base_grid[labels == b][:, :2], axis=0) - center_xy)) for b in big]
+    return int(big[int(np.argmin(dists))]), largest
+
+
 def yaw_deg_from_quat(quat_xyzw: Sequence[float]) -> float:
     """Extract normalized parallel-jaw closing-axis yaw in [-90, 90] deg from grasp quaternion."""
     R = Rotation.from_quat([float(x) for x in quat_xyzw]).as_matrix()
@@ -898,6 +931,7 @@ def refine_grasp_from_close_rgbd(
     neighbor_roi_base = np.empty((0, 3), dtype=np.float64)
 
     t_cl0 = time.perf_counter()
+    largest_part = 0
     obj_cand_2d = context_mask & (r_grid <= roi_radius_m)
     pts_obj = np.empty((0, 3), dtype=np.float64)
     try:
@@ -906,18 +940,9 @@ def refine_grasp_from_close_rgbd(
         num_labels, cc_map = segment_3d_depth_connected_components(
             context_mask, pts_base_grid, edge_jump_m=eff_jump_m
         )
-        best_lbl = 0
-        best_dist = float("inf")
-        for lbl in range(1, num_labels):
-            in_roi = (cc_map == lbl) & obj_cand_2d
-            if int(np.sum(in_roi)) < 12:
-                continue
-            c_pts = pts_base_grid[in_roi]
-            med_xy = np.median(c_pts[:, :2], axis=0)
-            d = float(np.linalg.norm(med_xy - init_pos[:2]))
-            if d < best_dist:
-                best_dist = d
-                best_lbl = lbl
+        best_lbl, largest_part = select_target_component(
+            cc_map, num_labels, obj_cand_2d, pts_base_grid, init_pos[:2]
+        )
         if best_lbl > 0:
             pts_obj = pts_base_grid[(cc_map == best_lbl) & obj_cand_2d]
             neighbor_roi_base = pts_base_grid[context_mask & (cc_map != best_lbl)]
@@ -948,11 +973,17 @@ def refine_grasp_from_close_rgbd(
             },
         )
 
-    if pts_obj.shape[0] < 15:
+    if pts_obj.shape[0] < REFINE_MIN_COMPONENT_PTS:
+        near = r_grid <= roi_radius_m
         return RefineOutcome(
             success=False,
             error_code="TARGET_LOST",
-            message=f"Pre-grasp 근접 시야에서 타깃 점군이 부족합니다 ({pts_obj.shape[0]} pts < 15).",
+            message=(
+                f"Pre-grasp 근접 시야에서 물체를 찾지 못했습니다 (가장 큰 덩어리 {largest_part}점 < "
+                f"{REFINE_MIN_COMPONENT_PTS}점, 유효 깊이 {int(np.sum(valid_2d & near))}점, "
+                f"바닥 위 {int(np.sum(base_roi_2d & near))}점, "
+                f"그리퍼로 제외 {int(np.sum(removed_self_2d & near))}점)."
+            ),
             diagnostics=_make_diag(0.0),
         )
 
@@ -1167,8 +1198,13 @@ def render_grasp_overlay(
     click_uv: Optional[Tuple[int, int]] = None,
     drag_uv: Optional[Tuple[int, int]] = None,
     open_width_m: Optional[float] = None,
+    fingertips_base: Optional[Tuple[np.ndarray, np.ndarray]] = None,
+    image_age_s: float = 0.0,
 ) -> np.ndarray:
-    """Draw 6-DoF grasp center, closing axis, RG2 finger pads, and minimal pre-open span onto RGB image."""
+    """Draw 6-DoF grasp center, closing axis, RG2 finger pads, and minimal pre-open span onto RGB image.
+
+    `fingertips_base` draws the live measured finger tips (orange), `image_age_s` flags a frozen camera stream.
+    """
     import cv2
 
     vis = rgb.copy()
@@ -1275,6 +1311,23 @@ def render_grasp_overlay(
                 vis, f"DEST {secondary.name}", (max(8, s_px[0] - 40), min(vis.shape[0] - 10, s_px[1] + 22)),
                 cv2.FONT_HERSHEY_SIMPLEX, 0.48, (60, 200, 255), 2,
             )
+
+    if fingertips_base is not None and intrinsics is not None and T_cam_base is not None:
+        px = [_project_base_to_px(np.asarray(p, dtype=np.float64), intrinsics, T_cam_base) for p in fingertips_base]
+        if px[0] is not None and px[1] is not None:
+            cv2.line(vis, px[0], px[1], (255, 150, 30), 1, cv2.LINE_AA)
+            for p in px:
+                cv2.circle(vis, p, 7, (255, 150, 30), 2, cv2.LINE_AA)
+            mid = ((px[0][0] + px[1][0]) // 2, (px[0][1] + px[1][1]) // 2)
+            cv2.drawMarker(vis, mid, (255, 150, 30), cv2.MARKER_TILTED_CROSS, 14, 2)
+
+    if image_age_s > 0.7:
+        h_img, w_img = vis.shape[:2]
+        cv2.rectangle(vis, (0, 0), (w_img - 1, h_img - 1), (230, 30, 30), 6)
+        cv2.putText(
+            vis, f"CAMERA FROZEN {image_age_s:.1f}s", (14, h_img - 18),
+            cv2.FONT_HERSHEY_SIMPLEX, 0.9, (230, 30, 30), 2, cv2.LINE_AA,
+        )
     return vis
 
 

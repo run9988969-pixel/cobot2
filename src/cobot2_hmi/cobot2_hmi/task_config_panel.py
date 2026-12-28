@@ -82,6 +82,7 @@ class TaskAndConfigPanel(ttk.Frame):
         self.var_travel_v = tk.DoubleVar(value=float(defs.get("travel_speed_mm_s", 40.0)))
         self.var_descend_v = tk.DoubleVar(value=float(defs.get("descend_speed_mm_s", 15.0)))
         self.var_manual_guard = tk.BooleanVar(value=True)
+        self.var_descent_track = tk.BooleanVar(value=False)
         self._dirty_params: Set[str] = set()
         self._suppress_dirty = False
         self._param_vars: Dict[str, tk.Variable] = {
@@ -93,6 +94,7 @@ class TaskAndConfigPanel(ttk.Frame):
             "descend_speed_mm_s": self.var_descend_v,
             "manual_force_guard": self.var_manual_guard,
             "enable_closed_loop_refine": self.var_closed_loop,
+            "enable_descent_tracking": self.var_descent_track,
         }
 
         fields = [
@@ -113,6 +115,10 @@ class TaskAndConfigPanel(ttk.Frame):
         c_bot = ttk.Frame(cf)
         c_bot.grid(row=len(fields), column=0, columnspan=4, sticky="ew", pady=(4, 0))
         ttk.Checkbutton(c_bot, text="수동 조그 외력 가드", variable=self.var_manual_guard).pack(side="left")
+        ttk.Checkbutton(
+            c_bot, text="하강 중 연속 추적", variable=self.var_descent_track,
+            command=lambda: self._apply_single_param("enable_descent_tracking"),
+        ).pack(side="left", padx=6)
         ttk.Button(c_bot, text="기본값 복원", width=9, command=self._reset_runtime_cfg).pack(side="right", padx=2)
         ttk.Button(c_bot, text="서버 동기화", width=9, command=lambda: self._sync_from_server(silent=False)).pack(side="right", padx=2)
         self.btn_apply_dirty = ttk.Button(c_bot, text="변경분 적용", width=14, command=self._apply_runtime_cfg)
@@ -148,7 +154,7 @@ class TaskAndConfigPanel(ttk.Frame):
             if var is None:
                 continue
             try:
-                if k in ("manual_force_guard", "enable_closed_loop_refine"):
+                if k in ("manual_force_guard", "enable_closed_loop_refine", "enable_descent_tracking"):
                     kwargs[k] = bool(var.get())
                 else:
                     kwargs[k] = round(float(var.get()), 1)
@@ -183,6 +189,7 @@ class TaskAndConfigPanel(ttk.Frame):
             self.var_descend_v.set(float(defs.get("descend_speed_mm_s", 15.0)))
             self.var_manual_guard.set(True)
             self.var_closed_loop.set(bool(defs.get("enable_closed_loop_refine", True)))
+            self.var_descent_track.set(False)
         finally:
             self._suppress_dirty = False
         self.bridge.send_runtime_config(self._build_runtime_update(set(self._param_vars.keys())))

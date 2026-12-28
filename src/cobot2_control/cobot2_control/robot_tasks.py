@@ -21,7 +21,8 @@
 from __future__ import annotations
 
 from abc import ABC, abstractmethod
-from dataclasses import dataclass, field
+from collections import deque
+from dataclasses import dataclass, field, replace
 from enum import Enum, IntFlag
 import math
 import os
@@ -30,7 +31,7 @@ import random
 import sys
 import threading
 import time
-from typing import Any, Callable, Dict, Iterable, List, Optional, Protocol, Sequence, Tuple, Union
+from typing import Any, Callable, Deque, Dict, Iterable, List, Optional, Protocol, Sequence, Tuple, Union
 
 import numpy as np
 import yaml
@@ -129,6 +130,11 @@ FAULT_STOP_MASK = (
     | StopFlags.SHORT_STOP
     | StopFlags.STEP_TIMEOUT
 )
+
+# 관찰 자세와 Pre-grasp 재관측 사이에 허용하는 물체 높이 차이 (실기 정상 실행에서는 1 mm 안팎)
+REFINE_MAX_HEIGHT_CHANGE_MM = 40.0
+# 재관측에서 물체를 못 찾았을 때 같은 자세에서 다시 재는 횟수
+REFINE_LOST_RETRIES = 2
 
 _STOP_FLAG_ORDER: Tuple[StopFlags, ...] = (
     StopFlags.REACHED,
@@ -407,6 +413,11 @@ class Constraints:
     enable_closed_loop_refine: bool = True
     refine_roi_radius_mm: float = 85.0
     refine_max_drift_mm: float = 65.0
+    # 하강 중 연속 추적 (기본 OFF): 물체 상면 위 `track_lock_above_top_mm`까지 XY를 계속 재측정·보정
+    enable_descent_tracking: bool = False
+    track_lock_above_top_mm: float = 40.0
+    track_max_correction_mm: float = 20.0
+    track_lost_timeout_s: float = 1.5
     lift_mm: float = 100.0
     delivery_yaw_offset_deg: float = 0.0
     travel_speed_mm_s: float = 40.0
@@ -431,6 +442,10 @@ class Constraints:
             "enable_closed_loop_refine": self.enable_closed_loop_refine,
             "refine_roi_radius_mm": self.refine_roi_radius_mm,
             "refine_max_drift_mm": self.refine_max_drift_mm,
+            "enable_descent_tracking": self.enable_descent_tracking,
+            "track_lock_above_top_mm": self.track_lock_above_top_mm,
+            "track_max_correction_mm": self.track_max_correction_mm,
+            "track_lost_timeout_s": self.track_lost_timeout_s,
             "lift_mm": self.lift_mm,
             "delivery_yaw_offset_deg": self.delivery_yaw_offset_deg,
             "travel_speed_mm_s": self.travel_speed_mm_s,
@@ -450,29 +465,7 @@ class Constraints:
         }
 
     def copy_with(self, **kwargs) -> "Constraints":
-        data = {
-            f: getattr(self, f)
-            for f in (
-                "keep_level",
-                "approach_clearance_mm",
-                "lift_mm",
-                "delivery_yaw_offset_deg",
-                "travel_speed_mm_s",
-                "descend_speed_mm_s",
-                "joint_speed_deg_s",
-                "grip_force_n",
-                "touch_force_n",
-                "pull_threshold_n",
-                "handover_timeout_s",
-                "safety_max_force_n",
-                "grip_depth_mm",
-                "fail_hold",
-                "max_retries",
-                "workspace_bounds",
-            )
-        }
-        data.update(kwargs)
-        return Constraints(**data)
+        return replace(self, **kwargs)
 
 
 LABEL_CONSTRAINT_RULES: Dict[str, Dict[str, Any]] = {
@@ -540,6 +533,10 @@ def resolve_constraints(
         "enable_closed_loop_refine",
         "refine_roi_radius_mm",
         "refine_max_drift_mm",
+        "enable_descent_tracking",
+        "track_lock_above_top_mm",
+        "track_max_correction_mm",
+        "track_lost_timeout_s",
         "lift_mm",
         "delivery_yaw_offset_deg",
         "travel_speed_mm_s",
@@ -1227,6 +1224,7 @@ class ArmStep:
     label: str = ""
     timeout_s: Optional[float] = None
     poll_dt_s: float = 0.03
+    tracker: Optional["DescentTracker"] = None
 
     def describe(self) -> dict:
         return {
@@ -1237,7 +1235,200 @@ class ArmStep:
             "termination": self.termination.describe(),
             "constraints": self.constraints.to_dict(),
             "timeout_s": self.timeout_s,
+            "tracked": self.tracker is not None,
         }
+
+
+class _BackgroundCall:
+    """블로킹 호출 하나를 별도 스레드에서 실행하고 완료·예외를 확인합니다."""
+
+    def __init__(self, fn: Callable[..., Any], *args: Any, **kwargs: Any) -> None:
+        self._exc: Optional[BaseException] = None
+        self._done = threading.Event()
+
+        def _run() -> None:
+            try:
+                fn(*args, **kwargs)
+            except Exception as exc:
+                self._exc = exc
+            finally:
+                self._done.set()
+
+        threading.Thread(target=_run, name="arm_override_cmd", daemon=True).start()
+
+    @property
+    def done(self) -> bool:
+        return self._done.is_set()
+
+    def wait(self, timeout: float) -> bool:
+        return self._done.wait(timeout)
+
+    def raise_if_failed(self) -> None:
+        if self._done.is_set() and self._exc is not None:
+            raise self._exc
+
+
+class DescentTracker:
+    """하강 중 카메라 재측정으로 XY 목표를 계속 고치는 추적기.
+
+    1) 추적 구간: 목표를 `상면 + lock_above_top` 높이로 두고, 별도 스레드의 재측정 결과로 XY를 갱신합니다.
+    2) 고정 구간: 그 높이에서 XY를 확정하고 수직으로 파지 높이까지 내려갑니다.
+       (카메라 최소 거리 안쪽 + 손가락이 물체 옆으로 들어가는 구간이라 옆으로 움직이지 않습니다.)
+
+    기준은 항상 하강 직전 타깃이므로 누적 보정량은 `max_correction_mm`를 넘지 않습니다.
+    각 이동 목표가 유한하므로 노드가 죽어도 로봇은 마지막 목표(추적 중에는 물체 위)에서 멈춥니다.
+    """
+
+    WINDOW = 3
+    MAX_SPREAD_MM = 5.0        # 연속 측정 3개가 이보다 흩어지면 사용하지 않음
+    DEADBAND_MM = 1.5          # 이보다 작은 변화는 명령하지 않음
+    MIN_COMMAND_PERIOD_S = 0.3
+    SAMPLE_PERIOD_S = 0.1
+    MAX_DRIFT_REJECTS = 3
+    LOCK_Z_TOL_MM = 6.0        # 고정 높이에 이만큼 가까워지면 멈추지 않고 최종 하강으로 이어감
+    LOCK_XY_TOL_MM = 1.5
+
+    def __init__(
+        self,
+        measure: Callable[[], "RefineResult"],
+        target: "GraspTarget",
+        grip_pose: Sequence[float],
+        lock_z_mm: float,
+        *,
+        max_correction_mm: float = 20.0,
+        lost_timeout_s: float = 1.5,
+        on_update: Optional[Callable[[str, Dict[str, Any]], None]] = None,
+    ) -> None:
+        if target.base_mm is None:
+            raise ValueError("DescentTracker에는 base_mm 타깃이 필요합니다.")
+        self._measure = measure
+        self._ref_xy = np.asarray(target.base_mm[:2], dtype=np.float64)
+        self._grip_pose = [float(v) for v in grip_pose]
+        self._lock_z = float(lock_z_mm)
+        self._max_corr = float(max_correction_mm)
+        self._lost_timeout = float(lost_timeout_s)
+        self._on_update = on_update
+        self._lock = threading.Lock()
+        self._stop = threading.Event()
+        self._thread: Optional[threading.Thread] = None
+        self._samples: Deque[np.ndarray] = deque(maxlen=self.WINDOW)
+        self._last_good_t = 0.0
+        self._last_error = ""
+        self._drift_rejects = 0
+        self._last_cmd_t = 0.0
+        self.good_count = 0
+        self.locked = False
+        self.offset_xy = np.zeros(2, dtype=np.float64)
+        self.initial_pose = self._grip_pose[:2] + [self._lock_z] + self._grip_pose[3:]
+
+    def start(self) -> None:
+        self._last_good_t = time.monotonic()
+        self._thread = threading.Thread(target=self._measure_loop, name="descent_tracker", daemon=True)
+        self._thread.start()
+
+    def stop(self) -> None:
+        self._stop.set()
+
+    def _measure_loop(self) -> None:
+        while not self._stop.is_set():
+            try:
+                res = self._measure()
+            except Exception as exc:
+                res = RefineResult(success=False, error_code="SERVICE_ERROR", message=str(exc))
+            if self._stop.is_set():
+                return
+            self.add_measurement(res, time.monotonic())
+            self._stop.wait(self.SAMPLE_PERIOD_S)
+
+    def add_measurement(self, res: "RefineResult", now: float) -> None:
+        tgt = res.refined_target
+        with self._lock:
+            if not res.success or tgt is None or tgt.base_mm is None:
+                self._last_error = res.error_code or "NO_TARGET"
+                if res.error_code == "DRIFT_EXCEEDED":
+                    self._drift_rejects += 1
+                return
+            off = np.asarray(tgt.base_mm[:2], dtype=np.float64) - self._ref_xy
+            if not np.all(np.isfinite(off)):
+                self._last_error = "INVALID_MEASUREMENT"
+                return
+            if float(np.linalg.norm(off)) > self._max_corr:
+                self._last_error = "DRIFT_EXCEEDED"
+                self._drift_rejects += 1
+                return
+            self._drift_rejects = 0
+            self._samples.append(off)
+            self._last_good_t = now
+            self.good_count += 1
+
+    def _filtered_offset(self) -> Optional[np.ndarray]:
+        if len(self._samples) < self.WINDOW:
+            return None
+        arr = np.asarray(self._samples)
+        med = np.median(arr, axis=0)
+        if float(np.max(np.linalg.norm(arr - med, axis=1))) > self.MAX_SPREAD_MM:
+            return None
+        return med
+
+    def _goal(self, z_mm: float) -> List[float]:
+        return [
+            self._grip_pose[0] + float(self.offset_xy[0]),
+            self._grip_pose[1] + float(self.offset_xy[1]),
+            float(z_mm),
+        ] + self._grip_pose[3:]
+
+    def update(self, pose: Sequence[float], now: float) -> Optional[List[float]]:
+        """현재 포즈를 받아 새 이동 목표가 필요하면 반환합니다. 추적 실패 시 예외를 냅니다."""
+        if self.locked:
+            return None
+        height_txt = f"고정 높이까지 {float(pose[2]) - self._lock_z:.0f} mm 남음"
+        with self._lock:
+            rejects, err = self._drift_rejects, self._last_error
+            lost_s = now - self._last_good_t
+            filt = self._filtered_offset()
+        if rejects >= self.MAX_DRIFT_REJECTS:
+            raise TaskExecutionError(
+                "TRACK_DRIFT_EXCEEDED",
+                f"하강 중 측정한 물체 위치가 허용 보정량({self._max_corr:.0f} mm)을 연속으로 넘어 멈췄습니다 ({height_txt}).",
+            )
+        if lost_s > self._lost_timeout:
+            raise TaskExecutionError(
+                "TRACK_LOST",
+                f"하강 중 {lost_s:.1f}초 동안 물체를 측정하지 못해 멈췄습니다 (원인={err or '응답 없음'}, {height_txt}).",
+            )
+
+        if (
+            filt is not None
+            and now - self._last_cmd_t >= self.MIN_COMMAND_PERIOD_S
+            and float(np.linalg.norm(filt - self.offset_xy)) > self.DEADBAND_MM
+        ):
+            self.offset_xy = filt
+            self._last_cmd_t = now
+            self._notify("descent_track_update", pose)
+            return self._goal(self._lock_z)
+
+        goal = self._goal(self._lock_z)
+        near_xy = math.hypot(pose[0] - goal[0], pose[1] - goal[1]) <= self.LOCK_XY_TOL_MM
+        near_z = float(pose[2]) - self._lock_z <= self.LOCK_Z_TOL_MM
+        # 유효 측정이 한 번도 확정되지 않았으면 고정 높이에서 기다립니다 (계속 없으면 위 TRACK_LOST).
+        if near_xy and near_z and filt is not None:
+            self.locked = True
+            self._stop.set()
+            self._notify("descent_track_locked", pose)
+            return self._goal(self._grip_pose[2])
+        return None
+
+    def _notify(self, event: str, pose: Sequence[float]) -> None:
+        if self._on_update is not None:
+            self._on_update(
+                event,
+                {
+                    "offset_x_mm": round(float(self.offset_xy[0]), 1),
+                    "offset_y_mm": round(float(self.offset_xy[1]), 1),
+                    "tcp_z_mm": round(float(pose[2]), 1),
+                    "measurements": self.good_count,
+                },
+            )
 
 
 @dataclass
@@ -1287,6 +1478,7 @@ class ArmBackend(Protocol):
         rot_acc: float = 20.0,
         ref: int = 0,
         mode: int = 0,
+        override: bool = False,
     ) -> None: ...
     def send_move_joint(
         self,
@@ -1563,10 +1755,19 @@ def create_rg2_adapter(
     )
     if action_adapter.wait_for_server(timeout_sec=probe_timeout_s):
         return action_adapter
-    from rg2_gripper import RG2Gripper
+    try:
+        from cobot2_control.rg2_gripper import RG2Gripper
 
-    legacy = RG2Gripper(node, spin_fn=spin_fn)
-    return RG2LegacyAdapter(legacy, virtual_assume_grasp=virtual_assume_grasp)
+        legacy = RG2Gripper(node, spin_fn=spin_fn)
+        legacy.wait_ready(timeout=probe_timeout_s, wait_joint_state=False)
+        return RG2LegacyAdapter(legacy, virtual_assume_grasp=virtual_assume_grasp)
+    except (ImportError, GripperError):
+        # 브링업보다 먼저 켜져도 노드가 죽지 않게 하고, 브링업이 뜨면 그대로 연결됩니다.
+        node.get_logger().error(
+            f"그리퍼({action_name})를 찾지 못했습니다. m0609_rg2_bringup이 켜져 있는지 확인하세요. "
+            "브링업이 켜지기 전까지 태스크는 실패합니다."
+        )
+        return action_adapter
 
 
 # ---------------------------------------------------------------------------
@@ -2023,6 +2224,28 @@ class TaskExecutor:
         if ctx.recorder is not None:
             ctx.recorder.record_task_event(ev.to_dict())
 
+    def _log_info(self, line: str) -> None:
+        """노드 로그 파일에 한 줄 남깁니다. 기록 실패가 동작이나 안전 감시를 막지 않습니다."""
+        try:
+            self.arm.node.get_logger().info(line)
+        except Exception:
+            pass
+
+    def _log_force_trace(
+        self, label: str, base_force: np.ndarray, trace: Sequence[Tuple[float, Optional[float], np.ndarray, float]]
+    ) -> None:
+        """스텝 동안의 외력 변화를 한 줄로 남깁니다. 항목: 경과초/Z(mm)/[Fx,Fy,Fz]/기준 대비 변화량(N)."""
+        try:
+            rows = " ".join(
+                f"{t:.2f}s/{'-' if z is None else format(z, '.0f')}/"
+                f"[{f[0]:.1f},{f[1]:.1f},{f[2]:.1f}]/{d:.1f}"
+                for t, z, f, d in trace
+            )
+            b = base_force
+            self._log_info(f"[Force {label}] base=[{b[0]:.1f},{b[1]:.1f},{b[2]:.1f}] {rows}")
+        except Exception:
+            pass
+
     def _safe_stop_arm(self) -> None:
         try:
             self.arm.stop(stop_mode=2, timeout=2.0)
@@ -2154,6 +2377,11 @@ class TaskExecutor:
         last_joints = start_joints
         is_hold = isinstance(step.generator, HoldCurrent)
         motion_started = False
+        force_trace: List[Tuple[float, Optional[float], np.ndarray, float]] = []
+        last_sample: Optional[Tuple[float, Optional[float], np.ndarray, float]] = None
+        override_cmd: Optional[_BackgroundCall] = None
+        if step.tracker is not None:
+            step.tracker.start()
 
         try:
             while True:
@@ -2201,6 +2429,54 @@ class TaskExecutor:
                 else:
                     here_pose = self.arm.get_pose(ref=0)
 
+                last_sample = (now - begin, here_pose[2] if here_pose else None, cur_force, delta_norm)
+                if not force_trace or last_sample[0] - force_trace[-1][0] >= 0.25:
+                    force_trace.append(last_sample)
+
+                if override_cmd is not None:
+                    override_cmd.raise_if_failed()
+                    if override_cmd.done:
+                        override_cmd = None
+                    quiet_since = now
+
+                if (
+                    step.tracker is not None
+                    and override_cmd is None
+                    and here_pose is not None
+                    and not (flags & FAULT_STOP_MASK)
+                ):
+                    new_goal = step.tracker.update(here_pose, now)
+                    if new_goal is not None and cancel_event is not None and cancel_event.is_set():
+                        new_goal = None  # 취소 직후에는 새 이동을 보내지 않음 (다음 틱에서 정지 처리)
+                    if new_goal is not None:
+                        if not bounds.contains_xyz(new_goal[0], new_goal[1], new_goal[2]):
+                            raise TaskExecutionError(
+                                "OUT_OF_WORKSPACE",
+                                f"ArmStep({step.label}) 보정 목표가 작업 영역 밖입니다: "
+                                f"({new_goal[0]:.1f}, {new_goal[1]:.1f}, {new_goal[2]:.1f})",
+                            )
+                        # 제어기는 새 목표를 받아들이는 데 0.5초 이상 걸릴 수 있습니다(가상 제어기 실측 약 0.56초).
+                        # 그동안에도 외력·취소 감시가 계속 돌도록 별도 스레드에서 보냅니다.
+                        override_cmd = _BackgroundCall(
+                            self.arm.send_move_line,
+                            list(new_goal),
+                            vel,
+                            acc,
+                            rot_vel=step.generator.rot_vel_deg_s,
+                            rot_acc=max(
+                                step.generator.rot_vel_deg_s, min(step.generator.rot_vel_deg_s * 2.0, 60.0)
+                            ),
+                            ref=ref,
+                            mode=0,
+                            override=True,
+                        )
+                        goal_pose = new_goal
+                        cmd_summary["resolved_goal_pose"] = list(new_goal)
+                        quiet_since = now
+                        motion_started = False
+                        busy = True
+                        deadline = now + math.dist(here_pose[:3], new_goal[:3]) / max(1.0, vel) * 2.5 + 15.0
+
                 obs = StepObservation(
                     now_s=now,
                     elapsed_s=now - begin,
@@ -2216,6 +2492,13 @@ class TaskExecutor:
                 )
 
                 term_flags, term_reasons = step.termination.evaluate(obs)
+                if step.tracker is not None and not step.tracker.locked:
+                    # 추적 구간의 중간 목표 도달은 하강 완료가 아닙니다.
+                    term_flags &= ~StopFlags.REACHED
+                    term_reasons = []
+                    if goal_pose is not None and here_pose is not None:
+                        if math.dist(here_pose[:3], goal_pose[:3]) <= 2.0:
+                            quiet_since = now  # 고정 높이에서 측정을 기다리는 중 (TRACK_LOST가 상한)
                 flags |= term_flags
                 reasons.extend(term_reasons)
 
@@ -2259,6 +2542,10 @@ class TaskExecutor:
                     )
                     if decision.should_stop_arm:
                         self._safe_stop_arm()
+                        if override_cmd is not None:
+                            # 정지와 엇갈려 늦게 접수된 새 목표로 다시 움직이지 않도록 한 번 더 정지
+                            override_cmd.wait(3.0)
+                            self._safe_stop_arm()
                     self.arm.moving = False
 
                     if decision.is_fault:
@@ -2286,8 +2573,20 @@ class TaskExecutor:
                         stop_flag_names=list(decision.flag_names),
                         command_summary=cmd_summary,
                     )
+        except (TaskExecutionError, ArmError):
+            if step.tracker is not None:
+                self._safe_stop_arm()
+                if override_cmd is not None:
+                    override_cmd.wait(3.0)
+                    self._safe_stop_arm()
+            raise
         finally:
+            if step.tracker is not None:
+                step.tracker.stop()
             self.arm.moving = False
+            if last_sample is not None and (not force_trace or force_trace[-1] is not last_sample):
+                force_trace.append(last_sample)
+            self._log_force_trace(step.label, base_force, force_trace)
 
     # ----- 통일 프리미티브 실행: GripStep -----
 
@@ -2312,6 +2611,10 @@ class TaskExecutor:
             timeout=step.timeout_s,
         )
         duration = time.monotonic() - begin
+        self._log_info(
+            f"[Grip {step.label}] 목표 폭={step.width_mm:.1f}mm, 실제 폭={fb.width_mm}mm, "
+            f"파지 감지={fb.grip_detected}, 걸린 시간={duration:.2f}s"
+        )
 
         if step.expect_object is True:
             closed_empty = (
@@ -2397,18 +2700,18 @@ class TaskExecutor:
             cur_grip_w = None
         if cur_grip_w is None or float(cur_grip_w) > transit_w + 5.0:
             self._emit_event(ctx, TaskPhase.APPROACH, "narrow_gripper_transit", {"width_mm": transit_w})
-            ctx.step_history.append(
-                self.execute_grip_step(
-                    GripStep(
-                        width_mm=transit_w,
-                        force_n=ctx.constraints.grip_force_n,
-                        expect_object=None,
-                        label="transit_narrow",
-                    ),
-                    cancel_event=ctx.cancel_event,
-                    recorder=ctx.recorder,
-                )
+            narrow = self.execute_grip_step(
+                GripStep(
+                    width_mm=transit_w,
+                    force_n=ctx.constraints.grip_force_n,
+                    expect_object=None,
+                    label="transit_narrow",
+                ),
+                cancel_event=ctx.cancel_event,
+                recorder=ctx.recorder,
             )
+            ctx.step_history.append(narrow)
+            self._reject_if_gripper_occupied(ctx, narrow, transit_w, cur_grip_w)
 
         # 2) 좁은 폭 상태로 6-DoF Pre-grasp까지 이동 (pick_up -> pick_over -> [DART] -> pick_above)
         self._emit_event(ctx, TaskPhase.APPROACH, "move_to_pre_grasp", {"spot_mm": plan["spot_mm"]})
@@ -2441,6 +2744,14 @@ class TaskExecutor:
                 time.sleep(0.15)
             self._emit_event(ctx, TaskPhase.APPROACH, "pre_grasp_refine_start")
             ref = self._grasp_refiner(command.target, ctx.constraints)
+            for _ in range(REFINE_LOST_RETRIES):
+                # 한 프레임의 깊이가 비었을 수 있으므로, 멈춘 자세에서 새 프레임으로 다시 잽니다.
+                if ref.success or ref.error_code != "TARGET_LOST":
+                    break
+                if ctx.cancel_event is not None and ctx.cancel_event.is_set():
+                    raise ArmCanceled("Pre-grasp 재관측 중 취소되었습니다.")
+                self._emit_event(ctx, TaskPhase.APPROACH, "pre_grasp_refine_retry", {"message": ref.message})
+                ref = self._grasp_refiner(command.target, ctx.constraints)
             if not ref.success:
                 if ref.error_code in ("DRIFT_EXCEEDED", "OBSTACLE_BLOCKED", "TARGET_LOST"):
                     raise TaskExecutionError(ref.error_code, ref.message)
@@ -2452,6 +2763,15 @@ class TaskExecutor:
                 )
             elif ref.refined_target is not None:
                 cur_pre_pose = self.arm.get_pose(ref=0)
+                first_width_mm = float(command.target.width_mm)
+                height_change_mm = float(ref.refined_target.height_mm) - float(command.target.height_mm)
+                if abs(height_change_mm) > REFINE_MAX_HEIGHT_CHANGE_MM:
+                    raise TaskExecutionError(
+                        "REFINE_IMPLAUSIBLE",
+                        f"재관측한 물체 높이가 처음과 너무 다릅니다 "
+                        f"({float(command.target.height_mm):.0f} -> {float(ref.refined_target.height_mm):.0f} mm). "
+                        "그리퍼에 물체가 남아 있거나 다른 물체가 가리는지 확인한 뒤 다시 클릭하세요.",
+                    )
                 command.target = ref.refined_target
                 plan = compute_pick_plan(
                     command.target,
@@ -2463,6 +2783,15 @@ class TaskExecutor:
                 )
                 if ref.recommended_open_width_mm > 0.0:
                     plan["open_width_mm"] = float(ref.recommended_open_width_mm)
+                if float(command.target.clearance_width_mm) <= 0.0:
+                    # 근접 화면에서는 물체 일부만 보여 폭이 작게 나올 수 있습니다. 옆에 장애물이 없으면
+                    # 처음 잰 폭도 들어갈 만큼 벌려 손가락이 물체 위를 누르지 않게 합니다.
+                    first_open_mm, _ = compute_minimal_open_width_mm(
+                        first_width_mm,
+                        margin_per_side_mm=float(ctx.constraints.finger_margin_per_side_mm),
+                        max_open_mm=min(MAX_WIDTH_MM, float(self.zone_config.max_grasp_width_mm)),
+                    )
+                    plan["open_width_mm"] = max(float(plan["open_width_mm"]), first_open_mm)
                 ctx.tip_above_table_mm = float(plan["tip_above_table_mm"])
                 self._emit_event(
                     ctx,
@@ -2515,19 +2844,31 @@ class TaskExecutor:
         )
 
         # 5) 6-DoF 단거리 최종 접근 하강 (저속 + 비상 외력 감시)
-        self._emit_event(ctx, TaskPhase.DESCEND, "descend_to_grasp")
+        tracker = self._make_descent_tracker(command.target, plan, ctx)
+        self._emit_event(ctx, TaskPhase.DESCEND, "descend_to_grasp", {"tracking": tracker is not None})
         ctx.step_history.append(
             self.execute_arm_step(
                 ArmStep(
-                    generator=TargetPose(plan["grip"], vel_mm_s=ctx.constraints.descend_speed_mm_s),
+                    generator=TargetPose(
+                        plan["grip"] if tracker is None else tracker.initial_pose,
+                        vel_mm_s=ctx.constraints.descend_speed_mm_s,
+                    ),
                     termination=ReachPose(),
                     constraints=travel_c,
                     label="pick_descend",
+                    tracker=tracker,
                 ),
                 cancel_event=ctx.cancel_event,
                 recorder=ctx.recorder,
             )
         )
+
+        if tracker is not None:
+            # 이후 후퇴·들어올리기도 보정된 XY 기준으로 수직 이동
+            dx, dy = float(tracker.offset_xy[0]), float(tracker.offset_xy[1])
+            for key in ("above", "grip", "lift"):
+                plan[key] = [plan[key][0] + dx, plan[key][1] + dy] + list(plan[key][2:])
+            plan["spot_mm"] = [plan["spot_mm"][0] + dx, plan["spot_mm"][1] + dy, plan["spot_mm"][2]]
 
         # 파지 (`expect_object=True`, 실기 RG2 빈손 닫힘 1.0~1.5mm 오탐 방지를 위해 최소 폭 병행 검사)
         t_lbl = (command.target.name or "").strip().lower()
@@ -2595,6 +2936,85 @@ class TaskExecutor:
             )
         )
         return plan
+
+    def _reject_if_gripper_occupied(
+        self, ctx: _RunContext, narrow: StepOutcome, transit_w: float, width_before_mm: Optional[float]
+    ) -> None:
+        """이동 폭까지 닫히지 않으면 손가락 사이에 물체가 있는 것이므로 새 파지를 시작하지 않습니다.
+
+        그대로 진행하면 쥔 물체가 손목 카메라에 새 물체로 잡혀 파지·배치 높이가 모두 틀어집니다.
+        """
+        got = narrow.final_width_mm
+        if got is None or not narrow.grip_detected or float(got) <= transit_w + 5.0:
+            return
+        if width_before_mm is not None and float(width_before_mm) > float(got) + 2.0:
+            # 방금 닫으면서 문 물체이므로 닫기 전 폭으로 되돌립니다.
+            self.execute_grip_step(
+                GripStep(
+                    width_mm=float(width_before_mm),
+                    force_n=ctx.constraints.grip_force_n,
+                    expect_object=None,
+                    label="transit_undo",
+                ),
+                cancel_event=ctx.cancel_event,
+                recorder=ctx.recorder,
+            )
+        else:
+            ctx.holding_object = True
+            self._holding_object = True
+        raise TaskExecutionError(
+            "GRIPPER_OCCUPIED",
+            f"손가락 사이에 이미 물체가 있습니다 (폭 {float(got):.1f} mm). "
+            "수동 조그로 그리퍼를 위로 빼거나 물체를 치운 뒤 다시 클릭하고 실행하세요.",
+        )
+
+    def _make_descent_tracker(
+        self, target: GraspTarget, plan: Dict[str, Any], ctx: _RunContext
+    ) -> Optional[DescentTracker]:
+        """연속 추적이 켜져 있고 수직 접근일 때만 추적기를 만듭니다."""
+        c = ctx.constraints
+        if not c.enable_descent_tracking:
+            return None
+        reason = ""
+        lock_z = float(self.zone_config.floor_z_mm) + float(target.height_mm) + float(c.track_lock_above_top_mm)
+        if self._grasp_refiner is None:
+            reason = "재측정 서비스 없음"
+        elif target.base_mm is None:
+            reason = "base 좌표 없음"
+        elif float(plan["approach_axis"][2]) > -0.98:
+            reason = "기울어진 접근"
+        elif lock_z >= float(plan["above"][2]) - 10.0:
+            reason = "추적할 하강 구간이 10 mm 미만"
+        elif lock_z <= float(plan["grip"][2]):
+            reason = "고정 높이가 파지 높이보다 낮음"
+        if reason:
+            self._emit_event(ctx, TaskPhase.DESCEND, "descent_track_skipped", {"reason": reason})
+            return None
+
+        refiner = self._grasp_refiner
+        track_c = c.copy_with(refine_max_drift_mm=float(c.track_max_correction_mm))
+        reference = replace(target)
+
+        def _measure() -> RefineResult:
+            res = refiner(reference, track_c)
+            if res.refined_target is not None and res.refined_target.source.startswith("refined_z_slice"):
+                # 손가락 제거 필터(URDF)가 꺼진 측정은 열린 손가락을 물체로 볼 수 있어 하강 중에는 쓰지 않음
+                return RefineResult(
+                    success=False,
+                    error_code="SELF_FILTER_UNAVAILABLE",
+                    message="그리퍼 링크 TF가 없어 손가락을 제거하지 못했습니다.",
+                )
+            return res
+
+        return DescentTracker(
+            _measure,
+            reference,
+            plan["grip"],
+            lock_z,
+            max_correction_mm=float(c.track_max_correction_mm),
+            lost_timeout_s=float(c.track_lost_timeout_s),
+            on_update=lambda event, data: self._emit_event(ctx, TaskPhase.DESCEND, event, data),
+        )
 
     def _resolve_destination_pose(
         self, dest: DestinationSpec, default_zone: str
@@ -3662,7 +4082,7 @@ class _FakeArmBackend:
     def is_joint_motion_busy(self) -> bool:
         return self._target_joints is not None
 
-    def send_move_line(self, target, vel, acc=None, *, rot_vel=20.0, rot_acc=20.0, ref=0, mode=0) -> None:
+    def send_move_line(self, target, vel, acc=None, *, rot_vel=20.0, rot_acc=20.0, ref=0, mode=0, override=False) -> None:
         self._target_pose = [float(v) for v in target[:6]]
         self._target_joints = None
         self._speed = max(5.0, float(vel))
@@ -3706,7 +4126,8 @@ class _FakeGripperBackend:
             raise ArmCanceled("그리퍼 취소")
         self.last_force_n = float(force_n)
         target_w = float(width_mm)
-        if self.virtual_object_mm is not None and target_w < self.virtual_object_mm <= self.width_mm:
+        # 물체는 파지(완전 닫힘) 때만 손가락 사이에 있습니다. 이동용으로 좁힐 때는 비어 있습니다.
+        if self.virtual_object_mm is not None and target_w <= 5.0 and target_w < self.virtual_object_mm <= self.width_mm:
             self.width_mm = self.virtual_object_mm
             self.holding = True
             return GripFeedback(self.width_mm, True, False, True, effort_n=self.last_force_n, source="fake")

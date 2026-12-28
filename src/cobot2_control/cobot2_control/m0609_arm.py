@@ -680,8 +680,13 @@ class M0609Arm:
         rot_acc: float = 20.0,
         ref: int = 0,
         mode: int = 0,
+        override: bool = False,
     ) -> None:
-        """비동기 직선 이동(`sync_type=1`, `amovel`) 명령만 전송하고 즉시 반환합니다."""
+        """비동기 직선 이동(`sync_type=1`, `amovel`) 명령만 전송하고 즉시 반환합니다.
+
+        `override=True`이면 진행 중인 이동의 목표를 취소하고 새 목표로 이어서 갑니다
+        (`blend_type=1`, `DR_MV_RA_OVERRIDE`). 통신이 끊겨도 마지막 목표에서 멈춥니다.
+        """
         target_list = [float(v) for v in target]
         if len(target_list) != 6:
             raise ValueError(f"Expected 6D target pose, got length {len(target_list)}")
@@ -700,7 +705,7 @@ class M0609Arm:
             radius=0.0,
             ref=int(ref),
             mode=int(mode),
-            blend_type=0,
+            blend_type=1 if override else 0,
             sync_type=1,  # 비동기(amovel) — 서버 콜백 그룹/rt_timer 블로킹 방지
         )
 

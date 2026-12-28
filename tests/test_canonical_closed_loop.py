@@ -538,7 +538,7 @@ def test_live_ros2_actions_services_and_dynamic_params(tmp_path):
         [[1.0, 0.0, 0.0, 0.40], [0.0, -1.0, 0.0, 0.00], [0.0, 0.0, -1.0, 0.42], [0.0, 0.0, 0.0, 1.0]],
         dtype=np.float64,
     )
-    est_node._lookup_T_base_cam = lambda _frame: T_cam
+    est_node._lookup_T_base_cam = lambda _frame, _stamp=None: T_cam
     with est_node.depth_cond:
         est_node.latest_depth_m = depth_image_to_meters(depth)
         est_node.latest_depth_mono = time.monotonic() + 10.0  # Always fresh for unit test
@@ -641,7 +641,7 @@ def test_live_ros2_actions_services_and_dynamic_params(tmp_path):
             [[0.0, 1.0, 0.0, 0.40], [1.0, 0.0, 0.0, 0.00], [0.0, 0.0, -1.0, 0.52], [0.0, 0.0, 0.0, 1.0]],
             dtype=np.float64,
         )
-        est_node._lookup_rg2_link_transforms = lambda: compute_rg2_link_transforms(T_rg2_stub, width_m=0.020)
+        est_node._lookup_rg2_link_transforms = lambda _stamp=None: compute_rg2_link_transforms(T_rg2_stub, width_m=0.020)
 
         ep_cli = client_node.create_client(SetParameters, "/cobot2_grasp_estimator/set_parameters")
         assert ep_cli.wait_for_service(timeout_sec=3.0)

@@ -228,6 +228,26 @@ class UrdfMeshSelfFilter:
 
         return is_robot, per_link
 
+    def fingertip_points_base(
+        self, link_transforms_base: Dict[str, np.ndarray]
+    ) -> Optional[Tuple[np.ndarray, np.ndarray]]:
+        """현재 TF 기준 왼쪽·오른쪽 손가락 끝 중심점(`base_link`, m). TF가 없으면 None."""
+        T_base = link_transforms_base.get("rg2_base_link")
+        if T_base is None:
+            return None
+        approach = np.asarray(T_base, dtype=np.float64)[:3, 2]
+        tips = []
+        for name in ("rg2_left_inner_finger", "rg2_right_inner_finger"):
+            hull = self.hulls.get(name)
+            T = link_transforms_base.get(name)
+            if hull is None or T is None:
+                return None
+            T = np.asarray(T, dtype=np.float64)
+            v = hull.hull_vertices @ T[:3, :3].T + T[:3, 3]
+            depth = v @ approach
+            tips.append(v[depth >= float(depth.max()) - 0.003].mean(axis=0))
+        return tips[0], tips[1]
+
     def get_world_meshes(
         self,
         link_transforms_base: Dict[str, np.ndarray],

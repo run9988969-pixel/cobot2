@@ -108,7 +108,9 @@ def _make_mock_node(action_name: str):
                 return
             stop_angle = self.target
             hit_object = False
-            if self.virtual_object_mm is not None and self.target > self.angle:
+            # 물체는 파지(완전 닫힘) 때만 손가락 사이에 있습니다. 이동용으로 좁힐 때는 비어 있습니다.
+            closing_to_grasp = joint_rad_to_width_mm(self.target) <= 5.0
+            if self.virtual_object_mm is not None and closing_to_grasp and self.target > self.angle:
                 obj_angle = self.node.widthToJointValue(self.virtual_object_mm * 0.001)
                 if self.target > obj_angle >= self.angle:
                     stop_angle = obj_angle

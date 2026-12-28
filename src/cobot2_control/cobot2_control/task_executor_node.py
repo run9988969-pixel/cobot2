@@ -269,6 +269,7 @@ def create_executor_node(
             self.declare_parameter("grip_depth_m", float(self.zone_config.grip_depth_mm) * 0.001)
             self.declare_parameter("manual_force_guard", True)
             self.declare_parameter("enable_closed_loop_refine", bool(defs.get("enable_closed_loop_refine", True)))
+            self.declare_parameter("enable_descent_tracking", bool(defs.get("enable_descent_tracking", False)))
             self.declare_parameter("transit_gripper_width_m", float(defs.get("transit_gripper_width_mm", 20.0)) * 0.001)
             self.declare_parameter("pre_grasp_distance_m", float(defs.get("approach_clearance_mm", 120.0)) * 0.001)
             self.declare_parameter("finger_margin_per_side_m", float(defs.get("finger_margin_per_side_mm", 11.0)) * 0.001)
@@ -282,6 +283,7 @@ def create_executor_node(
                 "grip_depth_m": float(self.get_parameter("grip_depth_m").value),
                 "manual_force_guard": bool(self.get_parameter("manual_force_guard").value),
                 "enable_closed_loop_refine": bool(self.get_parameter("enable_closed_loop_refine").value),
+                "enable_descent_tracking": bool(self.get_parameter("enable_descent_tracking").value),
                 "transit_gripper_width_m": float(self.get_parameter("transit_gripper_width_m").value),
                 "pre_grasp_distance_m": float(self.get_parameter("pre_grasp_distance_m").value),
                 "finger_margin_per_side_m": float(self.get_parameter("finger_margin_per_side_m").value),
@@ -429,7 +431,7 @@ def create_executor_node(
                         self._rt_params[name] = max(0.060, min(0.220, float(p.value)))
                     elif name == "finger_margin_per_side_m":
                         self._rt_params[name] = max(0.004, min(0.030, float(p.value)))
-                    elif name in ("manual_force_guard", "enable_closed_loop_refine"):
+                    elif name in ("manual_force_guard", "enable_closed_loop_refine", "enable_descent_tracking"):
                         self._rt_params[name] = bool(p.value)
             return SetParametersResult(successful=True)
 
@@ -495,6 +497,12 @@ def create_executor_node(
             with self._lock:
                 self._active_phase = ev.phase.value
                 gh = self._active_goal_handle
+            # HMI 로그는 창을 닫으면 사라지므로 실행 과정과 실패 이유를 노드 로그 파일에도 남깁니다.
+            line = f"[Task {ev.task_id}] {ev.phase.value}/{ev.event} {ev.detail or ''}"
+            if ev.event in ("task_failed", "task_rejected"):
+                self.get_logger().error(line)
+            else:
+                self.get_logger().info(line)
             if gh is not None:
                 fb = ExecuteTask.Feedback()
                 fb.task_id = ev.task_id
@@ -670,6 +678,7 @@ def create_executor_node(
                 "touch_force_n": rp["touch_force_n"],
                 "grip_depth_mm": rp["grip_depth_m"] * 1000.0,
                 "enable_closed_loop_refine": rp["enable_closed_loop_refine"],
+                "enable_descent_tracking": rp["enable_descent_tracking"],
                 "transit_gripper_width_mm": rp["transit_gripper_width_m"] * 1000.0,
                 "approach_clearance_mm": rp["pre_grasp_distance_m"] * 1000.0,
                 "finger_margin_per_side_mm": rp["finger_margin_per_side_m"] * 1000.0,

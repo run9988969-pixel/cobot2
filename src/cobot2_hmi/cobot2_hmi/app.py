@@ -73,8 +73,9 @@ def run_hmi(
 
     right_col = ttk.Frame(body)
     right_col.grid(row=0, column=1, sticky="nsew")
-    right_col.rowconfigure(0, weight=0)
-    right_col.rowconfigure(1, weight=1)
+    # 창 높이가 모자라면 탭 아래 빈 공간부터 줄이고, 실패 이유가 나오는 로그 칸은 항상 보이게 합니다.
+    right_col.rowconfigure(0, weight=1)
+    right_col.rowconfigure(1, weight=1, minsize=210)
     right_col.columnconfigure(0, weight=1)
 
     nb = ttk.Notebook(right_col)

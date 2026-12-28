@@ -25,11 +25,15 @@ defaults:
   transit_gripper_width_mm: 20.0
   finger_margin_per_side_mm: 11.0
   enable_closed_loop_refine: true
+  enable_descent_tracking: false  # 하강 중 연속 추적 보정 (launch 인자 또는 HMI에서 켬)
+  track_lock_above_top_mm: 40.0   # 손가락 끝이 물체 상면 위 이 높이에 오면 XY를 확정하고 수직 하강
+  track_max_correction_mm: 20.0   # 하강 중 허용하는 최대 XY 보정량
+  track_lost_timeout_s: 1.5       # 이 시간 동안 측정이 없으면 정지
   lift_mm: 100.0
   travel_speed_mm_s: 35.0       # 실기 초기 검증용 보수적 이동 속도
   descend_speed_mm_s: 15.0
   joint_speed_deg_s: 25.0
-  grip_force_n: 15.0
+  grip_force_n: 10.0            # 15 N은 너무 세다는 실기 의견으로 낮춤 (HMI에서 3~40 N 조절)
   touch_force_n: 8.0
   pull_threshold_n: 5.5         # 실기 히스테리시스(2~3 N) 2배 이상 여유
   handover_timeout_s: 15.0

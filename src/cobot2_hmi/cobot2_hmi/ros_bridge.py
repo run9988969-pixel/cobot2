@@ -62,6 +62,7 @@ class RuntimeParamUpdate:
     pre_grasp_distance_mm: Optional[float] = None
     manual_force_guard: Optional[bool] = None
     enable_closed_loop_refine: Optional[bool] = None
+    enable_descent_tracking: Optional[bool] = None
 
 
 class HmiRosBridge:
@@ -124,6 +125,7 @@ class HmiRosBridge:
         self.latest_force_n: Tuple[float, float, float, float] = (0.0, 0.0, 0.0, 0.0)
         self._last_rt_force_t: float = 0.0
         self._manual_in_flight: bool = False
+        self._last_refined_log_t: float = 0.0
 
         self._active_task_gh = None
         self._active_manual_gh = None
@@ -173,6 +175,10 @@ class HmiRosBridge:
 
     def log(self, category: str, text: str) -> None:
         self.log_q.put((category.upper(), f"[{time.strftime('%H:%M:%S')}] {text}"))
+        try:  # 창을 닫아도 원인을 확인할 수 있게 ~/.ros/log 파일에도 남김
+            self.node.get_logger().info(f"[{category.upper()}] {text}")
+        except Exception:
+            pass
 
     def next_id(self, prefix: str = "hmi") -> str:
         self._seq += 1
@@ -257,6 +263,10 @@ class HmiRosBridge:
         with self.lock:
             self.primary_target = gt
         if gt.grasp_ok:
+            now = time.monotonic()
+            if gt.source.startswith("refined_") and now - self._last_refined_log_t < 1.0:
+                return  # 연속 추적 중 같은 로그가 초당 여러 번 쌓이지 않도록 제한
+            self._last_refined_log_t = now
             clr_txt = f" clr={gt.clearance_width_mm:.0f}mm" if gt.clearance_width_mm > 0 else ""
             self.log(
                 "PERCEPT",
@@ -731,6 +741,7 @@ class HmiRosBridge:
             for key, val in (
                 ("manual_force_guard", update.manual_force_guard),
                 ("enable_closed_loop_refine", update.enable_closed_loop_refine),
+                ("enable_descent_tracking", update.enable_descent_tracking),
             ):
                 if val is None:
                     continue
@@ -772,6 +783,7 @@ class HmiRosBridge:
         bool_specs = (
             ("manual_force_guard", "manual_force_guard"),
             ("enable_closed_loop_refine", "enable_closed_loop_refine"),
+            ("enable_descent_tracking", "enable_descent_tracking"),
         )
         req_names = [pname for _, pname, _ in double_specs] + [pname for _, pname in bool_specs]
 
@@ -847,10 +859,25 @@ class HmiRosBridge:
         with self.lock:
             self.peak_force_n = 0.0
 
+    def fetch_zones_config_path(self, callback: Callable[[str], None], *, timeout_sec: float = 5.0) -> None:
+        """실행 중인 task_executor가 쓰는 zones 설정 파일 경로를 조회합니다 (비차단)."""
+
+        def _worker():
+            if not self.srv_get_params.wait_for_service(timeout_sec=timeout_sec):
+                return
+            fut = self.srv_get_params.call_async(self._GetParameters.Request(names=["zones_config"]))
+            t0 = time.monotonic()
+            while not fut.done() and time.monotonic() - t0 < timeout_sec:
+                time.sleep(0.02)
+            if fut.done() and fut.result() is not None and fut.result().values:
+                callback(str(fut.result().values[0].string_value))
+
+        threading.Thread(target=_worker, daemon=True).start()
+
     def get_camera_fps(self) -> Tuple[float, float]:
         def _fps(ts: Deque[float]) -> float:
-            if len(ts) < 2:
-                return 0.0
+            if len(ts) < 2 or time.monotonic() - ts[-1] > 1.0:
+                return 0.0  # 수신이 끊기면 마지막 값을 유지하지 않고 0으로 표시
             span = ts[-1] - ts[0]
             return (len(ts) - 1) / span if span > 1e-3 else 0.0
 
