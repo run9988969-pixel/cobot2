@@ -5,17 +5,22 @@ Webcam (C270) -> MediaPipe face landmarks + head pose -> UniGaze-B gaze directio
 -> robot base frame with the webcam pose from webcam_calib.py -> where the gaze ray meets the table (z = table
 height) or the wall (x = wall plane) -> a dot on the stitched table.png / wall.png of a scan session.
 
-Objects: with live_table.py running beside it (.venv-map/bin/python robot_scan/live_table.py), the object looked at is
+Objects: with live_table.py running beside it (.venv-map/bin/python robot_scan/live_table.py --share --no-window), the
+live picture of the robot camera is the table background and the object looked at is
 marked and published on /gaze/target (JSON: object, off_deg, ambiguous, eye, direction, point).
-Accuracy test: key t (or --test). Look at the 16 bolt holes one by one, near row first, left to right; wait on hole 1,
-each beep = move to the next hole (two beeps = next row), three = finished. Prints the error and applies the measured bias. --bias last reuses it.
+Calibration: key c (or --calibrate). One hole at a time is marked; look at it on the real table and press space. Then the
+coloured stickers on the wall (found in the wall picture of the scan; after moving a sticker, scan the wall again).
+At the end the logged gaze is laid over the picture; far points can be done again, then it is saved and used.
+Accuracy test with sounds: key t (or --test). Look at the 16 bolt holes one by one, near row first, left to right; wait on hole 1,
+each beep = move to the next hole (two beeps = next row), three = finished. Shows how far off the calibration in use is and keeps it; only without a
+calibration the measured bias is applied.
 
 No pictures are saved: webcam frames stay in memory (the test saves numbers only). The robot is not used. Run with the
 gaze venv:
   ~/eyetrack/.venv/bin/python robot_scan/gaze_live.py                 # latest session with webcam_calib + mosaic
   ~/eyetrack/.venv/bin/python robot_scan/gaze_live.py --session scans/20261228_084255_sweep
 Keys: q = quit, s = toggle smoothing, arrow keys = shift the gaze direction by 0.5 deg (bias test), 0 = reset,
-      t = accuracy test, y / p = flip the sign of the model's yaw / pitch (convention check: the dot must follow the eyes).
+      c = calibration, t = accuracy test, y / p = flip the sign of the model's yaw / pitch (convention check: the dot must follow the eyes).
 
 Eye position: the head pose comes from the canonical MediaPipe face model, so its distance scales with the size of
 the person's face. --face-scale corrects that; by default it is taken from the calibration session, where the
@@ -38,8 +43,16 @@ HERE = Path(__file__).resolve().parent
 ROOT = HERE.parent
 sys.path.insert(0, str(ROOT))
 sys.path.insert(0, str(HERE))
+import gaze_confirm as gc  # noqa: E402
 import gaze_objects as go  # noqa: E402
+from ktext import legend, put  # noqa: E402
 SCANS = ROOT / "scans"
+
+
+def when(session):
+    """'20261228_182116_sweep' -> '12-28 18:21'"""
+    n = session.name
+    return f"{n[4:6]}-{n[6:8]} {n[9:11]}:{n[11:13]}"
 
 
 def find_webcam(name="C270"):
@@ -59,9 +72,39 @@ def find_webcam(name="C270"):
 
 def latest_session():
     for s in sorted(SCANS.glob("*_sweep"), reverse=True):
-        if (s / "webcam_calib" / "webcam_calib.json").exists() and (s / "mosaic" / "mosaic.json").exists():
+        if (s / "webcam_calib" / "webcam_calib.json").exists():
             return s
-    raise SystemExit("no scan session with webcam_calib/ and mosaic/")
+    raise SystemExit("no scan session with a good webcam_calib/")
+
+
+GOOD = {"table": 0.9, "wall": 0.35}      # share of the picture a scan must have seen (all rows: 0.97 and 0.46)
+
+
+def picture_session(session, kind):
+    # where the table / wall picture comes from: this scan, or the newest one that saw enough of it (a scan may
+    # have been made for the webcam, the table or the wall only)
+    def seen(s):
+        f = s / "mosaic" / "mosaic.json"
+        return ((json.loads(f.read_text()).get(kind) or {}).get("covered", 0.0)) if f.exists() else -1.0
+    every = sorted(SCANS.glob("*_sweep"), reverse=True)
+    for s in every if session is None else [session] + every:
+        if seen(s) >= GOOD[kind]:
+            return s
+    if session is not None and seen(session) >= 0:
+        return session
+    if kind == "wall":
+        return None
+    raise SystemExit("no scan with a table picture (mosaic/)")
+
+
+def newer_failed(session):
+    # a later scan that photographed the user but gave no usable webcam pose: the older pose may be out of date.
+    for s in sorted(SCANS.glob("*_sweep"), reverse=True):
+        if s.name <= session.name:
+            return None
+        if any(s.glob("snaps/*look_user*")):
+            return s
+    return None
 
 
 def face_center(norm):
@@ -108,6 +151,88 @@ def hit(o, g, table_z, table_box, wall_x, wall_box):
     return best
 
 
+LIVE = Path(os.environ.get("XDG_RUNTIME_DIR") or "/dev/shm") / "eyetrack_live_table.npy"      # written by live_table.py --share
+
+
+class LastLook:
+    """The last steady look at the wall and the last chosen object, kept on the picture for a while: whoever looks at the
+    screen to see the result no longer looks at the wall, so the live circle is gone by then."""
+    KEEP = 15.0
+
+    def __init__(self):
+        self.run, self.wall, self.obj = [], None, None      # wall: (t, point), obj: (t, object)
+
+    def add(self, now, kind, point, target):
+        if target is not None:
+            self.obj = (now, dict(target))
+        if kind != "wall":
+            self.run = []
+            return
+        self.run = [r for r in self.run if now - r[0] < 1.0] + [(now, np.asarray(point, float))]
+        P = np.array([p for _, p in self.run])
+        mid = np.median(P, 0)
+        if len(P) >= 8 and now - self.run[0][0] > 0.7 and np.median(np.linalg.norm(P - mid, axis=1)) < 50:
+            self.wall = (now, mid)
+
+    def get(self, now):
+        """(wall look, object) that are over but still worth showing"""
+        return [x if x and 0.5 < now - x[0] < self.KEEP else None for x in (self.wall, self.obj)]
+
+
+class LiveTable:
+    """Table map kept up to date: what the robot camera sees is laid over the scan photo and STAYS there when the camera
+    looks elsewhere. Places not seen since the start keep the paler scan photo. Blue line = what is seen right now."""
+
+    def __init__(self, scan_pic):
+        grey = cv2.cvtColor(cv2.cvtColor(scan_pic, cv2.COLOR_BGR2GRAY), cv2.COLOR_GRAY2BGR)
+        self.pale = (0.35 * grey + 0.35 * scan_pic + 0.3 * 255 * 0.45).astype(np.uint8)
+        self.scan, self.stamp, self.pic, self.on = scan_pic, None, scan_pic, False
+
+    def get(self, now):
+        try:
+            t = LIVE.stat().st_mtime
+            if now - t > 3.0:
+                raise OSError
+            if t != self.stamp:
+                a = np.load(LIVE)
+                h, w = self.scan.shape[:2]
+                rgb = cv2.resize(a[:, :, :3], (w, h))
+                m = cv2.resize(a[:, :, 3], (w, h), interpolation=cv2.INTER_NEAREST)
+                out = self.pale.copy()
+                out[m > 0] = rgb[m > 0]
+                edge = cv2.morphologyEx((m == 255).astype(np.uint8), cv2.MORPH_GRADIENT, np.ones((3, 3), np.uint8))
+                out[edge > 0] = (255, 200, 0)
+                self.stamp, self.pic = t, out
+            self.on = True
+        except (OSError, ValueError, EOFError):
+            self.pic, self.on, self.stamp = self.scan, False, None
+        return self.pic
+
+
+def advice(face, h, target, objs, problem, old_pose, calibrated, feed=None):
+    """What the user should know or do right now: (text, BGR background). h = where the gaze ray meets something."""
+    red, blue, green, brown = (60, 40, 200), (150, 90, 30), (70, 120, 30), (20, 100, 170)
+    if not face:
+        return "얼굴이 안 보입니다. 웹캠 앞에 서서 얼굴을 웹캠 쪽으로 두세요", red
+    if old_pose:
+        return "예전 웹캠 위치를 쓰고 있습니다. 웹캠을 옮겼다면 닫고 '웹캠 위치'를 다시 보정하세요", red
+    if not calibrated:
+        return "시선 보정 전이라 위치가 많이 어긋납니다. C 키를 누르면 시선 보정을 시작합니다", brown
+    if target:
+        return f"{target['id']}번 물체를 보고 있습니다", green
+    if feed and not problem and feed.get("seen", 1) < 0.05 and not feed.get("arm_moving"):
+        return "로봇 카메라가 테이블을 보고 있지 않아 실시간 영상이 없습니다. 조그로 테이블을 내려다보게 하세요", brown
+    if h is None:
+        return "테이블과 벽이 아닌 곳을 보고 있습니다", blue
+    if h[1] == "wall":
+        return "벽을 보고 있습니다", blue
+    if problem:
+        return "테이블을 보고 있습니다. 로봇 카메라 영상이 들어와야 물체가 표시됩니다", brown
+    if not objs:
+        return "테이블을 보고 있습니다. 찾은 물체가 없습니다", blue
+    return "테이블을 보고 있습니다. 물체를 1초쯤 바라보면 골라집니다", blue
+
+
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--session", default=None, help="scan session with webcam_calib/ and mosaic/ (default: latest)")
@@ -120,7 +245,11 @@ def main():
     ap.add_argument("--pitch-offset", type=float, default=0.0, help="deg, added to the gaze direction (bias)")
     ap.add_argument("--bias", choices=["none", "last"], default="none", help="last: use the bias of the latest accuracy test (same person)")
     ap.add_argument("--test", action="store_true", help="start the accuracy test right away")
+    ap.add_argument("--calibrate", action="store_true",
+                    help="gaze calibration: look at the marked hole on the real table, press space; then the gaze is laid over the picture")
     ap.add_argument("--pick-deg", type=float, default=5.0, help="an object further than this from the gaze ray is not picked (deg)")
+    ap.add_argument("--robot", action="store_true",
+                    help="space: the robot turns its camera to the place looked at before asking (it MOVES; hold the emergency stop)")
     ap.add_argument("--no-window", action="store_true")
     ap.add_argument("--seconds", type=float, default=0.0, help="stop by itself after this long (0 = never)")
     ap.add_argument("--height", type=int, default=560, help="display height of the table / wall pictures (px)")
@@ -128,7 +257,13 @@ def main():
 
     session = Path(args.session) if args.session else latest_session()
     cal = json.loads((session / "webcam_calib" / "webcam_calib.json").read_text())
-    mos = json.loads((session / "mosaic" / "mosaic.json").read_text())
+    pin = session if args.session else None                 # default: the newest good picture of each
+    pics, wall_pics = picture_session(pin, "table"), picture_session(pin, "wall")
+    mos = json.loads((pics / "mosaic" / "mosaic.json").read_text())
+    failed = None if args.session else newer_failed(session)
+    if failed:
+        print(f"WARNING: the later scan {failed.name} found no webcam pose. Using {session.name}: "
+              "if the webcam moved since then, the gaze point is WRONG. Calibrate the webcam again")
     T_bw = np.array(cal["T_base_webcam"])
     K = np.array(cal["K"])
     W, H = cal.get("image_size") or [1280, 720]
@@ -137,15 +272,15 @@ def main():
     tx0, tx1 = mos["table"]["x_mm"]
     ty0, ty1 = mos["table"]["y_mm"]
     table_z = mos.get("table_z_mm", 0.0)
-    wall = mos.get("wall") or {}
+    wall = (json.loads((wall_pics / "mosaic" / "mosaic.json").read_text()) if wall_pics else mos).get("wall") or {}
     ws = json.loads((HERE / "workspace.json").read_text()) if (HERE / "workspace.json").exists() else {}
     wall_x = ws.get("wall_x_mm", wall.get("x_mm"))
     wy0, wy1 = wall.get("y_mm", [-770, 560])
     wz0, wz1 = wall.get("z_mm", [-21, 670])
-    table_img = cv2.imread(str(session / "mosaic" / "table_raw.png"))
-    wall_img = cv2.imread(str(session / "mosaic" / "wall_raw.png")) if (session / "mosaic" / "wall_raw.png").exists() else None
+    table_img = cv2.imread(str(pics / "mosaic" / "table_raw.png"))
+    wall_img = cv2.imread(str(wall_pics / "mosaic" / "wall_raw.png")) if wall_pics else None
     print(f"session {session.name}: webcam at {np.round(T_bw[:3, 3]).astype(int).tolist()} mm, hfov {hfov:.1f} deg, "
-          f"table z {table_z:.0f} mm, wall x {wall_x}")
+          f"table z {table_z:.0f} mm, wall x {wall_x}, table picture {pics.name}, wall picture {wall_pics.name if wall_pics else 'none'}")
 
     from adapters_gpu import UniGazeAdapter, pitchyaw_to_vec, vec_to_yawpitch
     print("loading UniGaze-B ...")
@@ -155,7 +290,7 @@ def main():
 
     dev = find_webcam() if args.webcam == "auto" else args.webcam
     if dev is None:
-        raise SystemExit("webcam not found")
+        raise SystemExit("webcam not found, or another program is using it")
     cap = cv2.VideoCapture(dev, cv2.CAP_V4L2)
     cap.set(cv2.CAP_PROP_FOURCC, cv2.VideoWriter_fourcc(*"MJPG"))
     cap.set(cv2.CAP_PROP_FRAME_WIDTH, W)
@@ -168,24 +303,45 @@ def main():
     if wall_img is not None:
         sW = args.height / wall_img.shape[0]
         W_disp = cv2.resize(wall_img, None, fx=sW, fy=sW)
+    live, looks = LiveTable(T_disp), LastLook()
     hist = collections.deque()            # (t, kind, point)
     yaw_off, pitch_off = args.yaw_offset, args.pitch_offset
+    model = None                          # correction from the gaze calibration (go.correction)
     if args.bias == "last":
         b = go.latest_bias()
         if b:
-            yaw_off, pitch_off = b[0], b[1]
-            print(f"bias from {b[2].name}: yaw {yaw_off:+.1f}, pitch {pitch_off:+.1f} deg")
+            model = b[3]
+            if model is None:
+                yaw_off, pitch_off = b[0], b[1]
+            print(f"bias from {b[2].name}: yaw {b[0]:+.1f}, pitch {b[1]:+.1f} deg" + (" (calibration)" if model else ""))
+            if json.loads(b[2].read_text()).get("session") != session.name:
+                print("WARNING: that bias was measured with another webcam calibration: do the accuracy test again")
         else:
             print("no earlier accuracy test: no bias used")
     ysign, psign = 1.0, 1.0
     feed, dwell, rays, target, told = go.ObjectFeed(), go.Dwell(), collections.deque(), None, 0.0
     test = go.AccuracyTest(T_bw, table_z) if args.test else None
+    stickers = go.find_stickers(wall_img, (wy0, wy1, wz0, wz1), wall_x)
+    print(f"{len(stickers)} stickers on the wall picture" + ("" if stickers else ": the wall is not calibrated"))
+    calib = go.PointCalib(T_bw, table_z, stickers, go.table_log(session.name)) if args.calibrate and not args.no_window else None
+    cwin, shown, clicks, hold = "gaze calibration", None, [], 0.0
+
+    def open_calib():
+        cv2.namedWindow(cwin, cv2.WINDOW_NORMAL)
+        cv2.resizeWindow(cwin, 1290, 960)
+        cv2.setWindowTitle(cwin, "시선 보정")
+        cv2.setMouseCallback(cwin, lambda e, *_: clicks.append(1) if e == cv2.EVENT_LBUTTONDOWN else None)
+    robot = gc.RobotLook() if args.robot and not args.no_window else None
+    ask, sure, hint, looked = None, None, (0.0, ""), collections.deque()       # looked: (t, eye, Rn, raw yaw, raw pitch, eye dir)
     smooth_on = args.smooth > 0
     t0 = time.time()
     fps_t, fps_n, fps = time.time(), 0, 0.0
     win = "gaze on table / wall"
-    if not args.no_window:
+    if calib:
+        open_calib()
+    elif not args.no_window:
         cv2.namedWindow(win, cv2.WINDOW_NORMAL)
+        cv2.setWindowTitle(win, "보고 있는 곳 (실시간)")
 
     def table_px(p):
         return int((p[0] - tx0) / px * sT), int((ty1 - p[1]) / px * sT)
@@ -204,30 +360,34 @@ def main():
         hole, taking = test.step(now) if test else (None, False)
         objs, obj_problem = feed.objects()
         t_ms = int((now - t0) * 1000) + 100
-        info = "no face"
+        info, h = "얼굴 없음", None
         cam_small = cv2.resize(frame, (320, 180))
         face, Rn = gaze.norm(frame, t_ms)
         if face is not None:
             with gaze.torch.no_grad():
                 a, b = gaze.predict(face)                 # model output (pitch, yaw) in the normalized frame
             # bias offsets act in the normalized (face) frame; sign flips are a convention check
-            yn, pn = ysign * b + math.radians(yaw_off), psign * a + math.radians(pitch_off)
-            g_cam = Rn.T @ pitchyaw_to_vec(pn, yn)        # from the eye outwards, webcam optical frame
-            g_cam /= np.linalg.norm(g_cam)
             c_cam, _ = face_center(gaze.norm)
             c_cam = c_cam * scale
             o = T_bw[:3, :3] @ c_cam + T_bw[:3, 3]
+            dy, dp = go.correction(model, ysign * b, psign * a, eye=o)
+            yn, pn = ysign * b + dy + math.radians(yaw_off), psign * a + dp + math.radians(pitch_off)
+            g_cam = Rn.T @ pitchyaw_to_vec(pn, yn)        # from the eye outwards, webcam optical frame
+            g_cam /= np.linalg.norm(g_cam)
             g = T_bw[:3, :3] @ g_cam
             if taking:
                 test.add(hole, o, Rn, ysign * b, psign * a)
+            if calib and calib.taking(now):
+                calib.add(o, Rn, ysign * b, psign * a)
             rays.append((now, o, g))
+            looked.append((now, o, Rn, ysign * b, psign * a, g, gaze.norm.rvec.ravel().copy()))
             h = hit(o, g, table_z, (tx0, tx1, ty0, ty1), wall_x, (wy0, wy1, wz0, wz1))
             if h:
                 hist.append((now, h[1], h[2]))
-                info = f"{h[1]}  x {h[2][0]:.0f}  y {h[2][1]:.0f}  z {h[2][2]:.0f} mm"
+                info = f"{'테이블' if h[1] == 'table' else '벽'} x {h[2][0]:.0f} y {h[2][1]:.0f} z {h[2][2]:.0f}mm"
             else:
-                info = "looking outside the table and wall"
-            info += f"   eye {np.round(o).astype(int).tolist()}  dist {np.linalg.norm(c_cam) / 10:.0f} cm"
+                info = "테이블과 벽 밖"
+            info += f"    웹캠에서 얼굴까지 {np.linalg.norm(c_cam) / 10:.0f}cm"
             # gaze arrow on the webcam thumbnail
             sx = 320 / frame.shape[1]
             p0 = K @ c_cam
@@ -236,6 +396,61 @@ def main():
                 a = (int(p0[0] / p0[2] * sx), int(p0[1] / p0[2] * sx))
                 b = (int(p1[0] / p1[2] * sx), int(p1[1] / p1[2] * sx))
                 cv2.arrowedLine(cam_small, a, b, (0, 0, 255), 2, tipLength=0.25)
+        if calib:                                         # its own window; the live gaze is not shown meanwhile
+            if calib.step(now) and calib.res:
+                hold = now + 1.0                          # a key pressed once too often must not save unseen
+            busy, tbox = calib.t_key is not None, (tx0, tx1, ty0, ty1)
+            state = (calib.k, busy, face is not None, calib.problem, calib.res is not None)
+            if state != shown:                            # drawing text is slow: only when something changed
+                shown = state
+                cv2.resizeWindow(cwin, *((1800, 690) if calib.res and stickers else (1290, 960)))
+                cv2.imshow(cwin, go.draw_review(calib, table_img, tbox, px) if calib.res else
+                           go.draw_point(calib, table_img, tbox, px, face is not None, busy))
+            k = cv2.waitKeyEx(1)
+            press, end = k in (32, 13, 10), k in (27, ord("q"))
+            if clicks and not calib.res:                  # a click never saves
+                press = True
+            clicks.clear()
+            if calib.res and k in (ord("r"), ord("R")) and calib.far():
+                calib.redo(calib.far())
+            elif calib.res and press and now < hold:
+                pass
+            elif calib.res and press:
+                res = calib.res
+                f = go.save(res, calib.samples(), T_bw, table_z, dict(session=session.name, face_scale=scale, kind="points"))
+                cv2.imwrite(str(f.with_suffix(".png")), go.draw_result(res, table_img, tbox, px, stickers=stickers))
+                model, yaw_off, pitch_off = res["model"], 0.0, 0.0
+                print(f"saved {f} (numbers only)\ncorrection: {'shift + stretch' if res['stretch'] else 'shift'}, "
+                      f"error median {res['corrected']['mm_median']:.0f} mm, 90% {res['corrected']['mm_p90']:.0f} mm\n"
+                      "the measured bias is now used", flush=True)
+                end = True
+            elif press:
+                calib.press(now)
+            elif k in (ord("b"), ord("B")):
+                calib.back()
+            elif k in (ord("a"), ord("A")):
+                calib.again()
+            if end:
+                calib, shown = None, None
+                cv2.destroyWindow(cwin)
+                if args.calibrate:
+                    break
+            continue
+        while looked and now - looked[0][0] > 0.7:
+            looked.popleft()
+        if ask:                                           # its own window; the live gaze waits meanwhile
+            ask.step(objs, cv2.waitKeyEx(1))
+            if ask.over:
+                if ask.answer:
+                    d = gc.save(ask.answer, ask.surface, ask.sample, session.name)
+                    feed.confirmed({k: d[k] for k in ("t", "surface", "kind", "name", "point", "measured")})
+                    sure = (now, ask.surface, ask.answer)
+                    print(f"confirmed: {d['name']} {d['point']}", flush=True)
+                ask = None
+                rays.clear()
+                looked.clear()
+                hist.clear()
+            continue
         while rays and now - rays[0][0] > max(args.smooth, 0.001):
             rays.popleft()
         found = off = None
@@ -245,6 +460,7 @@ def main():
             found, off, unsure = go.pick(om, gm, objs, args.pick_deg, table_z)
         held = dwell.add(now, found["id"] if found else None)
         target = next((x for x in objs if x["id"] == held), None) if held is not None else None
+        looks.add(now, h[1] if h else None, h[2] if h else None, target)
         if rays and face is not None:
             near = target is not None and found is not None and found["id"] == target["id"]
             feed.publish(dict(t=now, object=target, off_deg=round(off, 2) if near else None, ambiguous=unsure if near else None,
@@ -253,16 +469,21 @@ def main():
         if test and test.done:
             res = go.evaluate_order(test.samples, test.targets, T_bw, table_z)
             print(go.report(res), flush=True)
-            f = go.save(res, test.samples, T_bw, table_z, dict(session=session.name, face_scale=scale))
+            now_ok = go.check_model(test.samples, model, T_bw, table_z, res.get("order_shift", 0)) if res and model else None
+            f = go.save(res, test.samples, T_bw, table_z, dict(session=session.name, face_scale=scale, kind="test", calibration_in_use=now_ok))
             print(f"saved {f} (numbers only)")
             if res:
-                yaw_off, pitch_off = res["bias_yaw_deg"], res["bias_pitch_deg"]
-                print("the measured bias is now used")
-                shot = go.draw_result(res, table_img, (tx0, tx1, ty0, ty1), px)
+                if model is None:
+                    yaw_off, pitch_off = res["bias_yaw_deg"], res["bias_pitch_deg"]
+                    print("the measured bias is now used")
+                else:                                     # a test measures; it must not replace the calibration (table AND wall)
+                    print("the calibration stays in use" + (f"; it is off by {now_ok['corrected']['mm_median']:.0f} mm (median)" if now_ok else ""))
+                shot = go.draw_result(now_ok or res, table_img, (tx0, tx1, ty0, ty1), px)
                 cv2.imwrite(str(f.with_suffix(".png")), shot)
                 print(f"picture {f.with_suffix('.png')}")
                 if not args.no_window:
                     cv2.namedWindow("accuracy result", cv2.WINDOW_NORMAL)
+                    cv2.setWindowTitle("accuracy result", "정확도 결과")
                     cv2.imshow("accuracy result", shot)
             test = None
         obj_text = (f"looking at object #{target['id']} ({target['x']:.0f}, {target['y']:.0f})" if target else
@@ -276,7 +497,7 @@ def main():
         while hist and now - hist[0][0] > max(args.trail, args.smooth):
             hist.popleft()
 
-        tv = T_disp.copy()
+        tv = live.get(now).copy()
         wv = W_disp.copy() if wall_img is not None else None
         for t, kind, p in hist:
             if now - t > args.trail:
@@ -300,32 +521,99 @@ def main():
             col = (0, 0, 255) if on else (140, 140, 140) if x["stale"] or x["at_edge"] else (0, 200, 0)
             box = cv2.boxPoints(((x["x"], x["y"]), tuple(map(float, x["size"])), float(x["angle"])))
             cv2.polylines(tv, [np.array([table_px(q) for q in box], np.int32)], True, col, 4 if on else 2)
-            cv2.putText(tv, f"#{x['id']}", table_px((x["x"] + 25, x["y"] + 25)), cv2.FONT_HERSHEY_SIMPLEX, 0.6, col, 2)
+            put(tv, *table_px((x["x"] + 25, x["y"] + 40)), f"{x['id']}번", 19, (255, 255, 255), edge=tuple(int(c * 0.5) for c in col))
+        was_wall, was_obj = looks.get(now)
+        violet = (200, 40, 160)
+        if was_wall and wv is not None:
+            u, v = wall_px(was_wall[1])
+            cv2.circle(wv, (u, v), 22, violet, 4)
+            put(wv, u + 28, v - 14, f"{now - was_wall[0]:.0f}초 전에 본 곳", 20, (255, 255, 255), edge=violet)
+        if was_obj and target is None:
+            x = was_obj[1]
+            u, v = table_px((x["x"], x["y"]))
+            cv2.circle(tv, (u, v), 34, violet, 4)
+            put(tv, u + 38, v - 14, f"{now - was_obj[0]:.0f}초 전에 본 물체", 20, (255, 255, 255), edge=violet)
+        if sure and (sure[1] == "table" or wv is not None):
+            pic, (u, v) = (tv, table_px(sure[2]["point"])) if sure[1] == "table" else (wv, wall_px(sure[2]["point"]))
+            cv2.drawMarker(pic, (u, v), (0, 170, 0), cv2.MARKER_TILTED_CROSS, 30, 6)
+            put(pic, u + 22, v + 8, "확정한 곳", 20, (255, 255, 255), edge=(0, 110, 0))
         if test and 0 <= hole < len(test.targets):
             cv2.circle(tv, table_px(test.targets[hole]), 20, (255, 0, 255) if taking else (255, 180, 255), 4)
         top = np.hstack([tv, np.full((tv.shape[0], 12, 3), 255, np.uint8), wv]) if wv is not None else tv
+        tv_ = top                                         # both pictures side by side
         bar = np.full((190, top.shape[1], 3), 255, np.uint8)
         bar[5:185, 5:325] = cam_small
         fps_n += 1
         if now - fps_t >= 1.0:
             fps, fps_n, fps_t = fps_n / (now - fps_t), 0, now
         if test:
-            obj_text = ("TEST: look at hole 1 (near left) and wait" if hole < 0 else f"TEST: hole {min(hole + 1, 16)}/16"
-                        + (" - keep looking" if taking else " - next"))
-        lines = [info + "   |   " + obj_text, f"{fps:.0f} fps   smoothing {'%.1f s' % args.smooth if smooth_on else 'off'} (s)   "
-                       f"bias yaw {yaw_off:+.1f} pitch {pitch_off:+.1f} deg (arrows, 0 = reset)   "
-                       f"sign yaw {'+' if ysign > 0 else '-'} pitch {'+' if psign > 0 else '-'} (y / p)   t = test   q = quit",
-                 "left: table from above (right = +X, up = +Y)   right: wall seen from the robot (right = -Y)"]
-        for i, s in enumerate(lines):
-            cv2.putText(bar, s, (340, 40 + 45 * i), cv2.FONT_HERSHEY_SIMPLEX, 0.7, (30, 30, 30), 2)
+            text, back = (("정확도 검사: 가까운 줄 왼쪽의 1번 구멍을 보고 기다리세요" if hole < 0 else
+                           f"정확도 검사: {min(hole + 1, 16)}번 구멍" + ("을 계속 보세요" if taking else "으로 눈을 옮기세요")), (150, 90, 30))
+        else:
+            text, back = advice(face is not None, h, target, objs, obj_problem, failed is not None,
+                                model is not None or yaw_off != 0 or pitch_off != 0, feed.data)
+            if sure and now - sure[0] < 5:
+                text, back = f"확정했습니다: {sure[2]['name']}", (40, 130, 40)
+            if robot and robot.away:
+                text, back = "로봇이 원래 자리가 아닙니다.  스페이스 = 원래 자리로 (로봇이 움직입니다)", (0, 0, 190)
+            if now - hint[0] < 4:
+                text, back = hint[1], (0, 90, 200)
+        head = np.full((52, top.shape[1], 3), back, np.uint8)
+        put(head, 14, 9, text, 23, (255, 255, 255))
+        legend(bar, 345, 14, [((0, 0, 255), "빨간 원 = 보고 있는 곳, 빨간 상자 = 보고 있는 물체"),
+                              ((200, 40, 160), "보라 원 = 방금 본 곳 (15초 동안 남음)")], 19)
+        legend(bar, 345, 48, [((0, 200, 0), "지금 보이는 물체"), ((140, 140, 140), "가려졌거나 가장자리에 있는 물체")], 19)
+        put(tv_, 10, 8, "테이블: 하늘색 선 안쪽 = 지금 카메라에 보이는 곳" if live.on else f"테이블: {when(pics)} 스캔 사진 (실시간 아님)", 19,
+            (255, 255, 255), edge=(30, 110, 30) if live.on else (60, 60, 60))
+        if wv is not None:
+            put(tv_, tv.shape[1] + 22, 8, f"벽: {when(wall_pics)} 스캔 사진 (실시간 아님)", 19, (255, 255, 255), edge=(60, 60, 60))
+        put(bar, 345, 82, "흐린 곳 = 아직 갱신 안 됨 (스캔 사진)     선명한 곳 = 카메라가 본 최신 모습" if live.on else
+            "왼쪽 = 위에서 본 테이블     오른쪽 = 앞쪽 벽", 19, (60, 60, 60))
+        put(bar, 345, 116, "스페이스 = 지금 보는 곳 확인" + (" (로봇이 움직입니다)" if robot else "") + "     Q = 닫기     C = 시선 보정     T = 정확도 검사", 19, (60, 60, 60))
+        put(bar, 345, 154, f"초당 {fps:.0f}장    {info}    보정 {'사용 중' if model else f'좌우 {yaw_off:+.1f} 상하 {pitch_off:+.1f}도'} (화살표 = 조절, 0 = 지우기)"
+                           f"    부호 {'+' if ysign > 0 else '-'}{'+' if psign > 0 else '-'} (Y, P)    흔들림 줄이기 {'켬' if smooth_on else '끔'} (S)", 14, (130, 130, 130))
+        top = np.vstack([head, top])
         cv2.imshow(win, np.vstack([top, bar]))
         k = cv2.waitKeyEx(1)
         if k in (ord("q"), 27):
             break
+        if k == 32 and test is None and not (robot and robot.away):     # away: space brings it back first (below)
+            surface = point = None
+            if len(looked) >= 8:                          # the steady last 0.7 s
+                om, gm = np.median([x[1] for x in looked], 0), np.median([x[5] for x in looked], 0)
+                gm /= np.linalg.norm(gm)
+                hh = hit(om, gm, table_z, (tx0, tx1, ty0, ty1), wall_x, (wy0, wy1, wz0, wz1))
+                if hh:
+                    surface, point = hh[1], hh[2]
+            if surface is None or (surface == "wall" and wall_img is None):
+                hint = (now, "테이블이나 벽을 보면서 스페이스를 누르세요")
+            else:
+                yp = np.median([x[3:5] for x in looked], 0)
+                mid = min(looked, key=lambda x: np.hypot(x[3] - yp[0], x[4] - yp[1]))
+                sample = dict(eye=mid[1].round(1).tolist(), Rn=np.round(mid[2], 5).ravel().tolist(), yaw=float(yp[0]), pitch=float(yp[1]),
+                              gaze_point=np.round(point, 1).tolist(), n=len(looked),
+                              head=np.round(mid[6], 4).tolist())           # head turn (rotation vector, webcam frame)
+                near = gc.places(om, gm, surface, point, objs, stickers, table_z)
+                size = (int(round(tx1 - tx0)), int(round(ty1 - ty0))) if surface == "table" else (int(round(wy1 - wy0)), int(round(wz1 - wz0)))
+                src = cv2.resize(live.get(now) if surface == "table" else wall_img, size)
+                corner = (tx0, ty1) if surface == "table" else (wy1, wz1)
+                tall = max([x["height"] for x in objs], default=0.0)
+                ask = gc.Confirm(surface, near, sample, lambda q: gc.MapView(src, surface, q["point"], corner), robot,
+                                 table_z + tall + 100, wall_x if surface == "wall" else table_z)
+        going_home = k == 32 and robot is not None and robot.away and not robot.busy() and test is None
+        if going_home:
+            mid = np.array([(tx0 + tx1) / 2, (ty0 + ty1) / 2, table_z])
+            src = cv2.resize(live.get(now), (int(round(tx1 - tx0)), int(round(ty1 - ty0))))
+            ask = gc.Confirm("table", [dict(kind="point", name="원래 자리로 돌아가기", point=mid)], {},
+                             lambda q: gc.MapView(src, "table", q["point"], (tx0, ty1)), robot, table_z + 100, table_z, home=True)
         if k == ord("t") and test is None:
             cv2.namedWindow("look order", cv2.WINDOW_NORMAL)
+            cv2.setWindowTitle("look order", "보는 순서")
             cv2.imshow("look order", go.draw_guide(table_img, (tx0, tx1, ty0, ty1), px))
             test = go.AccuracyTest(T_bw, table_z)
+        if k == ord("c") and test is None:
+            calib = go.PointCalib(T_bw, table_z, stickers)
+            open_calib()
         if k == ord("s"):
             smooth_on = not smooth_on
         if k == ord("y"):
@@ -334,6 +622,7 @@ def main():
             psign = -psign
         if k == ord("0"):
             yaw_off = pitch_off = 0.0
+            model = None
         if k in (65361, 2424832):  # left
             yaw_off += 0.5
         if k in (65363, 2555904):  # right
@@ -342,6 +631,8 @@ def main():
             pitch_off += 0.5
         if k in (65364, 2621440):  # down
             pitch_off -= 0.5
+    if robot:
+        robot.close()
     cap.release()
     feed.close()
     if not args.no_window:
