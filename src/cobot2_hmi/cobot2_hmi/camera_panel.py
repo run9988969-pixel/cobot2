@@ -12,7 +12,7 @@ from PIL import Image as PilImage, ImageTk
 
 from cobot2_control.robot_tasks import GraspTarget, load_zone_config
 from cobot2_perception.grasp_math import build_6dof_grasp_quat, decompose_6dof_grasp_quat
-from .ros_bridge import HmiRosBridge
+from .ros_bridge import HmiRosBridge, Pixel3DResult
 
 
 class CameraGraspPanel(ttk.LabelFrame):
@@ -363,19 +363,13 @@ class CameraGraspPanel(ttk.LabelFrame):
             clearance = float(self.clearance_var.get())
             self.bridge.log("MANUAL", f"클릭 지점 raw=({u1}, {v1}) 3D 역투영 후 상공 +{clearance:.0f} mm 이동 요청...")
 
-            def _on_pt(res: dict) -> None:
-                if not res.get("ok") or not res.get("base_mm"):
+            def _on_pt(res: Pixel3DResult) -> None:
+                if not res.ok or res.base_mm is None:
                     self.bridge.log("ERROR", f"클릭 지점({u1},{v1}) 3D 깊이 역투영 실패")
                     return
-                base_mm = res["base_mm"]
-                self.bridge.log("MANUAL", f"클릭 3D 좌표 base={base_mm} -> 상공 +{clearance:.0f} mm 이동")
-                self.bridge.send_manual_command(
-                    {
-                        "kind": "move_above_point",
-                        "point_mm": base_mm,
-                        "z_offset_mm": clearance,
-                    }
-                )
+                base_mm = res.base_mm
+                self.bridge.log("MANUAL", f"클릭 3D 좌표 base={list(base_mm)} -> 상공 +{clearance:.0f} mm 이동")
+                self.bridge.send_move_above_point(base_mm, z_offset_mm=clearance)
 
             self.bridge.query_pixel_3d(u1, v1, _on_pt)
             return

@@ -324,14 +324,11 @@ class ManualControlPanel(ttk.Frame):
     # ----- Button Actions -----
 
     def _send_jog(self, delta_mm: List[float], delta_deg: List[float], *, drop_if_busy: bool = False) -> None:
-        self.bridge.send_manual_command(
-            {
-                "kind": "jog_pose",
-                "frame_id": self.jog_frame_var.get(),
-                "delta_mm": [round(float(v), 2) for v in delta_mm],
-                "delta_deg": [round(float(v), 2) for v in delta_deg],
-                "ignore_bounds": bool(self.ignore_bounds.get()),
-            },
+        self.bridge.send_jog_pose(
+            [round(float(v), 2) for v in delta_mm],
+            [round(float(v), 2) for v in delta_deg],
+            frame_id=self.jog_frame_var.get(),
+            ignore_bounds=bool(self.ignore_bounds.get()),
             drop_if_busy=drop_if_busy,
         )
 
@@ -347,7 +344,7 @@ class ManualControlPanel(ttk.Frame):
     def _jog_joint(self, idx: int, sign: float) -> None:
         delta = [0.0] * 6
         delta[idx] = float(self.jnt_step.get()) * sign
-        self.bridge.send_manual_command({"kind": "jog_joint", "delta_deg": delta})
+        self.bridge.send_jog_joint(delta)
 
     def _fill_current_pose(self) -> None:
         with self.bridge.lock:
@@ -364,17 +361,15 @@ class ManualControlPanel(ttk.Frame):
         except Exception as exc:
             self.bridge.log("ERROR", f"좌표 입력 오류: {exc}")
             return
-        self.bridge.send_manual_command(
-            {"kind": "move_pose", "pose_mm": goal, "ignore_bounds": bool(self.ignore_bounds.get())}
-        )
+        self.bridge.send_move_pose(goal, ignore_bounds=bool(self.ignore_bounds.get()))
 
     def _move_lookout(self) -> None:
-        self.bridge.send_manual_command({"kind": "lookout"})
+        self.bridge.send_lookout()
         self.bridge.log("MANUAL", "홈/관찰 자세(lookout) 이동 요청")
 
     def _move_grip(self, width_mm: float) -> None:
         self.grip_w.set(round(width_mm, 1))
-        self.bridge.send_manual_command({"kind": "move_gripper", "width_mm": float(width_mm)})
+        self.bridge.send_move_gripper(float(width_mm))
 
     def refresh(self) -> None:
         self._draw_trackpad_guide()

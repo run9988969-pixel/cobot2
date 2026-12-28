@@ -4,10 +4,10 @@ from __future__ import annotations
 
 import tkinter as tk
 from tkinter import ttk
-from typing import Dict, List, Optional, Tuple
+from typing import Dict, List, Optional, Set, Tuple
 
 from cobot2_control.robot_tasks import load_zone_config
-from .ros_bridge import HmiRosBridge
+from .ros_bridge import HmiRosBridge, RuntimeParamUpdate
 
 
 class TaskAndConfigPanel(ttk.Frame):
@@ -74,33 +74,53 @@ class TaskAndConfigPanel(ttk.Frame):
         cf = ttk.LabelFrame(self, text="런타임 ROS 2 Dynamic Parameters (SetParameters 즉시 적용)", padding=6)
         cf.pack(fill="x", pady=(0, 6))
 
-        self.var_safety_f = tk.DoubleVar(value=20.0)
-        self.var_touch_f = tk.DoubleVar(value=8.0)
-        self.var_grip_f = tk.DoubleVar(value=15.0)
+        defs = self.zone_cfg.defaults
+        self.var_safety_f = tk.DoubleVar(value=float(defs.get("safety_max_force_n", 20.0)))
+        self.var_touch_f = tk.DoubleVar(value=float(defs.get("touch_force_n", 8.0)))
+        self.var_grip_f = tk.DoubleVar(value=float(defs.get("grip_force_n", 15.0)))
         self.var_grip_depth = tk.DoubleVar(value=float(self.zone_cfg.grip_depth_mm))
-        self.var_travel_v = tk.DoubleVar(value=40.0)
-        self.var_descend_v = tk.DoubleVar(value=15.0)
+        self.var_travel_v = tk.DoubleVar(value=float(defs.get("travel_speed_mm_s", 40.0)))
+        self.var_descend_v = tk.DoubleVar(value=float(defs.get("descend_speed_mm_s", 15.0)))
         self.var_manual_guard = tk.BooleanVar(value=True)
+        self._dirty_params: Set[str] = set()
+        self._suppress_dirty = False
+        self._param_vars: Dict[str, tk.Variable] = {
+            "safety_max_force_n": self.var_safety_f,
+            "touch_force_n": self.var_touch_f,
+            "grip_force_n": self.var_grip_f,
+            "grip_depth_mm": self.var_grip_depth,
+            "travel_speed_mm_s": self.var_travel_v,
+            "descend_speed_mm_s": self.var_descend_v,
+            "manual_force_guard": self.var_manual_guard,
+            "enable_closed_loop_refine": self.var_closed_loop,
+        }
 
         fields = [
-            ("비상 외력 상한 (N):", self.var_safety_f, 5.0, 60.0, 2.0),
-            ("접촉 감지력 touch (N):", self.var_touch_f, 2.0, 25.0, 1.0),
-            ("그리퍼 파지력 grip (N):", self.var_grip_f, 5.0, 40.0, 1.0),
-            ("파지 깊이 grip_depth (mm):", self.var_grip_depth, 10.0, 120.0, 5.0),
-            ("이동 속도 (mm/s):", self.var_travel_v, 10.0, 150.0, 5.0),
-            ("하강 속도 (mm/s):", self.var_descend_v, 5.0, 60.0, 5.0),
+            ("safety_max_force_n", "비상 외력 상한 (N):", self.var_safety_f, 5.0, 60.0, 2.0),
+            ("touch_force_n", "접촉 감지력 touch (N):", self.var_touch_f, 2.0, 25.0, 1.0),
+            ("grip_force_n", "그리퍼 파지력 grip (N):", self.var_grip_f, 5.0, 40.0, 1.0),
+            ("grip_depth_mm", "파지 깊이 grip_depth (mm):", self.var_grip_depth, 10.0, 120.0, 5.0),
+            ("travel_speed_mm_s", "이동 속도 (mm/s):", self.var_travel_v, 10.0, 150.0, 5.0),
+            ("descend_speed_mm_s", "하강 속도 (mm/s):", self.var_descend_v, 5.0, 60.0, 5.0),
         ]
-        for r, (lbl, var, lo, hi, inc) in enumerate(fields):
+        for r, (key, lbl, var, lo, hi, inc) in enumerate(fields):
             ttk.Label(cf, text=lbl).grid(row=r, column=0, sticky="w", padx=2, pady=2)
             ttk.Spinbox(cf, from_=lo, to=hi, increment=inc, width=7, textvariable=var).grid(row=r, column=1, padx=4, pady=2)
-            ttk.Scale(cf, from_=lo, to=hi, variable=var, orient="horizontal", length=145).grid(row=r, column=2, sticky="ew", padx=4)
+            ttk.Scale(cf, from_=lo, to=hi, variable=var, orient="horizontal", length=130).grid(row=r, column=2, sticky="ew", padx=4)
+            ttk.Button(cf, text="적용", width=5, command=lambda k=key: self._apply_single_param(k)).grid(row=r, column=3, padx=(2, 0), pady=2)
         cf.columnconfigure(2, weight=1)
 
         c_bot = ttk.Frame(cf)
-        c_bot.grid(row=len(fields), column=0, columnspan=3, sticky="ew", pady=(4, 0))
+        c_bot.grid(row=len(fields), column=0, columnspan=4, sticky="ew", pady=(4, 0))
         ttk.Checkbutton(c_bot, text="수동 조그 외력 가드", variable=self.var_manual_guard).pack(side="left")
-        ttk.Button(c_bot, text="기본값 복원", width=10, command=self._reset_runtime_cfg).pack(side="right", padx=2)
-        ttk.Button(c_bot, text="파라미터 즉시 적용", width=16, command=self._apply_runtime_cfg).pack(side="right", padx=2)
+        ttk.Button(c_bot, text="기본값 복원", width=9, command=self._reset_runtime_cfg).pack(side="right", padx=2)
+        ttk.Button(c_bot, text="서버 동기화", width=9, command=lambda: self._sync_from_server(silent=False)).pack(side="right", padx=2)
+        self.btn_apply_dirty = ttk.Button(c_bot, text="변경분 적용", width=14, command=self._apply_runtime_cfg)
+        self.btn_apply_dirty.pack(side="right", padx=2)
+
+        for key, var in self._param_vars.items():
+            var.trace_add("write", lambda *_args, k=key: self._mark_dirty(k))
+        self.after(300, lambda: self._sync_from_server(silent=True))
 
         rf = ttk.LabelFrame(self, text="핸드오버 확인 · Fail-Hold 복구 (Trigger Services)", padding=6)
         rf.pack(fill="x")
@@ -111,32 +131,92 @@ class TaskAndConfigPanel(ttk.Frame):
         ttk.Button(r_row, text="현재 위치 해제", command=lambda: self.bridge.call_trigger_async(self.bridge.srv_recover_rel, "현재 위치 해제")).pack(side="left", fill="x", expand=True, padx=2)
         ttk.Button(r_row, text="트레이 초기화", command=lambda: self.bridge.call_trigger_async(self.bridge.srv_reset_tidy, "정리 트레이 초기화")).pack(side="left", fill="x", expand=True, padx=2)
 
-    def _current_constraints_dict(self) -> Dict[str, float]:
-        return {
-            "safety_max_force_n": round(float(self.var_safety_f.get()), 1),
-            "touch_force_n": round(float(self.var_touch_f.get()), 1),
-            "grip_force_n": round(float(self.var_grip_f.get()), 1),
-            "grip_depth_mm": round(float(self.var_grip_depth.get()), 1),
-            "travel_speed_mm_s": round(float(self.var_travel_v.get()), 1),
-            "descend_speed_mm_s": round(float(self.var_descend_v.get()), 1),
-        }
+    def _mark_dirty(self, key: str) -> None:
+        if self._suppress_dirty:
+            return
+        self._dirty_params.add(key)
+        self._update_apply_btn_label()
+
+    def _update_apply_btn_label(self) -> None:
+        n = len(self._dirty_params)
+        self.btn_apply_dirty.configure(text=f"변경분 적용 ({n}건)" if n > 0 else "변경분 적용")
+
+    def _build_runtime_update(self, keys: Set[str]) -> RuntimeParamUpdate:
+        kwargs: Dict[str, object] = {}
+        for k in keys:
+            var = self._param_vars.get(k)
+            if var is None:
+                continue
+            try:
+                if k in ("manual_force_guard", "enable_closed_loop_refine"):
+                    kwargs[k] = bool(var.get())
+                else:
+                    kwargs[k] = round(float(var.get()), 1)
+            except Exception:
+                continue
+        return RuntimeParamUpdate(**kwargs)
+
+    def _apply_single_param(self, key: str) -> None:
+        update = self._build_runtime_update({key})
+        self.bridge.send_runtime_config(update)
+        self._dirty_params.discard(key)
+        self._update_apply_btn_label()
 
     def _apply_runtime_cfg(self) -> None:
-        cfg: Dict[str, object] = dict(self._current_constraints_dict())
-        cfg["manual_force_guard"] = bool(self.var_manual_guard.get())
-        cfg["enable_closed_loop_refine"] = bool(self.var_closed_loop.get())
-        self.bridge.send_runtime_config(cfg)
+        if not self._dirty_params:
+            self.bridge.log("INFO", "변경된 파라미터가 없습니다 (서버 현재 Dynamic Parameters 유지).")
+            return
+        keys = set(self._dirty_params)
+        self.bridge.send_runtime_config(self._build_runtime_update(keys))
+        self._dirty_params.clear()
+        self._update_apply_btn_label()
 
     def _reset_runtime_cfg(self) -> None:
-        self.var_safety_f.set(20.0)
-        self.var_touch_f.set(8.0)
-        self.var_grip_f.set(15.0)
-        self.var_grip_depth.set(float(self.zone_cfg.grip_depth_mm))
-        self.var_travel_v.set(40.0)
-        self.var_descend_v.set(15.0)
-        self.var_manual_guard.set(True)
-        self.var_closed_loop.set(True)
-        self._apply_runtime_cfg()
+        defs = self.zone_cfg.defaults
+        self._suppress_dirty = True
+        try:
+            self.var_safety_f.set(float(defs.get("safety_max_force_n", 20.0)))
+            self.var_touch_f.set(float(defs.get("touch_force_n", 8.0)))
+            self.var_grip_f.set(float(defs.get("grip_force_n", 15.0)))
+            self.var_grip_depth.set(float(self.zone_cfg.grip_depth_mm))
+            self.var_travel_v.set(float(defs.get("travel_speed_mm_s", 40.0)))
+            self.var_descend_v.set(float(defs.get("descend_speed_mm_s", 15.0)))
+            self.var_manual_guard.set(True)
+            self.var_closed_loop.set(bool(defs.get("enable_closed_loop_refine", True)))
+        finally:
+            self._suppress_dirty = False
+        self.bridge.send_runtime_config(self._build_runtime_update(set(self._param_vars.keys())))
+        self._dirty_params.clear()
+        self._update_apply_btn_label()
+
+    def _sync_from_server(self, *, silent: bool = False) -> None:
+        def _on_fetched(upd: Optional[RuntimeParamUpdate]) -> None:
+            try:
+                self.after(0, lambda u=upd: self._apply_fetched_params(u, silent=silent))
+            except Exception:
+                pass
+
+        self.bridge.fetch_runtime_config(_on_fetched, timeout_sec=1.5 if silent else 2.5)
+
+    def _apply_fetched_params(self, upd: Optional[RuntimeParamUpdate], *, silent: bool = False) -> None:
+        if upd is None:
+            if not silent:
+                self.bridge.log("WARN", "/cobot2_task_executor/get_parameters 응답 없음 — 로컬 기본값 유지.")
+            return
+        self._suppress_dirty = True
+        try:
+            for key, var in self._param_vars.items():
+                val = getattr(upd, key, None)
+                if val is not None:
+                    var.set(val)
+        finally:
+            self._suppress_dirty = False
+        self._dirty_params.clear()
+        self._update_apply_btn_label()
+        self.bridge.log(
+            "INFO",
+            f"서버 Dynamic Parameters 동기화 완료: grip={upd.grip_force_n}N, vel={upd.travel_speed_mm_s}mm/s, safety={upd.safety_max_force_n}N",
+        )
 
     def _build_destination(self, secondary) -> Tuple[str, Optional[List[float]]]:
         mode = self.dest_mode.get()
@@ -172,7 +252,11 @@ class TaskAndConfigPanel(ttk.Frame):
                 return
             support = t2
 
-        c = self._current_constraints_dict()
+        if self._dirty_params:
+            self.bridge.log(
+                "WARN",
+                f"미적용 파라미터 {len(self._dirty_params)}건({sorted(self._dirty_params)})이 있어 서버 현재값으로 실행합니다. 반영하려면 [변경분 적용]을 누르세요.",
+            )
         self.bridge.send_task_goal(
             task_id=self.bridge.next_id(action.lower()),
             action=action,
@@ -181,10 +265,10 @@ class TaskAndConfigPanel(ttk.Frame):
             destination_zone=dest_zone,
             destination_pose_mm=dest_pose,
             release_mode=self.release_mode.get(),
-            constraints=c,
+            constraints=None,
             enable_closed_loop_refine=bool(self.var_closed_loop.get()),
         )
-        self.bridge.log("INFO", f"ExecuteTask Action 전송: {action} (2-step={self.var_closed_loop.get()}, safety={c['safety_max_force_n']}N)")
+        self.bridge.log("INFO", f"ExecuteTask Action 전송: {action} (2-step={self.var_closed_loop.get()}, 서버 Dynamic Parameters 사용)")
 
     def refresh(self) -> None:
         """카메라 우클릭으로 새 2차/목표 지점이 지정되면 목적지 모드를 자동으로 '우클릭 3D 지점'으로 전환."""
