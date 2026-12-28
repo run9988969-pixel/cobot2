@@ -22,7 +22,8 @@
 - 서비스마다 요청은 한 번에 하나만 보낸다. 응답이 늦으면 다음 요청을 건너뛰어 드라이버에 요청이 쌓이지 않는다.
 - **영상은 기본으로 압축본을 저장한다**(`--images compressed`). 원본 영상은 네트워크로 받으면 프레임이 빠지기 때문이다.
   - 컬러: `/camera/color/image_raw/compressed` (JPEG, 손실 압축, 약 6MB/s)
-  - 깊이: `/camera/depth/image_rect_raw/compressedDepth`, `/camera/aligned_depth_to_color/image_raw/compressedDepth` (16비트 PNG, **무손실**, 각 약 3MB/s)
+  - 깊이: `/camera/depth/image_rect_raw/compressedDepth` (16비트 PNG, **무손실**, 약 3MB/s)
+  - **정렬 깊이는 녹화하지 않는다(2026-12-28).** 카메라 노드가 깊이 PNG 두 개를 한 스레드에서 압축하느라 CPU 코어 하나를 다 써서, 로봇이 멈춰 있어도 컬러가 최대 44초 멈췄다. 이것만으로는 부족해서(실제 스캔에서 68초, 104초 멈춤) 녹화하는 동안 카메라 노드의 점군과 정렬 깊이를 끄고 PNG 압축 단계를 3에서 1로 낮춘다(무손실 그대로). 카메라 스레드 부하가 81%에서 37%로 줄었다. 녹화가 끝나면 원래 값으로 돌린다(`--keep-camera`로 끔). 녹화 중에는 RViz 점군과 `live_table.py`가 멈춘다. 그래도 사진에 빠진 영상이 있으면 스윕은 바로 멈추고 시작 자세로 돌아간다. 사진의 정렬 깊이는 `photo.py`가 원본 깊이로 다시 만든다. `build_map.py --depth aligned`는 새 녹화에서 쓸 수 없다(기본값 raw는 그대로).
   - `--images raw`는 원본만, `--images both`는 둘 다 저장한다.
 - 항상 빼는 것: `theora`, `ffmpeg` 영상, `/camera/depth/color/points`, `/camera/rgbd`. 점군과 rgbd는 깊이, 컬러, camera_info로 똑같이 다시 만들 수 있다. 직접 정하려면 `--exclude '정규식'`(빈 값이면 전부 저장).
 - RealSense가 `frame's time domain is HARDWARE_CLOCK` 경고를 내면 영상의 header 시각은 **카메라 내부 시계**이고 가끔 0으로 돌아갈 수 있다. 이때는 bag의 수신 시각(녹화 컴퓨터 시계)과 header 시각을 스트림별로 맞춰서 나중에 변환한다. 두 시각 모두 bag에 저장된다.
@@ -130,6 +131,15 @@ python3 robot_scan/scan_sweep.py --step      # 자세마다 Enter로 진행
 python3 robot_scan/scan_sweep.py --go-start --wall-x 927 --check
 python3 robot_scan/scan_sweep.py --go-start --wall-x 927
 ```
+
+**홈에서 시작하기 (`--home`, 2026-12-28)**: 스캔 전에 홈 자세(관절 0, 0, 90, 0, 90, 0)로 관절 이동한 뒤 이어서 스캔한다. 움직이기 전에 홈까지의 경로(3° 이하 간격, 최소 17점: 높이, 벽, 사용자 쪽)와 홈에서 시작하는 스캔 전체를 모두 검사하고, 하나라도 걸리면 홈 이동도 하지 않는다. 관절이 90° 넘게 돌아야 하면 막는다. 이미 홈이면 이동을 건너뛴다. 테이블 위 **물체는 검사하지 못하므로** 경로에 높은 물체가 없는지는 사람이 본다. 스캔이 끝나면 홈으로 돌아온다.
+
+```bash
+python3 robot_scan/scan_sweep.py --home --quick --wall-x 927 --check   # 검사만
+python3 robot_scan/scan_sweep.py --home --quick --wall-x 927           # 홈 이동 + 스캔
+```
+
+**웹캠을 볼 때를 알리는 소리 (2026-12-28)**: 사람이 웹캠을 봐야 하는 자세는 마지막의 `look user` 하나뿐이다. 짧게 두 번 = 준비(3초 뒤 로봇이 그 자세로 이동, `--user-lead`), 길게 한 번 = 웹캠을 보고 가만히 있기(1.5초 뒤 촬영, `--user-settle`), 짧게 세 번 = 끝. 로봇 없이 소리만 확인: `python3 robot_scan/scan_sweep.py --sound-test`
 
 멈추기 전 24자세로 만든 지도:
 - 벽: X ≈ 927mm, 법선 (-1.00, 0.01, -0.01), 평평함 1.9mm, 찍힌 범위 y -324~312, z 39~321mm.

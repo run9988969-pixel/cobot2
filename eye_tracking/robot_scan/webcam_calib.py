@@ -139,6 +139,8 @@ def main():
                     metavar="X,Y,Z", help="webcam position in the base frame (mm); skips the depth measurement")
     ap.add_argument("--webcam-pixel", type=lambda v: [float(x) for x in v.split(",")], default=None, metavar="U,V",
                     help="webcam body pixel in the first photo's ORIGINAL (unrotated) colour image, if it moved")
+    ap.add_argument("--max-dt", type=float, default=300.0,
+                    help="skip pairs whose webcam and RealSense frames are further apart than this (ms)")
     ap.add_argument("--free", action="store_true", help="also solve the position from the face (unreliable)")
     args = ap.parse_args()
     session = Path(args.session)
@@ -162,6 +164,9 @@ def main():
         pj = json.loads((d / "pose.json").read_text())
         fj = json.loads((d / "frames.json").read_text())
         wj = json.loads((d / "webcam.json").read_text())
+        if abs(wj.get("minus_color_stamp_ms", 0.0)) > args.max_dt:
+            print(f"{d.name}: webcam and RealSense frames are {wj['minus_color_stamp_ms'] / 1000:+.1f} s apart, skipped")
+            continue
         posx = pj.get("posx_arrived") or (pj.get("sweep_marker") or {}).get("posx")
         if posx is None and pj.get("joints_deg") and pj.get("still"):
             # extra photos of an older scan carry no pose: reuse the pose of a photo with the same joints
@@ -293,8 +298,15 @@ def main():
             "direction_change_if_position_2cm_off_deg": float(max(ang)),
             "eyes_mm": None if eye is None else eye.tolist(),
             "note": "camera frame: x right, y down, z forward (OpenCV). Distortion not modelled."}
-    (out / "webcam_calib.json").write_text(json.dumps(info, indent=1))
-    print(f"saved {out}")
+    good = C0 is not None and np.median(err) < 25
+    # a bad result must not become the calibration that gaze_live.py picks up as the latest one
+    (out / ("webcam_calib.json" if good else "webcam_calib_unreliable.json")).write_text(json.dumps(info, indent=1))
+    if good:
+        (out / "webcam_calib_unreliable.json").unlink(missing_ok=True)
+        print(f"saved {out}")
+    else:
+        (out / "webcam_calib.json").unlink(missing_ok=True)
+        print(f"NOT RELIABLE: no usable webcam calibration from this scan (kept as {out / 'webcam_calib_unreliable.json'})")
 
 
 if __name__ == "__main__":

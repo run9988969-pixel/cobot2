@@ -52,6 +52,8 @@ from sensor_msgs.msg import CameraInfo, CompressedImage, Image, JointState
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import photo  # noqa: E402
+from rcl_interfaces.srv import GetParameters, SetParameters
+from rclpy.parameter import Parameter, parameter_value_to_python
 from rosidl_runtime_py.convert import message_to_ordereddict
 from rosidl_runtime_py.utilities import get_service
 from std_msgs.msg import String
@@ -65,9 +67,13 @@ _ALWAYS = r".*/(theora|ffmpeg)(/.*)?$|.*/points$|.*/rgbd$"
 # --images: which copy of each image to record.
 #   compressed (default): color/infra as JPEG (/compressed), depth as lossless
 #     16-bit PNG (/compressedDepth). Raw images over the network drop frames.
+#     The aligned depth is NOT recorded: the camera node packs both depth PNGs in one thread, which filled a
+#     CPU core and stopped the colour stream for up to 44 s (tested 2026-12-28 with the robot standing still).
+#     photo.py rebuilds it from the raw depth; build_map.py uses the raw depth by default.
 #   raw: uncompressed only (about 190 MB/s).   both: raw + compressed.
 IMAGE_EXCLUDE = {
     "compressed": _ALWAYS + r"|.*/image_(raw|rect_raw)$|.*/zstd(/.*)?$"
+                  r"|.*/aligned_depth_to_color/image_raw/.*"
                   r"|.*/(color|infra\d)/image_[a-z_]+/compressedDepth$|.*depth[a-z_]*/image_[a-z_]+/compressed$",
     "raw": _ALWAYS + r"|.*/(compressed|compressedDepth|zstd)(/.*)?$",
     "both": _ALWAYS + r"|.*/zstd(/.*)?$"
@@ -235,6 +241,63 @@ class Recorder(Node):
             self.marker_file.close()
 
 
+class CameraLight:
+    """Turns off camera-node work a recording does not need, and puts the old values back at the end.
+
+    The RealSense node does everything (alignment, point cloud, JPEG, PNG) in one thread. In a scan that thread
+    used 81% of a CPU core and the colour stream stopped for up to 104 s on busy scenes; with these settings 37%
+    (2026-12-28). Nothing is lost: PNG is lossless at any level, the point cloud and the aligned depth are
+    computed from the raw depth."""
+    WANT = {"pointcloud.enable": False, "align_depth.enable": False,
+            "camera.depth.image_rect_raw.compressedDepth.png_level": 1}
+
+    def __init__(self, node, camera="/camera"):
+        self.old = {}
+        self.get = node.create_client(GetParameters, f"{camera}/get_parameters")
+        self.set = node.create_client(SetParameters, f"{camera}/set_parameters")
+
+    @staticmethod
+    def call(client, req, timeout=5.0):
+        """The recorder's executor spins in another thread, so waiting here is fine."""
+        if not client.wait_for_service(timeout_sec=timeout):
+            raise RuntimeError("camera node does not answer")
+        done = threading.Event()
+        fut = client.call_async(req)
+        fut.add_done_callback(lambda _: done.set())
+        if not done.wait(timeout):
+            raise RuntimeError("camera node does not answer")
+        return fut.result()
+
+    def apply(self, values):
+        failed = []
+        for name, value in values.items():
+            res = self.call(self.set, SetParameters.Request(parameters=[Parameter(name, value=value).to_parameter_msg()]))
+            if not res.results[0].successful:
+                failed.append(name)
+        return failed
+
+    def start(self):
+        try:
+            names = list(self.WANT)
+            now = self.call(self.get, GetParameters.Request(names=names)).values
+            now = {n: parameter_value_to_python(v) for n, v in zip(names, now)}
+            self.old = {n: v for n, v in now.items() if v is not None and v != self.WANT[n]}
+            failed = self.apply({n: self.WANT[n] for n in self.old})
+            print(f"[scan] camera load reduced for the recording: {', '.join(self.old) or 'already light'}"
+                  + (f"  (refused: {', '.join(failed)})" if failed else ""), flush=True)
+        except Exception as e:  # noqa: BLE001 - the recording must go on
+            print(f"[scan] WARNING: camera settings not changed ({e}); the colour stream may stall", flush=True)
+
+    def restore(self):
+        if not self.old:
+            return
+        try:
+            failed = self.apply(self.old)
+            print("[scan] camera settings put back" + (f", except {', '.join(failed)}" if failed else ""), flush=True)
+        except Exception as e:  # noqa: BLE001
+            print(f"[scan] WARNING: camera settings not put back ({e}). Restart the camera, or set {self.old}", flush=True)
+
+
 INTRINSICS = Path(__file__).resolve().parent.parent / "camera_intrinsics.json"
 
 
@@ -257,8 +320,9 @@ def find_webcam(spec):
 
 
 class Webcam:
-    """Grabs the user's webcam continuously and keeps about 2 s of frames with their host time, so a photo
-    can take the webcam frame closest to the RealSense frame. Nothing is written unless a photo asks."""
+    """Grabs the user's webcam continuously and keeps the last 25 s of frames (JPEG in memory) with their host
+    time, so a photo can take the webcam frame closest to the RealSense frame even when the RealSense colour
+    stream stalled and the photo is only finished many seconds later. Nothing is written unless a photo asks."""
 
     def __init__(self, dev, name, size=(1280, 720)):
         import cv2
@@ -272,7 +336,7 @@ class Webcam:
         if not ok:
             raise RuntimeError(f"webcam {dev} gives no frames")
         self.size = (f.shape[1], f.shape[0])
-        self.frames = collections.deque(maxlen=60)
+        self.frames = collections.deque(maxlen=750)
         self.intr = None
         try:
             for k, v in json.loads(INTRINSICS.read_text()).items():
@@ -287,7 +351,10 @@ class Webcam:
         while self.running:
             ok, f = self.cap.read()
             if ok:
-                self.frames.append((time.time_ns(), f))   # host time when the frame arrived
+                t = time.time_ns()                         # host time when the frame arrived
+                done, jpg = self.cv2.imencode(".jpg", f, [self.cv2.IMWRITE_JPEG_QUALITY, 95])
+                if done:
+                    self.frames.append((t, jpg))
 
     def save(self, folder, t_ref):
         """Write the frame closest to t_ref (waits up to 0.3 s for a later frame)."""
@@ -298,7 +365,7 @@ class Webcam:
         if not frames:
             return None
         t, f = min(frames, key=lambda x: abs(x[0] - t_ref))
-        self.cv2.imwrite(str(Path(folder) / "webcam.png"), f)
+        self.cv2.imwrite(str(Path(folder) / "webcam.png"), self.cv2.imdecode(f, self.cv2.IMREAD_COLOR))
         info = {"device": self.dev, "name": self.name, "size": list(self.size), "arrived_ns": t,
                 "minus_color_stamp_ms": (t - t_ref) / 1e6, "intrinsics": self.intr,
                 "note": "arrived_ns is host time when the frame was read (includes USB/decoding delay)"}
@@ -414,9 +481,14 @@ class Photographer(Node):
             after_ns, label, trigger, marker = self.queue.popleft()
             while time.time_ns() < after_ns:
                 time.sleep(0.01)
-            end = time.time() + 15.0         # wait until every stream has a frame after the photo time
-            frame_ns = {}
+            end = time.time() + 15.0         # wait until colour and raw depth have a frame after the photo time
+            frame_ns, both = {}, None
             while time.time() < end and len(frame_ns) < len(photo.STREAMS):
+                # the aligned depth can stall for a minute; photo.py rebuilds it from the raw depth, so give it 0.5 s
+                if {"color", "depth"} <= set(frame_ns):
+                    both = both or time.time()
+                    if time.time() - both > 0.5:
+                        break
                 for n, dq in self.info_stamps.items():
                     if n not in frame_ns:
                         later = [t for t in list(dq) if t >= after_ns]
@@ -442,10 +514,10 @@ class Photographer(Node):
                      "images": "cut from the bag's compressed frames after the recording (photo.fill_from_bag)",
                      "frame_stamp_ns": frame_ns, "frame_after_photo_s": waited}
             photo.save_set(folder, {}, {}, extra)
-            missing = sorted(set(photo.STREAMS) - set(frame_ns))
+            missing = sorted(set(photo.STREAMS) - set(frame_ns) - {"depth_aligned"})
             if self.webcam is not None and (self.webcam_when == "all" or label.startswith("look")
                                             or trigger == "keyboard"):
-                w = self.webcam.save(folder, after_ns)
+                w = self.webcam.save(folder, frame_ns.get("color", after_ns))   # same moment as the colour frame
                 if w is None:
                     missing = missing + ["webcam"]
             done = {"source": "scan_record", "event": "photo_done", "k": k, "label": label, "trigger": trigger,
@@ -494,6 +566,8 @@ def main():
     ap.add_argument("--start-camera", action="store_true", help="also launch realsense2_camera with all streams on")
     ap.add_argument("--camera-arg", action="append", default=[], help="extra rs_launch.py arg, e.g. camera_namespace:=")
     ap.add_argument("--duration", type=float, default=0, help="stop after N seconds (0 = until q / Ctrl+C)")
+    ap.add_argument("--keep-camera", action="store_true",
+                    help="do not switch off point cloud / aligned depth in the camera node while recording")
     ap.add_argument("--no-photos", action="store_true", help="do not save still photos")
     ap.add_argument("--webcam", default="auto", help="user's webcam for photos: auto (C270), /dev/videoN or none")
     ap.add_argument("--webcam-when", choices=["look", "all"], default="look",
@@ -560,6 +634,11 @@ def main():
     else:
         print(f"[scan] WARNING: no /{args.robot_ns.strip('/')}/.../get_* services found. "
               "Robot driver not running, other ROS_DOMAIN_ID, or dsr_msgs2 not installed on this PC.")
+
+    light = None
+    if args.images == "compressed" and not args.keep_camera:
+        light = CameraLight(node)
+        light.start()
 
     before = graph_snapshot(node)
     params = dump_params(before["nodes"], session / "params")
@@ -655,6 +734,8 @@ def main():
                 p.wait(timeout=20)
             except subprocess.TimeoutExpired:
                 os.killpg(p.pid, signal.SIGKILL)
+    if light is not None:
+        light.restore()
     seconds = (t_stop - t_start) / 1e9
     stats = node.poll_stats()
     node.close()

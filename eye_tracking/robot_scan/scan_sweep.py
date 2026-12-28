@@ -30,15 +30,19 @@ Order (each returns to the start orientation before the next axis):
     python3 robot_scan/scan_sweep.py                    # record + move to the end + print the result
     python3 robot_scan/scan_sweep.py --tilt 15 --spin 45 --pivot-back 105 --step
 
-The start pose is wherever the robot is now: gripper pointing straight down,
+The start pose is wherever the robot is now (or HOME with --home, which joint-moves
+there first; with --check it only checks that move): gripper pointing straight down,
 tip at least 15 cm above the highest object, gripper closed.
 """
 import argparse
 import json
 import math
+import os
 import subprocess
 import sys
+import tempfile
 import time
+import wave
 from datetime import datetime
 from pathlib import Path
 
@@ -71,11 +75,40 @@ JOINT_MARGIN = 15                    # stay this far from limits (deg)
 J5_MIN = 10                          # |J5| below this is the wrist singularity (deg)
 MAX_JOINT_CHANGE = 90                # any joint moving more than this from start = suspicious IK (deg)
 MAX_PUSH = 15                        # tool force change that stops the sweep (N)
+HOME = [0.0, 0.0, 90.0, 0.0, 90.0, 0.0]  # joints (deg) the scan poses were chosen from (--home)
 LOOP_HZ = 10                         # status checks per second while moving (sequential, one at a time)
 
 
 class Stop(Exception):
     pass
+
+
+# sounds for the person at the webcam: (frequency Hz, seconds) notes, 0 Hz = pause
+SOUNDS = {"ready": [(660, 0.18), (0, 0.12), (660, 0.18)],                                  # get ready, robot on its way
+          "look": [(990, 0.7)],                                                            # look at the webcam, hold still
+          "done": [(880, 0.12), (0, 0.08), (880, 0.12), (0, 0.08), (880, 0.12)]}           # finished, you can move
+
+
+def sound(kind):
+    """Play a sound without waiting for it. Never stops the scan: no speaker or no aplay just means silence."""
+    try:
+        path = Path(tempfile.gettempdir()) / f"scan_sound_{os.getuid()}_{kind}.wav"
+        rate = 44100
+        notes = []
+        for hz, sec in [(0, 0.05)] + SOUNDS[kind]:
+            t = np.arange(int(rate * sec)) / rate
+            fade = np.clip(np.minimum(t, sec - t) / 0.01, 0, 1)
+            notes.append(0.6 * np.sin(2 * np.pi * hz * t) * fade)
+        with wave.open(str(path), "wb") as w:
+            w.setnchannels(1)
+            w.setsampwidth(2)
+            w.setframerate(rate)
+            w.writeframes((np.concatenate(notes) * 32767).astype("<i2").tobytes())
+        return subprocess.Popen(["aplay", "-q", str(path)], stdin=subprocess.DEVNULL,
+                                stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    except OSError as e:
+        print(f"(no sound: {e})")
+        return None
 
 
 def pose_matrix(pose):
@@ -162,7 +195,14 @@ class Robot:
         return list(self.call(Fkin, pos=[float(v) for v in joints], ref=0).conv_posx)
 
     def check_ready(self):
-        others = {"robot_control_node", "pick_and_place", "pick_lift"} & set(self.node.get_node_names())
+        end = time.time() + 2.0                  # give discovery of the other PCs time
+        while time.time() < end:
+            rclpy.spin_once(self.node, timeout_sec=0.05)
+        names = self.node.get_node_names()
+        others = {"robot_control_node", "pick_and_place", "pick_lift", "cobot2_task_executor", "cobot2_hmi_console"} & set(names)
+        double = [n for n in ("dsr_controller2", "controller_manager") if names.count(n) > 1]
+        if double:
+            raise Stop(f"two robot bringups are running ({', '.join(double)} twice): keep only one")
         if others:
             raise Stop(f"another robot program is running: {', '.join(others)}")
         tcp = self.call(GetCurrentTcp).info
@@ -354,13 +394,14 @@ def fast_steps(args):
     return steps
 
 
-def plan(robot, args):
-    now = robot.posx()
+def plan(robot, args, start=None):
+    """start = (TCP pose, joints, solution space) plans from there instead of from where the robot is now."""
+    now = start[0] if start else robot.posx()
     T0 = pose_matrix(now)
     if T0[2, 2] > -math.cos(math.radians(10)):
         raise Stop("gripper is not pointing straight down (within 10 deg); move to a ready pose first")
-    j0 = robot.posj()
-    sol = robot.call(GetCurrentSolutionSpace).sol_space
+    j0 = list(start[1]) if start else robot.posj()
+    sol = start[2] if start else robot.call(GetCurrentSolutionSpace).sol_space
     pivot_local = np.array([0, 0, -args.pivot_back, 1.0])
     pivot = T0 @ pivot_local
     flange_local = np.array([0, 0, -args.tcp_length, 1.0])
@@ -489,6 +530,72 @@ def return_after_stop(robot, args, session):
         print(f"did not return ({e}): use python3 robot_scan/scan_sweep.py --go-start last, or the pendant")
     finally:
         args.go_start = saved
+
+
+def home_state(robot):
+    """(TCP pose, joints, solution space) at HOME, computed by the controller without moving."""
+    pose = robot.fkin(HOME)
+    for sol in range(8):
+        try:
+            j = robot.ikin(pose, sol)
+        except Stop:
+            continue
+        if np.max(np.abs(np.array(j) - np.array(HOME))) < 1.0:
+            return pose, list(HOME), sol
+    raise Stop("no solution space gives the home joints back; nothing moved")
+
+
+def go_home(robot, args):
+    """--home: joint move to HOME before the scan. The way there AND the whole scan from HOME are checked first,
+    so the robot does not move at all when either has a problem. Returns the plan made from HOME, or None when the
+    robot already is at HOME. Objects on the table are not known here: only floor, wall and user side are checked."""
+    now = robot.posj()
+    swing = float(np.max(np.abs(np.array(HOME) - np.array(now))))
+    if swing < 0.5:
+        print("--home: already at the home pose")
+        return None
+    state = home_state(robot)
+    cam_file = REFINED if REFINED.is_file() else CALIBRATION
+    local = {"tip": np.array([0, 0, 0, 1.0]), "flange": np.array([0, 0, -args.tcp_length, 1.0])}
+    if cam_file.is_file():
+        local["camera"] = np.load(cam_file, allow_pickle=False)[:, 3]
+    bad, low, far, first = [], 1e9, -1e9, {}
+    if swing > MAX_JOINT_CHANGE:
+        bad.append(f"a joint would turn {swing:.0f} deg (max {MAX_JOINT_CHANGE})")
+    for f in np.linspace(0, 1, max(17, int(math.ceil(swing / 3)) + 1)):
+        T = pose_matrix(robot.fkin([a + (b - a) * f for a, b in zip(now, HOME)]))
+        for name, v in local.items():
+            pt = (T @ v)[:3]
+            first.setdefault(name, pt)
+            low, far = min(low, pt[2]), max(far, pt[0])
+            if pt[2] < args.min_z:
+                bad.append(f"{name} below z {args.min_z:g} mm on the way")
+            if args.wall_x is not None and pt[0] > args.wall_x - args.wall_clear:
+                bad.append(f"{name} closer than {args.wall_clear:g} mm to the wall on the way")
+            if args.keep_y is not None and pt[1] < min(args.keep_y, first[name][1] - 1.0):
+                bad.append(f"{name} past --keep-y {args.keep_y:g} (user side) on the way")
+    print(f"--home: joints {np.round(now, 1).tolist()} -> {HOME}")
+    print(f"  largest joint change {swing:.1f} deg (about {swing / args.jvel + 1:.0f} s); "
+          f"on the way lowest point {low:.0f} mm, furthest +X {far:.0f} mm")
+    if bad:
+        raise Stop("home move: " + "; ".join(dict.fromkeys(bad)) + ". Nothing moved; use the pendant")
+    p = plan(robot, args, start=state)
+    if p["problems"]:
+        show(p, args)
+        raise Stop(f"{len(p['problems'])} problem(s) in the scan from home; nothing moved")
+    print("  way home and the scan from there: ok")
+    if args.check:
+        return p
+    if args.confirm:
+        ask("\nHold the emergency stop. Move to the home pose now?")
+    else:
+        for t in range(int(math.ceil(args.countdown)), 0, -1):
+            print(f"moving HOME in {t} s  (Ctrl+C to cancel, hold the emergency stop)")
+            time.sleep(1.0)
+    robot.mark(event="go_home", target=state[0], joints=HOME)
+    robot.move(state[0], args.lin, args.ang, joints=HOME, jvel=args.jvel)
+    print("at the home pose")
+    return p
 
 
 def go_start(robot, args, session):
@@ -637,7 +744,7 @@ def make_mosaic(session):
     if py2.exists() and any((session / "snaps").glob("*/webcam.png")):
         print("\nfinding the webcam pose from the face (webcam_calib.py) ...")
         r = subprocess.run([str(py2), str(HERE / "webcam_calib.py"), str(session)], capture_output=True, text=True)
-        keep = ("webcam", "landmark", "eyes", "direction", "saved", "face", "free PnP", "skipped", "no ")
+        keep = ("NOT RELIABLE", "apart", "webcam", "landmark", "eyes", "direction", "saved", "face", "free PnP", "skipped", "no ")
         for line in (r.stdout + r.stderr).splitlines():
             if line.strip() and any(k in line for k in keep) and "inference_feedback" not in line:
                 print("  " + line.strip())
@@ -705,6 +812,9 @@ def main():
                     help="look pose toward the webcam and the user (deg); '' to leave it out")
     ap.add_argument("--user-photos", type=int, default=3, help="photo pairs taken at the look user pose")
     ap.add_argument("--user-gap", type=float, default=0.7, help="seconds between those photos")
+    ap.add_argument("--user-lead", type=float, default=3.0, help="seconds between the get-ready sound and that move")
+    ap.add_argument("--user-settle", type=float, default=1.5, help="seconds between the look-now sound and the photo")
+    ap.add_argument("--sound-test", action="store_true", help="only play the three sounds; no robot")
     ap.add_argument("--keep-y", type=float, default=-300.0,
                     help="no checked point (tip, flange, camera, along joint paths) may go below this y (mm): "
                          "keeps the arm away from the user on the -Y side")
@@ -722,6 +832,8 @@ def main():
     ap.add_argument("--no-mosaic", action="store_true", help="do not make the table / wall pictures at the end")
     ap.add_argument("--go-start", nargs="?", const="last", default=None, metavar="SESSION",
                     help="only joint-move back to the start pose of the last (or given) sweep session")
+    ap.add_argument("--home", action="store_true",
+                    help=f"first joint-move to the home pose {HOME}, then scan (with --check: only check both)")
     ap.add_argument("--path-checks", type=int, default=8, help="points checked along each joint move (controller FK)")
     ap.add_argument("--lin", type=float, default=20.0, help="linear speed (mm/s)")
     ap.add_argument("--ang", type=float, default=10.0, help="rotation speed (deg/s)")
@@ -734,6 +846,16 @@ def main():
     ap.add_argument("--no-snap", action="store_true", help="no still photos (only matters with --no-record)")
     ap.add_argument("--snap-delay", type=float, default=0.3, help="seconds after arrival before the photo")
     args = ap.parse_args()
+    if args.sound_test:
+        for kind, text in (("ready", "get ready"), ("look", "look at the webcam, hold still"), ("done", "done")):
+            print(f"{kind}: {text}")
+            p = sound(kind)
+            if p is not None and p.wait() != 0:
+                print("  aplay failed: check the speaker / sound output")
+            time.sleep(1.0)
+        return
+    if args.home and args.go_start:
+        ap.error("--home and --go-start do not go together")
     if args.full:
         args.fill = args.wall = args.look = True
 
@@ -751,7 +873,9 @@ def main():
         if args.go_start:
             go_start(robot, args, session)
             return
-        p = plan(robot, args)
+        from_home = go_home(robot, args) if args.home else None
+        # after a real home move plan again from the measured pose; with --check the robot is not there yet
+        p = from_home if from_home and args.check else plan(robot, args)
         show(p, args)
         (session / "sweep_plan.json").write_text(json.dumps(
             dict(args=vars(args), tcp=TCP_NAME, tcp_length=args.tcp_length, **p), indent=1, default=float))
@@ -772,8 +896,18 @@ def main():
         for k, r in enumerate(p["rows"]):
             if args.step:
                 ask(f"[{k + 1}/{len(p['rows'])}] {r['label']}")
+            person = r["label"] == "look user"           # the only pose that needs someone at the webcam
+            if person:
+                print(f"   >>> next: LOOK AT THE WEBCAM. Moving in {args.user_lead:g} s (two beeps = get ready, "
+                      "long beep = look and hold still, three = done)")
+                sound("ready")
+                time.sleep(args.user_lead)
             robot.mark(event="move_start", k=k, label=r["label"], target=r["pose"])
             robot.move(r["pose"], args.lin, args.ang, joints=r["joints"] if r.get("joint_move") else None, jvel=args.jvel)
+            if person:
+                print("   look user: LOOK at the webcam now and hold still ...")
+                sound("look")
+                time.sleep(args.user_settle)             # before the 'arrived' marker, so the photo shows the settled face
             t_arrive = time.time_ns()
             posx, posj = robot.posx(), robot.posj()
             if not r.get("photo", True):                 # transition only: no photo
@@ -786,10 +920,12 @@ def main():
             if recorder is not None and not args.no_snap:  # scan_record.py takes the photo on the 'arrived' marker
                 e = robot.wait_photo(k, timeout=20.0)
                 note = "  photo" if e and not e["missing"] else f"  photo FAILED ({e['missing'] if e else 'timeout'})"
+                if e is None or e["missing"]:
+                    print(f"[{k + 1}/{len(p['rows'])}] {r['label']}{note}")
+                    raise Stop("the camera stream stopped, so the rest of the scan would be useless")
                 if r["label"] == "look user" and args.user_photos > 1:
                     # the user is not fixed like an object: take a few more pairs (RealSense + webcam) and
                     # let webcam_calib.py combine them
-                    print("   look user: hold still and look at the webcam ...")
                     got = 1
                     for i in range(1, args.user_photos):
                         time.sleep(args.user_gap)
@@ -805,6 +941,8 @@ def main():
                     k=k, label=r["label"], trigger="sweep (no recorder)", target=r["pose"], posx_arrived=posx,
                     posj_arrived=posj, t_arrived_ns=t_arrive, tcp=TCP_NAME))
                 note = "  photo" + (f" (missing {', '.join(missing)})" if missing else "")
+            if person:
+                sound("done")
             print(f"[{k + 1}/{len(p['rows'])}] {r['label']} done{note}")
             time.sleep(args.hold)
         robot.mark(event="sweep_end")
