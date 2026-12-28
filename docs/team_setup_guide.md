@@ -112,16 +112,23 @@ ros2 pkg list | grep -E "onrobot_rg_control|cobot2_"
   source ~/workspace/cobot2/scripts/ros_env.sh local
   ```
   - ROS 2 토픽(카메라/HMI/TF/RT)은 `127.0.0.1` 내부에만 격리되고, 로봇/그리퍼 TCP 통신만 유선 LAN으로 나갑니다.
-- **멀티 PC (GPU PC 연동)일 때**: `CycloneDDS` 설정 XML에서 `<AllowMulticast>false</AllowMulticast>` 및 `<Peers>` 유니캐스트를 사용하세요.
+- **멀티 PC (GPU PC 연동)일 때**: 먼저 PC당 1회 유니캐스트 설정 XML을 생성합니다 (`<AllowMulticast>false</AllowMulticast>`, 로봇/그리퍼 IP는 제외하고 통신할 PC IP만 입력).
   ```bash
-  source ~/workspace/cobot2/scripts/ros_env.sh lan
+  # 최초 1회: 실제 PC IP만 쉼표로 입력 (127.0.0.1 자동 포함)
+  cd ~/workspace/cobot2
+  ./config/cyclonedds/setup_cyclonedds.sh --unicast --peers <MAIN_PC_IP>,<LAPTOP_IP_1>,<LAPTOP_IP_2>
+
+  # 이후 모든 터미널에서 실행
+  source ~/workspace/cobot2/scripts/ros_env.sh unicast 4
   ```
+  > **주의**: `ros_env.sh lan`은 `cyclonedds.xml`(`AllowMulticast=true`)을 사용하므로 M0609/RG2와 공유하는 스위치·공유기에서는 사용하지 마세요.
 
 ### 완료 확인
 ```bash
 source ~/workspace/cobot2/scripts/ros_env.sh status
 ```
-- 단일 PC 모드 기준 `ROS_AUTOMATIC_DISCOVERY_RANGE=LOCALHOST`, `CYCLONEDDS_URI=<unset>`이면 정상입니다.
+- **단일 PC (`local`)**: `ROS_AUTOMATIC_DISCOVERY_RANGE=LOCALHOST`, `CYCLONEDDS_URI=<unset>`
+- **멀티 PC (`unicast`)**: `ROS_AUTOMATIC_DISCOVERY_RANGE=SUBNET`, `CYCLONEDDS_URI=file:///home/<user>/.config/cyclonedds/cyclonedds_unicast.xml` (`ROS_DOMAIN_ID=4`)
 
 ---
 
