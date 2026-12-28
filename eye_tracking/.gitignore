@@ -28,3 +28,6 @@ scans/
 .venv-map/
 # gaze accuracy tests: per-person eye positions and gaze angles
 results/gaze_table_test/
+# confirmed looks (per person) and the robot log of single tests
+results/gaze_confirmed.jsonl
+results/robot_look_log.txt
