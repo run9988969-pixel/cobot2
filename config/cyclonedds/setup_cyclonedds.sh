@@ -2,18 +2,21 @@
 # Team CycloneDDS interactive setup script (workspace-path independent).
 #
 # Usage:
-#   ./setup_cyclonedds.sh                               # Interactive prompts
-#   ./setup_cyclonedds.sh --nic <NIC_NAME> --peer <PEER_IP>
-#   ./setup_cyclonedds.sh --non-interactive             # Defaults (autodetermine + multicast)
+#   ./setup_cyclonedds.sh                                            # Interactive prompts
+#   ./setup_cyclonedds.sh --unicast --peers <ip1,ip2> [--nic <NIC>]  # Unicast XML (~/.config/cyclonedds/cyclonedds_unicast.xml)
+#   ./setup_cyclonedds.sh --nic <NIC_NAME> --peer <PEER_IP>          # Legacy cyclonedds.xml
+#   ./setup_cyclonedds.sh --non-interactive                          # Defaults (autodetermine + multicast)
 
 set -euo pipefail
 
 NIC=""
 PEERS_RAW=""
 ALLOW_MULTICAST="true"
+UNICAST_MODE="false"
 NON_INTERACTIVE="false"
 TARGET_DIR="${HOME}/.config/cyclonedds"
-TARGET_FILE="${TARGET_DIR}/cyclonedds.xml"
+TARGET_FILE=""
+NO_DAEMON_RESTART="false"
 
 while [[ $# -gt 0 ]]; do
   case "$1" in
@@ -27,8 +30,21 @@ while [[ $# -gt 0 ]]; do
       NON_INTERACTIVE="true"
       shift 2
       ;;
+    --unicast)
+      UNICAST_MODE="true"
+      ALLOW_MULTICAST="false"
+      shift
+      ;;
     --no-multicast)
       ALLOW_MULTICAST="false"
+      shift
+      ;;
+    --out)
+      TARGET_FILE="${2:-}"
+      shift 2
+      ;;
+    --no-daemon-restart)
+      NO_DAEMON_RESTART="true"
       shift
       ;;
     --non-interactive|-y)
@@ -36,7 +52,7 @@ while [[ $# -gt 0 ]]; do
       shift
       ;;
     -h|--help)
-      echo "Usage: $0 [--nic <interface>] [--peers <ip1,ip2>] [--no-multicast] [--non-interactive]"
+      echo "Usage: $0 [--unicast] [--nic <interface>] [--peers <ip1,ip2>] [--no-multicast] [--out <xml_path>] [--non-interactive]"
       exit 0
       ;;
     *)
@@ -45,6 +61,14 @@ while [[ $# -gt 0 ]]; do
       ;;
   esac
 done
+
+if [[ -z "${TARGET_FILE}" ]]; then
+  if [[ "${UNICAST_MODE}" == "true" ]]; then
+    TARGET_FILE="${TARGET_DIR}/cyclonedds_unicast.xml"
+  else
+    TARGET_FILE="${TARGET_DIR}/cyclonedds.xml"
+  fi
+fi
 
 show_interfaces() {
   echo "Detected network interfaces:"
@@ -75,7 +99,7 @@ if [[ "${NON_INTERACTIVE}" != "true" && -t 0 ]]; then
   echo ""
 fi
 
-mkdir -p "${TARGET_DIR}"
+mkdir -p "$(dirname "${TARGET_FILE}")"
 
 if [[ -f "${TARGET_FILE}" ]]; then
   BACKUP="${TARGET_FILE}.bak.$(date +%Y%m%d_%H%M%S)"
@@ -90,17 +114,35 @@ else
 fi
 
 DISCOVERY_XML=""
-if [[ -n "${PEERS_RAW}" ]]; then
-  IFS=',' read -ra PEER_ARR <<< "${PEERS_RAW}"
+if [[ -n "${PEERS_RAW}" || "${UNICAST_MODE}" == "true" ]]; then
   PEER_LINES=""
-  for ip_addr in "${PEER_ARR[@]}"; do
-    [[ -n "${ip_addr}" ]] && PEER_LINES="${PEER_LINES}        <Peer address=\"${ip_addr}\"/>"$'\n'
-  done
+  HAS_LOOPBACK="false"
+  if [[ -n "${PEERS_RAW}" ]]; then
+    IFS=',' read -ra PEER_ARR <<< "${PEERS_RAW}"
+    for ip_addr in "${PEER_ARR[@]}"; do
+      ip_addr="${ip_addr// /}"
+      [[ -z "${ip_addr}" ]] && continue
+      [[ "${ip_addr}" == "127.0.0.1" ]] && HAS_LOOPBACK="true"
+      PEER_LINES="${PEER_LINES}        <Peer address=\"${ip_addr}\"/>"$'\n'
+    done
+  fi
+  if [[ "${UNICAST_MODE}" == "true" && "${HAS_LOOPBACK}" != "true" ]]; then
+    PEER_LINES="        <Peer address=\"127.0.0.1\"/>"$'\n'"${PEER_LINES}"
+  fi
   if [[ -n "${PEER_LINES}" ]]; then
-    DISCOVERY_XML="    <Discovery>
+    if [[ "${UNICAST_MODE}" == "true" ]]; then
+      DISCOVERY_XML="    <Discovery>
+      <ParticipantIndex>auto</ParticipantIndex>
+      <MaxAutoParticipantIndex>32</MaxAutoParticipantIndex>
       <Peers>
 ${PEER_LINES}      </Peers>
     </Discovery>"
+    else
+      DISCOVERY_XML="    <Discovery>
+      <Peers>
+${PEER_LINES}      </Peers>
+    </Discovery>"
+    fi
   fi
 fi
 
@@ -146,7 +188,7 @@ EOF
   fi
 fi
 
-if command -v ros2 >/dev/null 2>&1; then
+if [[ "${NO_DAEMON_RESTART}" != "true" ]] && command -v ros2 >/dev/null 2>&1; then
   ros2 daemon stop >/dev/null 2>&1 || true
   ros2 daemon start >/dev/null 2>&1 || true
   echo "Restarted ros2 daemon."
