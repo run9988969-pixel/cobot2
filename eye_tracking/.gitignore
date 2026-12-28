@@ -26,3 +26,5 @@ third_party/
 # robot scan recordings (camera images of the room, large)
 scans/
 .venv-map/
+# gaze accuracy tests: per-person eye positions and gaze angles
+results/gaze_table_test/

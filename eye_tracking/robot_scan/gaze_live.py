@@ -5,11 +5,17 @@ Webcam (C270) -> MediaPipe face landmarks + head pose -> UniGaze-B gaze directio
 -> robot base frame with the webcam pose from webcam_calib.py -> where the gaze ray meets the table (z = table
 height) or the wall (x = wall plane) -> a dot on the stitched table.png / wall.png of a scan session.
 
-Nothing is saved: webcam frames stay in memory. The robot is not used. Run with the gaze venv:
+Objects: with live_table.py running beside it (.venv-map/bin/python robot_scan/live_table.py), the object looked at is
+marked and published on /gaze/target (JSON: object, off_deg, ambiguous, eye, direction, point).
+Accuracy test: key t (or --test). Look at the 16 bolt holes one by one, near row first, left to right; wait on hole 1,
+each beep = move to the next hole (two beeps = next row), three = finished. Prints the error and applies the measured bias. --bias last reuses it.
+
+No pictures are saved: webcam frames stay in memory (the test saves numbers only). The robot is not used. Run with the
+gaze venv:
   ~/eyetrack/.venv/bin/python robot_scan/gaze_live.py                 # latest session with webcam_calib + mosaic
   ~/eyetrack/.venv/bin/python robot_scan/gaze_live.py --session scans/20261228_084255_sweep
 Keys: q = quit, s = toggle smoothing, arrow keys = shift the gaze direction by 0.5 deg (bias test), 0 = reset,
-      y / p = flip the sign of the model's yaw / pitch (convention check: the dot must follow the eyes).
+      t = accuracy test, y / p = flip the sign of the model's yaw / pitch (convention check: the dot must follow the eyes).
 
 Eye position: the head pose comes from the canonical MediaPipe face model, so its distance scales with the size of
 the person's face. --face-scale corrects that; by default it is taken from the calibration session, where the
@@ -31,6 +37,8 @@ import numpy as np
 HERE = Path(__file__).resolve().parent
 ROOT = HERE.parent
 sys.path.insert(0, str(ROOT))
+sys.path.insert(0, str(HERE))
+import gaze_objects as go  # noqa: E402
 SCANS = ROOT / "scans"
 
 
@@ -110,6 +118,11 @@ def main():
     ap.add_argument("--trail", type=float, default=1.5, help="seconds of faded earlier points")
     ap.add_argument("--yaw-offset", type=float, default=0.0, help="deg, added to the gaze direction (bias)")
     ap.add_argument("--pitch-offset", type=float, default=0.0, help="deg, added to the gaze direction (bias)")
+    ap.add_argument("--bias", choices=["none", "last"], default="none", help="last: use the bias of the latest accuracy test (same person)")
+    ap.add_argument("--test", action="store_true", help="start the accuracy test right away")
+    ap.add_argument("--pick-deg", type=float, default=5.0, help="an object further than this from the gaze ray is not picked (deg)")
+    ap.add_argument("--no-window", action="store_true")
+    ap.add_argument("--seconds", type=float, default=0.0, help="stop by itself after this long (0 = never)")
     ap.add_argument("--height", type=int, default=560, help="display height of the table / wall pictures (px)")
     args = ap.parse_args()
 
@@ -157,12 +170,22 @@ def main():
         W_disp = cv2.resize(wall_img, None, fx=sW, fy=sW)
     hist = collections.deque()            # (t, kind, point)
     yaw_off, pitch_off = args.yaw_offset, args.pitch_offset
+    if args.bias == "last":
+        b = go.latest_bias()
+        if b:
+            yaw_off, pitch_off = b[0], b[1]
+            print(f"bias from {b[2].name}: yaw {yaw_off:+.1f}, pitch {pitch_off:+.1f} deg")
+        else:
+            print("no earlier accuracy test: no bias used")
     ysign, psign = 1.0, 1.0
+    feed, dwell, rays, target, told = go.ObjectFeed(), go.Dwell(), collections.deque(), None, 0.0
+    test = go.AccuracyTest(T_bw, table_z) if args.test else None
     smooth_on = args.smooth > 0
     t0 = time.time()
     fps_t, fps_n, fps = time.time(), 0, 0.0
     win = "gaze on table / wall"
-    cv2.namedWindow(win, cv2.WINDOW_NORMAL)
+    if not args.no_window:
+        cv2.namedWindow(win, cv2.WINDOW_NORMAL)
 
     def table_px(p):
         return int((p[0] - tx0) / px * sT), int((ty1 - p[1]) / px * sT)
@@ -176,6 +199,10 @@ def main():
             time.sleep(0.01)
             continue
         now = time.time()
+        if args.seconds > 0 and now - t0 > args.seconds:
+            break
+        hole, taking = test.step(now) if test else (None, False)
+        objs, obj_problem = feed.objects()
         t_ms = int((now - t0) * 1000) + 100
         info = "no face"
         cam_small = cv2.resize(frame, (320, 180))
@@ -191,6 +218,9 @@ def main():
             c_cam = c_cam * scale
             o = T_bw[:3, :3] @ c_cam + T_bw[:3, 3]
             g = T_bw[:3, :3] @ g_cam
+            if taking:
+                test.add(hole, o, Rn, ysign * b, psign * a)
+            rays.append((now, o, g))
             h = hit(o, g, table_z, (tx0, tx1, ty0, ty1), wall_x, (wy0, wy1, wz0, wz1))
             if h:
                 hist.append((now, h[1], h[2]))
@@ -206,6 +236,43 @@ def main():
                 a = (int(p0[0] / p0[2] * sx), int(p0[1] / p0[2] * sx))
                 b = (int(p1[0] / p1[2] * sx), int(p1[1] / p1[2] * sx))
                 cv2.arrowedLine(cam_small, a, b, (0, 0, 255), 2, tipLength=0.25)
+        while rays and now - rays[0][0] > max(args.smooth, 0.001):
+            rays.popleft()
+        found = off = None
+        if rays and face is not None:
+            om, gm = np.median([x[1] for x in rays], 0), np.median([x[2] for x in rays], 0)
+            gm = gm / np.linalg.norm(gm)
+            found, off, unsure = go.pick(om, gm, objs, args.pick_deg, table_z)
+        held = dwell.add(now, found["id"] if found else None)
+        target = next((x for x in objs if x["id"] == held), None) if held is not None else None
+        if rays and face is not None:
+            near = target is not None and found is not None and found["id"] == target["id"]
+            feed.publish(dict(t=now, object=target, off_deg=round(off, 2) if near else None, ambiguous=unsure if near else None,
+                              eye=om.round(1).tolist(), direction=gm.round(4).tolist(),
+                              surface=h[1] if h else None, point=h[2].round(1).tolist() if h else None))
+        if test and test.done:
+            res = go.evaluate_order(test.samples, test.targets, T_bw, table_z)
+            print(go.report(res), flush=True)
+            f = go.save(res, test.samples, T_bw, table_z, dict(session=session.name, face_scale=scale))
+            print(f"saved {f} (numbers only)")
+            if res:
+                yaw_off, pitch_off = res["bias_yaw_deg"], res["bias_pitch_deg"]
+                print("the measured bias is now used")
+                shot = go.draw_result(res, table_img, (tx0, tx1, ty0, ty1), px)
+                cv2.imwrite(str(f.with_suffix(".png")), shot)
+                print(f"picture {f.with_suffix('.png')}")
+                if not args.no_window:
+                    cv2.namedWindow("accuracy result", cv2.WINDOW_NORMAL)
+                    cv2.imshow("accuracy result", shot)
+            test = None
+        obj_text = (f"looking at object #{target['id']} ({target['x']:.0f}, {target['y']:.0f})" if target else
+                    obj_problem or f"{len(objs)} objects, none looked at")
+        if args.no_window:
+            fps_n += 1
+            if now - told > 2:
+                fps, fps_n, told = fps_n / (now - (told or t0)), 0, now
+                print(f"{fps:.0f} fps  {info}  |  {obj_text}", flush=True)
+            continue
         while hist and now - hist[0][0] > max(args.trail, args.smooth):
             hist.popleft()
 
@@ -228,15 +295,26 @@ def main():
             elif wv is not None:
                 cv2.circle(wv, wall_px(pm), 14, (0, 0, 255), 3)
 
+        for x in objs:                                   # objects from live_table.py
+            on = target is not None and x["id"] == target["id"]
+            col = (0, 0, 255) if on else (140, 140, 140) if x["stale"] or x["at_edge"] else (0, 200, 0)
+            box = cv2.boxPoints(((x["x"], x["y"]), tuple(map(float, x["size"])), float(x["angle"])))
+            cv2.polylines(tv, [np.array([table_px(q) for q in box], np.int32)], True, col, 4 if on else 2)
+            cv2.putText(tv, f"#{x['id']}", table_px((x["x"] + 25, x["y"] + 25)), cv2.FONT_HERSHEY_SIMPLEX, 0.6, col, 2)
+        if test and 0 <= hole < len(test.targets):
+            cv2.circle(tv, table_px(test.targets[hole]), 20, (255, 0, 255) if taking else (255, 180, 255), 4)
         top = np.hstack([tv, np.full((tv.shape[0], 12, 3), 255, np.uint8), wv]) if wv is not None else tv
         bar = np.full((190, top.shape[1], 3), 255, np.uint8)
         bar[5:185, 5:325] = cam_small
         fps_n += 1
         if now - fps_t >= 1.0:
             fps, fps_n, fps_t = fps_n / (now - fps_t), 0, now
-        lines = [info, f"{fps:.0f} fps   smoothing {'%.1f s' % args.smooth if smooth_on else 'off'} (s)   "
+        if test:
+            obj_text = ("TEST: look at hole 1 (near left) and wait" if hole < 0 else f"TEST: hole {min(hole + 1, 16)}/16"
+                        + (" - keep looking" if taking else " - next"))
+        lines = [info + "   |   " + obj_text, f"{fps:.0f} fps   smoothing {'%.1f s' % args.smooth if smooth_on else 'off'} (s)   "
                        f"bias yaw {yaw_off:+.1f} pitch {pitch_off:+.1f} deg (arrows, 0 = reset)   "
-                       f"sign yaw {'+' if ysign > 0 else '-'} pitch {'+' if psign > 0 else '-'} (y / p)   q = quit",
+                       f"sign yaw {'+' if ysign > 0 else '-'} pitch {'+' if psign > 0 else '-'} (y / p)   t = test   q = quit",
                  "left: table from above (right = +X, up = +Y)   right: wall seen from the robot (right = -Y)"]
         for i, s in enumerate(lines):
             cv2.putText(bar, s, (340, 40 + 45 * i), cv2.FONT_HERSHEY_SIMPLEX, 0.7, (30, 30, 30), 2)
@@ -244,6 +322,10 @@ def main():
         k = cv2.waitKeyEx(1)
         if k in (ord("q"), 27):
             break
+        if k == ord("t") and test is None:
+            cv2.namedWindow("look order", cv2.WINDOW_NORMAL)
+            cv2.imshow("look order", go.draw_guide(table_img, (tx0, tx1, ty0, ty1), px))
+            test = go.AccuracyTest(T_bw, table_z)
         if k == ord("s"):
             smooth_on = not smooth_on
         if k == ord("y"):
@@ -261,7 +343,9 @@ def main():
         if k in (65364, 2621440):  # down
             pitch_off -= 0.5
     cap.release()
-    cv2.destroyAllWindows()
+    feed.close()
+    if not args.no_window:
+        cv2.destroyAllWindows()
 
 
 if __name__ == "__main__":

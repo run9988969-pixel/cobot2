@@ -66,6 +66,108 @@ def decompress_array(data, name):
     return cv2.imdecode(raw, cv2.IMREAD_UNCHANGED)
 
 
+def align_depth(depth, Kd, Kc, T_cd, shape):
+    """Raw depth image -> depth aligned to the colour camera (uint16 mm, 0 = none), the way the RealSense driver
+    does it: each depth pixel covers the colour pixels between its two projected corners, the nearest one wins.
+    T_cd: depth optical -> colour optical (mm). shape: colour (height, width). Lens distortion is 0 on the D435i."""
+    H, W = shape
+    v, u = np.nonzero(depth)
+    z = depth[v, u].astype(np.float64)
+
+    def project(du):
+        P = np.vstack([(u + du - Kd[0, 2]) * z / Kd[0, 0], (v + du - Kd[1, 2]) * z / Kd[1, 1], z])
+        P = T_cd[:3, :3] @ P + T_cd[:3, 3:4]
+        return (np.floor(P[0] / P[2] * Kc[0, 0] + Kc[0, 2] + 0.5).astype(int),
+                np.floor(P[1] / P[2] * Kc[1, 1] + Kc[1, 2] + 0.5).astype(int))
+    (u0, v0), (u1, v1) = project(-0.5), project(0.5)
+    out = np.full(H * W, 65535, np.uint16)
+    zi = depth[v, u]
+    for dv in range(min(8, int((v1 - v0).max(initial=0)) + 1)):
+        for du in range(min(8, int((u1 - u0).max(initial=0)) + 1)):
+            x, y = u0 + du, v0 + dv
+            ok = (x <= u1) & (y <= v1) & (x >= 0) & (x < W) & (y >= 0) & (y < H)
+            np.minimum.at(out, y[ok] * W + x[ok], zi[ok])
+    out[out == 65535] = 0
+    return out.reshape(H, W)
+
+
+def extrinsics_matrix(m):
+    """realsense2_camera_msgs/Extrinsics -> 4x4 (mm). The rotation is column-major in the message."""
+    T = np.eye(4)
+    T[:3, :3] = np.array(m.rotation).reshape(3, 3).T
+    T[:3, 3] = np.array(m.translation) * 1000.0
+    return T
+
+
+def rebuild_aligned(session, folders, verbose=True):
+    """The colour stream sometimes stalls for seconds; the driver then makes no aligned depth although the raw depth
+    keeps coming. For these photo folders (colour there, aligned depth missing) align the raw depth frame closest to
+    the colour frame. Skipped if the arm moved between the photo time and the colour frame."""
+    import cv2
+    import rosbag2_py
+    from rclpy.serialization import deserialize_message
+    from rosidl_runtime_py.utilities import get_message
+    jobs = {}
+    for folder in folders:
+        meta = json.loads((folder / "frames.json").read_text())
+        after = json.loads((folder / "pose.json").read_text())["after_ns"]
+        jobs[folder] = {"meta": meta, "after": after, "tc": meta["color"]["stamp_ns"], "best": None, "q": []}
+    depth_t = STREAMS["depth"][0] + COMPRESSED["depth"]
+    ext_t, joint_t = "/camera/extrinsics/depth_to_color", "/dsr01/joint_states"
+    r = rosbag2_py.SequentialReader()
+    r.open(rosbag2_py.StorageOptions(uri=str(session / "bag")), rosbag2_py.ConverterOptions("", ""))
+    types = {t.name: t.type for t in r.get_all_topics_and_types()}
+    r.set_filter(rosbag2_py.StorageFilter(topics=[t for t in (depth_t, ext_t, joint_t) if t in types]))
+    T_cd = None
+    while r.has_next():
+        topic, data, _ = r.read_next()
+        m = deserialize_message(data, get_message(types[topic]))
+        if topic == ext_t:
+            T_cd = extrinsics_matrix(m)
+            continue
+        t = stamp_ns(m)
+        for j in jobs.values():
+            if topic == joint_t:
+                if j["after"] <= t <= j["tc"] + 100_000_000:
+                    j["q"].append(dict(zip(m.name, m.position)))
+            elif abs(t - j["tc"]) <= 100_000_000 and (j["best"] is None or abs(t - j["tc"]) < abs(j["best"][0] - j["tc"])):
+                j["best"] = (t, m)
+    fixed = []
+    for folder, j in jobs.items():
+        why = None
+        if T_cd is None:
+            why = "no depth-to-colour extrinsics in the bag"
+        elif j["best"] is None:
+            why = "no raw depth within 0.1 s of the colour frame"
+        elif not j["q"]:
+            why = "no joint values around the photo"
+        else:
+            q = np.degrees([[s[n] for n in sorted(s)] for s in j["q"]])
+            swing = float(np.ptp(q, axis=0).max())
+            if swing > 0.1:
+                why = f"the arm moved {swing:.1f} deg before the colour frame"
+        if why:
+            if verbose:
+                print(f"[photo] {folder.name}: aligned depth not rebuilt ({why})")
+            continue
+        meta = j["meta"]
+        t, m = j["best"]
+        raw = decompress_array(m.data, "depth")
+        Kd, Kc = (np.array(meta[n]["camera_info"]["k"]).reshape(3, 3) for n in ("depth", "color"))
+        h, w = meta["color"]["size"][1], meta["color"]["size"][0]
+        cv2.imwrite(str(folder / "depth.png"), raw)             # keep the raw picture the aligned one comes from
+        cv2.imwrite(str(folder / "depth_aligned.png"), align_depth(raw, Kd, Kc, T_cd, (h, w)))
+        meta["depth"]["stamp_ns"] = t
+        meta["depth_aligned"] = {"stamp_ns": t, "encoding": "16UC1", "frame_id": meta["color"]["frame_id"], "size": [w, h],
+                                 "camera_info": meta["color"]["camera_info"], "from": "rebuilt from the raw depth (photo.py)"}
+        meta["missing"] = [n for n in meta["missing"] if n != "depth_aligned"]
+        (folder / "frames.json").write_text(json.dumps(meta, indent=1, default=list))
+        fixed.append(folder)
+        if verbose:
+            print(f"[photo] {folder.name}: aligned depth rebuilt from the raw depth ({(t - j['tc']) / 1e6:+.0f} ms from the colour frame)")
+    return fixed
+
+
 def fill_from_bag(session, verbose=True, max_gap_s=1.0):
     """Cut the photo images out of the recording: for every snaps/*/ folder, the first compressed colour,
     aligned depth and depth frame stamped at or after the photo time (pose.json after_ns), plus camera_info.
@@ -107,7 +209,7 @@ def fill_from_bag(session, verbose=True, max_gap_s=1.0):
                     got[key] = m
             elif after <= t <= after + int(max_gap_s * 1e9):
                 got[key] = m
-    done = 0
+    done, rebuild = 0, []
     for folder, after, _ in todo:
         meta = {}
         for n in STREAMS:
@@ -130,8 +232,13 @@ def fill_from_bag(session, verbose=True, max_gap_s=1.0):
             wj["minus_color_stamp_ms"] = (wj["arrived_ns"] - meta["color"]["stamp_ns"]) / 1e6
             w.write_text(json.dumps(wj, indent=1))
         done += not meta["missing"]
+        if meta["missing"] == ["depth_aligned"]:
+            rebuild.append(folder)
+            continue
         if verbose and meta["missing"]:
             print(f"[photo] {folder.name}: missing {meta['missing']}")
+    if rebuild:
+        done += len(rebuild_aligned(session, rebuild, verbose))
     if verbose:
         print(f"[photo] {done}/{len(todo)} photo sets cut from the bag")
 

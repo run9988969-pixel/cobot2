@@ -247,7 +247,8 @@ def run(args):
             ex.spin()
         except ExternalShutdownException:
             pass
-    threading.Thread(target=spin, daemon=True).start()
+    spinner = threading.Thread(target=spin, daemon=True)
+    spinner.start()
 
     def tool0(t_ns):
         tr = buf.lookup_transform("base_link", "tool0", Time(nanoseconds=int(t_ns))).transform
@@ -326,7 +327,9 @@ def run(args):
         pass
     if n:
         print(f"{n} updates, {1000 * cost / n:.0f} ms each")
+    ex.shutdown()
     rclpy.try_shutdown()
+    spinner.join(timeout=2.0)
 
 
 def main():
