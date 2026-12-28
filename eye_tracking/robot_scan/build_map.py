@@ -105,8 +105,11 @@ def load_photos(session):
         depth = cv2.imread(str(d / "depth_aligned.png"), cv2.IMREAD_UNCHANGED)
         color = cv2.imread(str(d / "color.png"))
         K = np.array(fj["color"]["camera_info"]["k"]).reshape(3, 3)
+        raw = cv2.imread(str(d / "depth.png"), cv2.IMREAD_UNCHANGED) if (d / "depth.png").exists() else None
+        Kd = np.array(fj["depth"]["camera_info"]["k"]).reshape(3, 3) if "depth" in fj else None
         photos.append(dict(name=d.name, label=pj["label"], posx=posx, A=pose_matrix(posx), depth=depth, color=color,
-                           K=K, stamp=fj["depth_aligned"]["stamp_ns"], still=pj.get("still", True)))
+                           K=K, stamp=fj["depth_aligned"]["stamp_ns"], still=pj.get("still", True),
+                           depth_raw=raw, Kd=Kd))
     return photos
 
 
@@ -121,9 +124,11 @@ def read_bag(session, want_images=True):
     topics = ["/tf", "/tf_static", "/scan_log/marker"]
     if want_images:
         topics += ["/camera/color/image_raw/compressed", "/camera/aligned_depth_to_color/image_raw/compressedDepth",
-                   "/camera/aligned_depth_to_color/camera_info"]
+                   "/camera/aligned_depth_to_color/camera_info", "/camera/depth/image_rect_raw/compressedDepth",
+                   "/camera/depth/camera_info", "/camera/extrinsics/depth_to_color"]
     reader.set_filter(rosbag2_py.StorageFilter(topics=[t for t in topics if t in types]))
-    out = {"tf": [], "tf_static": [], "markers": [], "color": {}, "depth": {}, "info": None}
+    out = {"tf": [], "tf_static": [], "markers": [], "color": {}, "depth": {}, "depth_raw": {}, "info": None,
+           "info_raw": None, "T_color_depth": None}
     while reader.has_next():
         topic, data, _ = reader.read_next()
         if topic in ("/tf", "/tf_static"):
@@ -133,19 +138,48 @@ def read_bag(session, want_images=True):
                 out["markers"].append(json.loads(deserialize_message(data, get_message(types[topic])).data))
             except ValueError:
                 pass
+        elif topic == "/camera/depth/camera_info":
+            if out["info_raw"] is None:
+                out["info_raw"] = deserialize_message(data, get_message(types[topic]))
         elif topic.endswith("camera_info"):
             if out["info"] is None:
                 out["info"] = deserialize_message(data, get_message(types[topic]))
+        elif topic == "/camera/extrinsics/depth_to_color":
+            if out["T_color_depth"] is None:
+                m = deserialize_message(data, get_message(types[topic]))
+                T = np.eye(4)
+                T[:3, :3] = np.array(m.rotation).reshape(3, 3).T       # column-major in the message
+                T[:3, 3] = np.array(m.translation) * 1000.0
+                out["T_color_depth"] = T                               # depth optical -> color optical (mm)
         else:
             m = deserialize_message(data, get_message(types[topic]))
             st = m.header.stamp.sec * 1_000_000_000 + m.header.stamp.nanosec
-            key = "depth" if "depth" in topic else "color"     # note: aligned_depth_to_color/... contains "color"
+            key = ("depth_raw" if topic.startswith("/camera/depth/") else
+                   "depth" if "depth" in topic else "color")      # note: aligned_depth_to_color/... contains "color"
             out[key].setdefault(st, bytes(m.data))          # duplicates (same stamp) are dropped here
     return out
 
 
 def decode_depth(buf):
     return cv2.imdecode(np.frombuffer(buf[12:], np.uint8), cv2.IMREAD_UNCHANGED)   # 12-byte compressedDepth header
+
+
+def color_on_depth(depth, Kd, color, Kc, T_cd, fill=128):
+    """Colour for every raw-depth pixel: back-project, move into the colour camera, sample (nearest).
+    Pixels the colour camera does not see (the raw depth view is wider) get a neutral grey."""
+    h, w = depth.shape
+    out = np.full((h, w, 3), fill, np.uint8)
+    if color is None:
+        return out
+    v, u = np.nonzero(depth)
+    z = depth[v, u].astype(np.float64)
+    P = np.vstack([(u - Kd[0, 2]) * z / Kd[0, 0], (v - Kd[1, 2]) * z / Kd[1, 1], z])
+    Q = T_cd[:3, :3] @ P + T_cd[:3, 3:4]
+    uc = np.round(Kc[0, 0] * Q[0] / Q[2] + Kc[0, 2]).astype(int)
+    vc = np.round(Kc[1, 1] * Q[1] / Q[2] + Kc[1, 2]).astype(int)
+    ok = (Q[2] > 0) & (uc >= 0) & (uc < color.shape[1]) & (vc >= 0) & (vc < color.shape[0])
+    out[v[ok], u[ok]] = color[vc[ok], uc[ok]]
+    return out
 
 
 def decode_color(buf):
@@ -363,7 +397,7 @@ def find_offset(frames, ref_pts, ref_nrm, K, Y, X, tf, offsets_ms):
 
 
 # ------------------------------------------------------------- 4. fusion ---
-def fuse(items, K, voxel, trunc):
+def fuse(items, K, voxel, trunc, max_depth=1.2):
     """items: iterable of (color BGR, depth uint16 mm, camera pose in base, mm), integrated one at a time.
     Uses Open3D's tensor VoxelBlockGrid (the legacy ScalableTSDFVolume returns an empty map in Open3D 0.20)."""
     import open3d.core as o3c
@@ -373,14 +407,16 @@ def fuse(items, K, voxel, trunc):
         attr_channels=((1), (1), (3)), voxel_size=voxel / 1000.0, block_resolution=16, block_count=60000, device=dev)
     Kt = o3c.Tensor(K, o3c.float64)
     n = 0
-    for color, depth, C in items:
+    for item in items:
+        color, depth, C = item[:3]
+        Kt = o3c.Tensor(item[3] if len(item) > 3 else K, o3c.float64)
         Cm = C.copy()
         Cm[:3, 3] /= 1000.0                                   # Open3D works in metres
         E = o3c.Tensor(np.linalg.inv(Cm), o3c.float64)          # world -> camera
         dt = o3d.t.geometry.Image(np.ascontiguousarray(depth))
         ct = o3d.t.geometry.Image(np.ascontiguousarray(color[:, :, ::-1]))
-        blocks = vbg.compute_unique_block_coordinates(dt, Kt, E, 1000.0, 1.2, trunc_voxel_multiplier=trunc / voxel)
-        vbg.integrate(blocks, dt, ct, Kt, E, 1000.0, 1.2, trunc_voxel_multiplier=trunc / voxel)
+        blocks = vbg.compute_unique_block_coordinates(dt, Kt, E, 1000.0, max_depth, trunc_voxel_multiplier=trunc / voxel)
+        vbg.integrate(blocks, dt, ct, Kt, E, 1000.0, max_depth, trunc_voxel_multiplier=trunc / voxel)
         n += 1
         if n % 300 == 0:
             print(f"    {n} frames", flush=True)
@@ -415,6 +451,95 @@ def topdown(cloud_pts, cloud_rgb, px=2.0):
                      "px_mm": px, "height_color_range_mm": [float(lo_z), float(hi_z)]}
 
 
+def front(cloud_pts, cloud_rgb, px=2.0):
+    """View from the robot toward +X: image right = robot -Y, image up = +Z, the farthest point wins
+    (so a wall in front shows its face even where table objects stand before it)."""
+    lo, hi = cloud_pts[:, 1:].min(0), cloud_pts[:, 1:].max(0)
+    W, H = int((hi[0] - lo[0]) / px) + 1, int((hi[1] - lo[1]) / px) + 1
+    img = np.zeros((H, W, 3), np.uint8)
+    ix = ((hi[0] - cloud_pts[:, 1]) / px).astype(int)
+    iy = ((hi[1] - cloud_pts[:, 2]) / px).astype(int)
+    order = np.argsort(cloud_pts[:, 0])                            # farthest along +X drawn last
+    img[iy[order], ix[order]] = (cloud_rgb[order] * 255).astype(np.uint8)[:, ::-1]
+    k = np.ones((3, 3), np.uint8)
+    valid = img.any(2)
+    fill = (cv2.dilate(valid.astype(np.uint8), k) > 0) & ~valid
+    img[fill] = cv2.dilate(img, k)[fill]
+    return img, {"y_range_mm": [float(lo[0]), float(hi[0])], "z_range_mm": [float(lo[1]), float(hi[1])], "px_mm": px}
+
+
+def overview(pts, rgb, h_axis, v_axis, d_axis, h_flip, nearest_high, px=2.0, grid=100.0, names="XYZ"):
+    """Uncropped picture of the whole map along two axes with a labelled mm grid.
+    h_flip: image right = decreasing h; the point that wins a pixel has the largest (nearest_high) or smallest
+    value along d_axis."""
+    lo, hi = pts.min(0), pts.max(0)
+    W = int((hi[h_axis] - lo[h_axis]) / px) + 1
+    H = int((hi[v_axis] - lo[v_axis]) / px) + 1
+    ix = ((hi[h_axis] - pts[:, h_axis]) if h_flip else (pts[:, h_axis] - lo[h_axis])) / px
+    iy = (hi[v_axis] - pts[:, v_axis]) / px
+    order = np.argsort(pts[:, d_axis] if nearest_high else -pts[:, d_axis])
+    img = np.zeros((H, W, 3), np.uint8)
+    img[iy[order].astype(int), ix[order].astype(int)] = (rgb[order] * 255).astype(np.uint8)[:, ::-1]
+    k = np.ones((3, 3), np.uint8)
+    valid = img.any(2)
+    fill = (cv2.dilate(valid.astype(np.uint8), k) > 0) & ~valid
+    img[fill] = cv2.dilate(img, k)[fill]
+    pad_l, pad_b = 70, 40
+    canvas = np.full((H + pad_b + 30, W + pad_l + 20, 3), 255, np.uint8)
+    canvas[30:30 + H, pad_l:pad_l + W] = img
+    font = cv2.FONT_HERSHEY_SIMPLEX
+    for g in np.arange(np.ceil(lo[h_axis] / grid) * grid, hi[h_axis] + 1, grid):
+        x = int(((hi[h_axis] - g) if h_flip else (g - lo[h_axis])) / px) + pad_l
+        major = abs(g) % (grid * 5) < 1e-6
+        cv2.line(canvas, (x, 30), (x, 30 + H), (0, 0, 255) if g == 0 else ((90, 90, 90) if major else (170, 170, 170)), 1)
+        if major or W / ((hi[h_axis] - lo[h_axis]) / grid) > 40:
+            cv2.putText(canvas, f"{g:.0f}", (x - 14, 30 + H + 18), font, 0.4, (0, 0, 0), 1)
+    for g in np.arange(np.ceil(lo[v_axis] / grid) * grid, hi[v_axis] + 1, grid):
+        y = int((hi[v_axis] - g) / px) + 30
+        major = abs(g) % (grid * 5) < 1e-6
+        cv2.line(canvas, (pad_l, y), (pad_l + W, y), (0, 0, 255) if g == 0 else ((90, 90, 90) if major else (170, 170, 170)), 1)
+        cv2.putText(canvas, f"{g:.0f}", (4, y + 4), font, 0.4, (0, 0, 0), 1)
+    right = ("-" if h_flip else "+") + names[h_axis]
+    cv2.putText(canvas, f"right = {right}, up = +{names[v_axis]}  (mm, robot base frame, grid {grid:.0f} mm)",
+                (pad_l, 20), font, 0.5, (0, 0, 0), 1)
+    return canvas, {"h_axis": names[h_axis], "v_axis": names[v_axis], "px_mm": px,
+                    "range_mm": {names[i]: [float(lo[i]), float(hi[i])] for i in range(3)}}
+
+
+def crop_box(text):
+    v = [float(x) for x in text.split(",")]
+    if len(v) != 6:
+        raise argparse.ArgumentTypeError("--box needs x0,x1,y0,y1,z0,z1 (mm)")
+    return v
+
+
+def find_walls(pts, table_z, min_points=3000):
+    """Vertical planes standing above the table (RANSAC, up to 3), with position and extent."""
+    sel = pts[pts[:, 2] > table_z + 40]
+    walls = []
+    for _ in range(3):
+        if len(sel) < min_points:
+            break
+        pc = o3d.geometry.PointCloud(o3d.utility.Vector3dVector(sel))
+        plane, idx = pc.segment_plane(distance_threshold=6.0, ransac_n=3, num_iterations=2000)
+        n, d = np.array(plane[:3]), plane[3]
+        if len(idx) < min_points:
+            break
+        inl = sel[idx]
+        if abs(n[2]) < 0.2:                                         # vertical enough to be a wall
+            if n[0] > 0:
+                n, d = -n, -d                                       # normal points back toward the robot
+            walls.append({"normal": n.round(4).tolist(), "distance_from_base_mm": float(-d),
+                          "x_mm_median": float(np.median(inl[:, 0])), "points": int(len(idx)),
+                          "flatness_rms_mm": float(np.sqrt(np.mean((inl @ n + d) ** 2))),
+                          "y_range_mm": [float(inl[:, 1].min()), float(inl[:, 1].max())],
+                          "z_range_mm": [float(inl[:, 2].min()), float(inl[:, 2].max())],
+                          # a vertical patch this close to the base is the robot itself or a fixture, not the wall
+                          "kind": "wall" if np.hypot(*np.median(inl[:, :2], 0)) > 250 else "robot/fixture"})
+        sel = np.delete(sel, idx, axis=0)
+    return walls
+
+
 # ------------------------------------------------------------------ main ---
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
@@ -425,6 +550,13 @@ def main():
     ap.add_argument("--no-features", action="store_true", help="refine with depth surfaces only")
     ap.add_argument("--out-name", default="map", help="output folder name inside the session")
     ap.add_argument("--offset-ms", type=float, default=None, help="fixed video time offset instead of searching")
+    ap.add_argument("--depth", choices=("raw", "aligned"), default="raw",
+                    help="depth for the map: raw (wider view 79x63 deg, colour painted where the colour camera sees) "
+                         "or aligned (colour camera view only, 56x43 deg)")
+    ap.add_argument("--max-depth", type=float, default=3.0, help="ignore depth farther than this (m)")
+    ap.add_argument("--min-weight", type=float, default=2.0, help="keep surfaces seen at least this often (TSDF weight)")
+    ap.add_argument("--box", type=crop_box, default=None, metavar="x0,x1,y0,y1,z0,z1",
+                    help="also save the part inside this box (mm, base frame) as workspace_mesh.ply / workspace_cloud.ply")
     args = ap.parse_args()
     session = Path(args.session)
     out = session / args.out_name
@@ -495,7 +627,34 @@ def main():
     # 4. fusion
     skipped = [0]
 
+    use_raw = args.depth == "raw" and bag["depth_raw"] and bag["info_raw"] is not None and bag["T_color_depth"] is not None
+    if args.depth == "raw" and not use_raw:
+        print("    raw depth, its camera_info or the depth->color extrinsics are missing; using aligned depth")
+    Kd = np.array(bag["info_raw"].k).reshape(3, 3) if use_raw else None
+    T_cd = bag["T_color_depth"] if use_raw else None
+    color_stamps = np.array(sorted(bag["color"]))
+    raw_stamps = sorted(bag["depth_raw"])
+
+    def nearest_color(s, tol_ns=25e6):
+        i = int(np.searchsorted(color_stamps, s))
+        best = min((abs(color_stamps[j] - s), color_stamps[j]) for j in (i - 1, i) if 0 <= j < len(color_stamps))
+        return decode_color(bag["color"][best[1]]) if best[0] <= tol_ns else None
+
     def frames():
+        if use_raw:
+            for s in raw_stamps[:: args.every]:
+                try:
+                    C = tf.T("base_link", "tool0", s + offset * 1e6) @ Y @ X @ T_cd
+                except Exception:  # noqa: BLE001
+                    skipped[0] += 1
+                    continue
+                d = decode_depth(bag["depth_raw"][s])
+                yield color_on_depth(d, Kd, nearest_color(s), K, T_cd), d, C, Kd
+            for p in photos:
+                if p["depth_raw"] is not None:
+                    yield (color_on_depth(p["depth_raw"], p["Kd"], p["color"], p["K"], T_cd), p["depth_raw"],
+                           p["A"] @ X @ T_cd, p["Kd"])
+            return
         for s in stamps[:: args.every]:
             try:
                 C = tf.T("base_link", "tool0", s + offset * 1e6) @ Y @ X
@@ -505,15 +664,20 @@ def main():
             yield decode_color(bag["color"][s]), decode_depth(bag["depth"][s]), C
         for p in photos:
             yield p["color"], p["depth"], p["A"] @ X
-    print(f"[4] fusing up to {len(stamps[:: args.every])} video frames + {len(photos)} photos, voxel {args.voxel:g} mm ...")
-    vol, n_fused = fuse(frames(), K, args.voxel, args.voxel * 4)
+    n_video = len(raw_stamps[:: args.every]) if use_raw else len(stamps[:: args.every])
+    print(f"[4] fusing up to {n_video} video frames + {len(photos)} photos, {'raw' if use_raw else 'aligned'} depth "
+          f"up to {args.max_depth:g} m, voxel {args.voxel:g} mm ...")
+    vol, n_fused = fuse(frames(), K, args.voxel, args.voxel * 4, max_depth=args.max_depth)
     skipped = skipped[0]
-    mesh = vol.extract_triangle_mesh(weight_threshold=3.0).to_legacy()
+    report["fusion"] = {"depth": "raw" if use_raw else "aligned", "max_depth_m": args.max_depth,
+                        "min_weight": args.min_weight,
+                        "T_color_depth": T_cd.tolist() if T_cd is not None else None}
+    mesh = vol.extract_triangle_mesh(weight_threshold=args.min_weight).to_legacy()
     mesh.vertices = o3d.utility.Vector3dVector(np.asarray(mesh.vertices) * 1000.0)
     if mesh.has_vertex_colors() and np.asarray(mesh.vertex_colors).max() > 1.0:
         mesh.vertex_colors = o3d.utility.Vector3dVector(np.asarray(mesh.vertex_colors) / 255.0)
     mesh.compute_vertex_normals()
-    pc = vol.extract_point_cloud(weight_threshold=3.0).to_legacy()
+    pc = vol.extract_point_cloud(weight_threshold=args.min_weight).to_legacy()
     pts, rgb = np.asarray(pc.points) * 1000.0, np.asarray(pc.colors)
     if len(rgb) and rgb.max() > 1.0:
         rgb = rgb / 255.0
@@ -521,13 +685,38 @@ def main():
     pc.colors = o3d.utility.Vector3dVector(rgb)
     o3d.io.write_triangle_mesh(str(out / "mesh.ply"), mesh)
     o3d.io.write_point_cloud(str(out / "cloud.ply"), pc)
-    hist, edges = np.histogram(pts[:, 2], bins=np.arange(pts[:, 2].min(), pts[:, 2].max() + 2, 2.0))
-    table_z = float(edges[np.argmax(hist)] + 1.0)               # most common height = work surface
-    top = pts[:, 2] > table_z - 30                               # drop the floor and things below the table
+    near = pts[np.linalg.norm(pts[:, :2], axis=1) < 1200]        # far floor seen past the wall must not win
+    hist, edges = np.histogram(near[:, 2], bins=np.arange(near[:, 2].min(), near[:, 2].max() + 2, 2.0))
+    table_z = float(edges[np.argmax(hist)] + 1.0)               # most common height near the robot = work surface
+    # top view: table and objects only (a tall wall would squash the height colours)
+    top = (pts[:, 2] > table_z - 30) & (pts[:, 2] < table_z + 250)
     img, hm, td = topdown(pts[top], rgb[top])
     td["table_z_mm"] = table_z
     cv2.imwrite(str(out / "topdown.png"), img)
     cv2.imwrite(str(out / "height.png"), hm)
+    up = pts[:, 2] > table_z - 30
+    fimg, fv = front(pts[up], rgb[up])
+    cv2.imwrite(str(out / "front.png"), fimg)
+    walls = find_walls(pts, table_z)
+    for w in walls:
+        print(f"{w['kind']}: normal {w['normal']}, x ~{w['x_mm_median']:.0f} mm, flatness {w['flatness_rms_mm']:.1f} mm, "
+              f"y {w['y_range_mm'][0]:.0f}..{w['y_range_mm'][1]:.0f}, z {w['z_range_mm'][0]:.0f}..{w['z_range_mm'][1]:.0f} mm")
+    if not any(w["kind"] == "wall" for w in walls):
+        print("wall: none found above the table")
+    # uncropped overviews with a mm grid, for choosing the workspace box
+    ov = {}
+    for name, a in (("overview_top", (0, 1, 2, False, True)),      # from above: right = +X, up = +Y, highest wins
+                    ("overview_front", (1, 2, 0, True, True)),     # from the robot toward +X: right = -Y, farthest wins
+                    ("overview_side", (0, 2, 1, False, False))):   # from -Y: right = +X, up = +Z, nearest (lowest y) wins
+        im, info = overview(pts, rgb, *a)
+        cv2.imwrite(str(out / f"{name}.png"), im)
+        ov[name] = info
+    if args.box is not None:
+        x0, x1, y0, y1, z0, z1 = args.box
+        bb = o3d.geometry.AxisAlignedBoundingBox(np.array([x0, y0, z0], float), np.array([x1, y1, z1], float))
+        o3d.io.write_triangle_mesh(str(out / "workspace_mesh.ply"), mesh.crop(bb))
+        o3d.io.write_point_cloud(str(out / "workspace_cloud.ply"), pc.crop(bb))
+        print(f"workspace box saved: x {x0:g}..{x1:g}, y {y0:g}..{y1:g}, z {z0:g}..{z1:g} mm")
 
     # consistency of the fused map with every photo (independent check of the whole chain)
     tree = cKDTree(pts)
@@ -537,7 +726,7 @@ def main():
         dist, _ = tree.query(w, distance_upper_bound=20)
         per[p["name"]] = float(np.median(dist[np.isfinite(dist)]))
     report["map"] = {"frames_fused": n_fused, "video_frames_skipped": skipped, "points": len(pts),
-                     "triangles": len(mesh.triangles), "voxel_mm": args.voxel, "topdown": td,
+                     "triangles": len(mesh.triangles), "voxel_mm": args.voxel, "topdown": td, "front": fv, "walls": walls, "overviews": ov, "box_mm": args.box,
                      "photo_to_map_median_mm": per,
                      "bounds_mm": {"min": pts.min(0).tolist(), "max": pts.max(0).tolist()}}
     (out / "report.json").write_text(json.dumps(report, indent=1, default=float))

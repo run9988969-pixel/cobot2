@@ -52,3 +52,85 @@ def save_set(folder, images, infos, extra):
     (folder / "frames.json").write_text(json.dumps(meta, indent=1, default=list))
     (folder / "pose.json").write_text(json.dumps(extra, indent=1, default=float))
     return missing
+
+
+COMPRESSED = {"color": "/compressed", "depth_aligned": "/compressedDepth", "depth": "/compressedDepth"}
+
+
+def decompress_array(data, name):
+    """CompressedImage bytes -> numpy: colour JPEG -> BGR uint8, depth PNG (12-byte header) -> uint16."""
+    import cv2
+    raw = np.frombuffer(bytes(data), np.uint8)
+    if name != "color":
+        raw = raw[12:]
+    return cv2.imdecode(raw, cv2.IMREAD_UNCHANGED)
+
+
+def fill_from_bag(session, verbose=True):
+    """Cut the photo images out of the recording: for every snaps/*/ folder, the first compressed colour,
+    aligned depth and depth frame stamped at or after the photo time (pose.json after_ns), plus camera_info.
+    Writes <name>.png and frames.json like save_set, and fixes webcam.json's time difference to the colour frame."""
+    import cv2
+    import rosbag2_py
+    from rclpy.serialization import deserialize_message
+    from sensor_msgs.msg import CameraInfo, CompressedImage
+    session = Path(session)
+    todo = []
+    for f in sorted((session / "snaps").glob("*/pose.json")):
+        meta = json.loads((f.parent / "frames.json").read_text()) if (f.parent / "frames.json").exists() else {}
+        if meta.get("missing", list(STREAMS)):
+            todo.append((f.parent, json.loads(f.read_text())["after_ns"]))
+    if not todo:
+        return
+    img_topic = {STREAMS[n][0] + COMPRESSED[n]: n for n in STREAMS}
+    info_topic = {STREAMS[n][1]: n for n in STREAMS}
+    want = {n: sorted(t for _, t in todo) for n in STREAMS}
+    got = {(str(folder), n): None for folder, _ in todo for n in STREAMS}
+    infos = {}
+    r = rosbag2_py.SequentialReader()
+    r.open(rosbag2_py.StorageOptions(uri=str(session / "bag")), rosbag2_py.ConverterOptions("", ""))
+    r.set_filter(rosbag2_py.StorageFilter(topics=list(img_topic) + list(info_topic)))
+    while r.has_next() and any(v is None for v in got.values()):
+        topic, data, _ = r.read_next()
+        if topic in info_topic:
+            infos.setdefault(info_topic[topic], deserialize_message(data, CameraInfo))
+            continue
+        n = img_topic[topic]
+        m = deserialize_message(data, CompressedImage)
+        t = stamp_ns(m)
+        for folder, after in todo:
+            key = (str(folder), n)
+            if got[key] is None and t >= after:
+                got[key] = m
+    done = 0
+    for folder, after in todo:
+        meta = {}
+        for n in STREAMS:
+            m = got[(str(folder), n)]
+            if m is None:
+                continue
+            img = decompress_array(m.data, n)
+            if img is None:
+                continue
+            cv2.imwrite(str(folder / f"{n}.png"), img)
+            meta[n] = {"stamp_ns": stamp_ns(m), "encoding": "bgr8" if img.ndim == 3 else "16UC1",
+                       "frame_id": m.header.frame_id, "size": [img.shape[1], img.shape[0]], "from": "bag compressed"}
+            if n in infos:
+                meta[n]["camera_info"] = message_to_ordereddict(infos[n])
+        meta["missing"] = sorted(set(STREAMS) - set(k for k in meta if k in STREAMS))
+        (folder / "frames.json").write_text(json.dumps(meta, indent=1, default=list))
+        w = folder / "webcam.json"
+        if w.exists() and "color" in meta:
+            wj = json.loads(w.read_text())
+            wj["minus_color_stamp_ms"] = (wj["arrived_ns"] - meta["color"]["stamp_ns"]) / 1e6
+            w.write_text(json.dumps(wj, indent=1))
+        done += not meta["missing"]
+        if verbose and meta["missing"]:
+            print(f"[photo] {folder.name}: missing {meta['missing']}")
+    if verbose:
+        print(f"[photo] {done}/{len(todo)} photo sets cut from the bag")
+
+
+if __name__ == "__main__":
+    import sys
+    fill_from_bag(sys.argv[1])

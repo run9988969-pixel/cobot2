@@ -48,7 +48,7 @@ import rclpy
 from rclpy.executors import MultiThreadedExecutor
 from rclpy.node import Node
 from rclpy.qos import qos_profile_sensor_data
-from sensor_msgs.msg import CameraInfo, Image, JointState
+from sensor_msgs.msg import CameraInfo, CompressedImage, Image, JointState
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import photo  # noqa: E402
@@ -235,15 +235,110 @@ class Recorder(Node):
             self.marker_file.close()
 
 
+INTRINSICS = Path(__file__).resolve().parent.parent / "camera_intrinsics.json"
+
+
+def find_webcam(spec):
+    """'auto' -> the first capture node whose name has C270 (the user's webcam); a /dev/videoN path; 'none'."""
+    if spec in (None, "", "none"):
+        return None, None
+    names = {}
+    for d in sorted(Path("/sys/class/video4linux").glob("video*"), key=lambda p: int(p.name[5:])):
+        try:
+            names[f"/dev/{d.name}"] = (d / "name").read_text().strip()
+        except OSError:
+            pass
+    if spec != "auto":
+        return spec, names.get(spec, spec)
+    for dev, name in names.items():
+        if "C270" in name:
+            return dev, name            # the first node of a UVC camera is the capture node
+    return None, None
+
+
+class Webcam:
+    """Grabs the user's webcam continuously and keeps about 2 s of frames with their host time, so a photo
+    can take the webcam frame closest to the RealSense frame. Nothing is written unless a photo asks."""
+
+    def __init__(self, dev, name, size=(1280, 720)):
+        import cv2
+        self.cv2, self.dev, self.name = cv2, dev, name
+        self.cap = cv2.VideoCapture(dev, cv2.CAP_V4L2)
+        self.cap.set(cv2.CAP_PROP_FOURCC, cv2.VideoWriter_fourcc(*"MJPG"))
+        self.cap.set(cv2.CAP_PROP_FRAME_WIDTH, size[0])
+        self.cap.set(cv2.CAP_PROP_FRAME_HEIGHT, size[1])
+        self.cap.set(cv2.CAP_PROP_BUFFERSIZE, 1)
+        ok, f = self.cap.read()
+        if not ok:
+            raise RuntimeError(f"webcam {dev} gives no frames")
+        self.size = (f.shape[1], f.shape[0])
+        self.frames = collections.deque(maxlen=60)
+        self.intr = None
+        try:
+            for k, v in json.loads(INTRINSICS.read_text()).items():
+                if name.split(":")[0] in k and list(v["resolution"]) == list(self.size):
+                    self.intr = dict(v, key=k)
+        except (OSError, ValueError):
+            pass
+        self.running = True
+        threading.Thread(target=self.loop, daemon=True).start()
+
+    def loop(self):
+        while self.running:
+            ok, f = self.cap.read()
+            if ok:
+                self.frames.append((time.time_ns(), f))   # host time when the frame arrived
+
+    def save(self, folder, t_ref):
+        """Write the frame closest to t_ref (waits up to 0.3 s for a later frame)."""
+        end = time.time() + 0.3
+        while time.time() < end and not any(t >= t_ref for t, _ in list(self.frames)):
+            time.sleep(0.01)
+        frames = list(self.frames)
+        if not frames:
+            return None
+        t, f = min(frames, key=lambda x: abs(x[0] - t_ref))
+        self.cv2.imwrite(str(Path(folder) / "webcam.png"), f)
+        info = {"device": self.dev, "name": self.name, "size": list(self.size), "arrived_ns": t,
+                "minus_color_stamp_ms": (t - t_ref) / 1e6, "intrinsics": self.intr,
+                "note": "arrived_ns is host time when the frame was read (includes USB/decoding delay)"}
+        (Path(folder) / "webcam.json").write_text(json.dumps(info, indent=1))
+        return info
+
+    def close(self):
+        self.running = False
+        time.sleep(0.1)
+        self.cap.release()
+
+
+def decompress(m, name):
+    """CompressedImage (colour JPEG / depth PNG with a 12-byte header) -> sensor_msgs/Image, or None."""
+    import cv2
+    raw = np.frombuffer(bytes(m.data), np.uint8)
+    if name != "color":
+        raw = raw[12:]
+    img = cv2.imdecode(raw, cv2.IMREAD_UNCHANGED)
+    if img is None:
+        return None
+    out = Image()
+    out.header = m.header
+    out.height, out.width = img.shape[:2]
+    out.encoding = "bgr8" if img.ndim == 3 else "16UC1"
+    out.step = int(img.strides[0])
+    out.data = img.tobytes()
+    return out
+
+
 class Photographer(Node):
     """Saves a still photo set (raw color, aligned depth, depth as lossless PNG) whenever the robot stands still.
 
     Triggers: a scan_sweep 'arrived' marker, the robot becoming still after moving (from /dsr01/joint_states,
     so it also works with the pendant), or typing p + Enter. After each set it publishes a 'photo_done' marker."""
 
-    def __init__(self, session, joint_topic, delay, still_s, auto):
+    def __init__(self, session, joint_topic, delay, still_s, auto, webcam=None, webcam_when="look"):
         super().__init__("scan_photographer")
         self.session, self.delay, self.still_s, self.auto = session, delay, still_s, auto
+        self.webcam, self.webcam_when = webcam, webcam_when
         self.frames = {n: collections.deque(maxlen=12) for n in photo.STREAMS}
         self.infos = {}
         self.joints = collections.deque(maxlen=600)          # (stamp_ns, positions rad), about 6 s at 100 Hz
@@ -253,10 +348,9 @@ class Photographer(Node):
         self.count = 0
         self.last_move_ns, self.travel = 0, 0.0             # travel = joint motion since the last photo (rad)
         self.marker_pub = self.create_publisher(String, "/scan_log/marker", 50)
-        for name, (img_t, info_t) in photo.STREAMS.items():
-            self.create_subscription(Image, img_t, lambda m, n=name: self.frames[n].append(m), qos_profile_sensor_data)
-            self.create_subscription(CameraInfo, info_t, lambda m, n=name: self.infos.__setitem__(n, m),
-                                     qos_profile_sensor_data)
+        # No image subscriptions here: the photo images are cut from the bag's compressed frames after the
+        # recording (photo.fill_from_bag). A second subscriber to a camera topic makes CycloneDDS send it by
+        # multicast on the robot network (enp3s0), which flooded it and cut the robot controller's heartbeat.
         self.create_subscription(JointState, joint_topic, self.on_joints, 200)
         self.create_subscription(String, "/scan_log/marker", self.on_marker, 50)
         self.create_timer(0.1, self.check_still)
@@ -286,6 +380,8 @@ class Photographer(Node):
         if ev.get("source") == "scan_sweep" and ev.get("event") == "arrived":
             self.travel = 0.0                                   # this stop is handled here, not by auto
             self.request(ev["t_ns"] + int(self.delay * 1e9), f"{ev.get('label', 'pose')}", "sweep", ev)
+        elif ev.get("source") == "scan_sweep" and ev.get("event") == "extra_photo":
+            self.request(ev["t_ns"], f"{ev.get('label', 'extra')}", "sweep", ev)
 
     def check_still(self):
         if not self.auto or not self.last_move_ns:
@@ -312,18 +408,8 @@ class Photographer(Node):
             after_ns, label, trigger, marker = self.queue.popleft()
             while time.time_ns() < after_ns:
                 time.sleep(0.01)
-            end = time.time() + 3.0
-            pick = {}
-            while time.time() < end and len(pick) < len(self.frames):
-                for n, dq in self.frames.items():
-                    if n not in pick:
-                        for m in list(dq):
-                            if photo.stamp_ns(m) >= after_ns:
-                                pick[n] = m
-                                break
-                time.sleep(0.02)
-            stamps = [photo.stamp_ns(m) for m in pick.values()]
-            t_last = max(stamps) if stamps else time.time_ns()
+            time.sleep(0.3)                  # joints a little after the photo time, for the stillness check
+            t_last = after_ns + int(0.3e9)
             sel, (t_near, q_near) = self.joints_between(after_ns - int(0.2e9), t_last)
             change = float(np.degrees(np.ptp(np.array(sel), axis=0).max())) if len(sel) > 1 else None
             k = self.count
@@ -336,8 +422,15 @@ class Photographer(Node):
                      "joints_stamp_ns": t_near,
                      "joint_change_during_photo_deg": change,
                      "still": change is not None and change < 0.05,
-                     "sweep_marker": marker}
-            missing = photo.save_set(folder, pick, {n: self.infos[n] for n in pick if n in self.infos}, extra)
+                     "sweep_marker": marker,
+                     "images": "cut from the bag's compressed frames after the recording (photo.fill_from_bag)"}
+            photo.save_set(folder, {}, {}, extra)
+            missing = []
+            if self.webcam is not None and (self.webcam_when == "all" or label.startswith("look")
+                                            or trigger == "keyboard"):
+                w = self.webcam.save(folder, after_ns)
+                if w is None:
+                    missing = missing + ["webcam"]
             done = {"source": "scan_record", "event": "photo_done", "k": k, "label": label, "trigger": trigger,
                     "folder": folder.name, "missing": missing, "still": extra["still"], "t_ns": time.time_ns(),
                     "sweep_k": marker.get("k") if marker else None}
@@ -385,6 +478,9 @@ def main():
     ap.add_argument("--camera-arg", action="append", default=[], help="extra rs_launch.py arg, e.g. camera_namespace:=")
     ap.add_argument("--duration", type=float, default=0, help="stop after N seconds (0 = until q / Ctrl+C)")
     ap.add_argument("--no-photos", action="store_true", help="do not save still photos")
+    ap.add_argument("--webcam", default="auto", help="user's webcam for photos: auto (C270), /dev/videoN or none")
+    ap.add_argument("--webcam-when", choices=["look", "all"], default="look",
+                    help="save a webcam frame with look photos and manual photos (default) or with every photo")
     ap.add_argument("--no-auto-photo", action="store_true", help="photos only on sweep markers or p + Enter")
     ap.add_argument("--photo-delay", type=float, default=0.3, help="seconds after the robot stops before the photo")
     ap.add_argument("--still", type=float, default=0.5, help="seconds without joint motion = robot stopped (auto)")
@@ -414,7 +510,20 @@ def main():
     executor.add_node(node)
     shooter = None
     if not args.no_photos:
-        shooter = Photographer(session, args.joint_topic, args.photo_delay, args.still, not args.no_auto_photo)
+        webcam = None
+        dev, wname = find_webcam(args.webcam)
+        if dev:
+            try:
+                webcam = Webcam(dev, wname)
+                print(f"[scan] webcam {dev} ({wname}) {webcam.size[0]}x{webcam.size[1]}, "
+                      f"frames saved with {'every photo' if args.webcam_when == 'all' else 'look and manual photos'}"
+                      + ("" if webcam.intr else "  (no intrinsics in camera_intrinsics.json for this size)"), flush=True)
+            except Exception as e:  # noqa: BLE001
+                print(f"[scan] webcam {dev} not used: {e}", flush=True)
+        elif args.webcam == "auto":
+            print("[scan] no C270 webcam found; photos without webcam frames", flush=True)
+        shooter = Photographer(session, args.joint_topic, args.photo_delay, args.still, not args.no_auto_photo,
+                               webcam, args.webcam_when)
         executor.add_node(shooter)
     spin = threading.Thread(target=executor.spin, daemon=True)
     spin.start()
@@ -535,9 +644,16 @@ def main():
     executor.shutdown(timeout_sec=2)
     node.destroy_node()
     if shooter:
+        if shooter.webcam is not None:
+            shooter.webcam.close()
         shooter.destroy_node()
     rclpy.shutdown()
 
+    if shooter and shooter.done:
+        try:
+            photo.fill_from_bag(session)
+        except Exception as e:  # noqa: BLE001
+            print(f"[scan] could not cut the photos from the bag ({e}): run python3 robot_scan/photo.py {session}")
     meta.update({"t_start_ns": t_start, "t_stop_ns": t_stop, "seconds": round(seconds, 2),
                  "poll_stats": stats, "graph_after": after,
                  "photos": shooter.done if shooter else None,

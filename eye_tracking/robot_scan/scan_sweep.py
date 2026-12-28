@@ -18,7 +18,14 @@ Order (each returns to the start orientation before the next axis):
     tilt about tool Y  +TILT, -TILT, 0
     diagonals          4 directions at TILT, back to 0 between them
     turn about tool Z  +SPIN, -SPIN, 0
+  with --wall (then, about the same pivot, in the BASE frame):
+    tilt toward the wall (--wall-dir, 0 = +X) by each of --wall-tilts (30, 45, 60),
+    at each tilt turn sideways by --wall-yaws (-25, 0, +25), snake order,
+    back through the smaller tilts to the start.
+    70 deg toward +X put J5 at 4.8 deg (wrist singularity) in an offline check, so 60 is the default top.
 
+    python3 robot_scan/scan_sweep.py --wall --check     # empty table + wall: check only
+    python3 robot_scan/scan_sweep.py --wall --note "empty table + wall"
     python3 robot_scan/scan_sweep.py --check            # compute + check only, no motion
     python3 robot_scan/scan_sweep.py                    # record + move to the end + print the result
     python3 robot_scan/scan_sweep.py --tilt 15 --spin 45 --pivot-back 105 --step
@@ -47,8 +54,8 @@ from std_msgs.msg import String
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import photo  # noqa: E402
 from dsr_msgs2.srv import (CheckMotion, GetCurrentPosj, GetCurrentPosx, GetCurrentSolutionSpace,
-                           GetCurrentTcp, GetRobotMode, GetRobotState, GetToolForce, Ikin, MoveLine,
-                           MoveStop)
+                           GetCurrentTcp, GetRobotMode, GetRobotState, GetToolForce, Fkin, Ikin, MoveJoint,
+                           MoveLine, MoveStop)
 
 PREFIX = "/dsr01/dsr_controller2/"
 HERE = Path(__file__).resolve().parent
@@ -56,6 +63,8 @@ SCANS = HERE.parent / "scans"
 TCP_NAME = "GripperDA_v2"            # same as the team's pick_lift.py
 TCP_LENGTH = 210.0                   # flange -> TCP along tool Z (mm), estimated; set from the pendant
 CALIBRATION = Path.home() / "cobot2_ws/src/cobot2/robot_control/resource/T_gripper2camera.npy"
+# camera position used only for the safety checks; the refined mount (build_map.py) is ~50 mm closer to the TCP
+REFINED = SCANS / "20261224_210933_sweep/map/T_tcp_camera_refined.npy"
 AREA_X, AREA_Y = (200, 650), (-350, 350)   # same work area as pick_lift.py (TCP position, mm)
 JOINT_LIMIT = [360, 360, 150, 360, 360, 360]  # M0609 URDF limits (deg)
 JOINT_MARGIN = 15                    # stay this far from limits (deg)
@@ -94,8 +103,8 @@ class Robot:
                  GetToolForce: "aux_control/get_tool_force", GetCurrentTcp: "tcp/get_current_tcp",
                  GetRobotMode: "system/get_robot_mode", GetRobotState: "system/get_robot_state",
                  GetCurrentSolutionSpace: "aux_control/get_current_solution_space",
-                 Ikin: "motion/ikin", CheckMotion: "motion/check_motion",
-                 MoveLine: "motion/move_line", MoveStop: "motion/move_stop"}
+                 Ikin: "motion/ikin", Fkin: "motion/fkin", CheckMotion: "motion/check_motion",
+                 MoveLine: "motion/move_line", MoveJoint: "motion/move_joint", MoveStop: "motion/move_stop"}
         self.services = {t: self.node.create_client(t, PREFIX + n) for t, n in names.items()}
         self.moving = False
         self.events = None          # file for marker events (set in main)
@@ -149,6 +158,9 @@ class Robot:
     def ikin(self, pose, sol):
         return list(self.call(Ikin, pos=[float(v) for v in pose], sol_space=int(sol), ref=0).conv_posj)
 
+    def fkin(self, joints):
+        return list(self.call(Fkin, pos=[float(v) for v in joints], ref=0).conv_posx)
+
     def check_ready(self):
         others = {"robot_control_node", "pick_and_place", "pick_lift"} & set(self.node.get_node_names())
         if others:
@@ -188,16 +200,23 @@ class Robot:
                     return e
         return None
 
-    def move(self, target, lin, ang):
-        """move_line to target and watch state, force and arrival (one call at a time)."""
+    def move(self, target, lin, ang, joints=None, jvel=10.0):
+        """move_line (or move_joint when joints are given) to target and watch state, force and
+        arrival (one call at a time). Either way arrival is judged on the TCP pose."""
         base_force = self.force()
         start = self.posx()
         far, turn = pose_gap(start, target)
-        limit = time.time() + max(far / lin, turn / ang) * 2 + 15
         self.moving = True
-        self.call(MoveLine, pos=[float(v) for v in target], vel=[float(lin), float(ang)],
-                  acc=[float(lin), float(ang)], time=0.0, radius=0.0, ref=0, mode=0,
-                  blend_type=0, sync_type=1)
+        if joints is None:
+            limit = time.time() + max(far / lin, turn / ang) * 2 + 15
+            self.call(MoveLine, pos=[float(v) for v in target], vel=[float(lin), float(ang)],
+                      acc=[float(lin), float(ang)], time=0.0, radius=0.0, ref=0, mode=0,
+                      blend_type=0, sync_type=1)
+        else:
+            swing = float(np.max(np.abs(np.array(joints) - np.array(self.posj()))))
+            limit = time.time() + swing / jvel * 2 + 15
+            self.call(MoveJoint, pos=[float(v) for v in joints], vel=float(jvel), acc=float(jvel),
+                      time=0.0, radius=0.0, mode=0, blend_type=0, sync_type=1)
         begin = quiet = time.time()
         last = start
         while True:
@@ -241,6 +260,100 @@ def sweep_rotations(tilt, spin):
     return out
 
 
+def wall_rotations(tilts, yaws, direction):
+    """Rotations (BASE frame, about the pivot) that turn the downward camera toward a wall.
+
+    A tilt of t degrees toward base heading h (0 = +X) is a rotation about the horizontal axis
+    (sin h, -cos h, 0). Rows are visited as a snake so neighbouring poses differ by one step,
+    and the way back goes through the smaller tilts, because move_line keeps the pivot fixed only
+    at the end points of a move.
+    """
+    out = []
+    for i, t in enumerate(tilts):
+        row = yaws if i % 2 == 0 else yaws[::-1]
+        for y in row:
+            h = math.radians(direction + y)
+            axis = np.array([math.sin(h), -math.cos(h), 0.0])
+            out.append((f"wall {t:g} @ {y:+g}", Rotation.from_rotvec(axis * math.radians(t))))
+    for t in tilts[-2::-1]:
+        h = math.radians(direction)
+        out.append((f"wall back {t:g}", Rotation.from_rotvec(np.array([math.sin(h), -math.cos(h), 0.0]) * math.radians(t))))
+    out.append(("back to start", Rotation.identity()))
+    return out
+
+
+def fill_rotations(args):
+    """Base-frame tilts about the pivot that look back beside the robot base (-Y) and at the +Y corner,
+    the table parts the downward sweep never sees. Same construction as the wall rows."""
+    out = [(lab.replace("wall", "fill"), rot) for lab, rot in
+           wall_rotations(args.fill_tilts, args.fill_yaws, args.fill_dir)]
+    out += [(lab.replace("wall", "fill +Y"), rot) for lab, rot in wall_rotations([args.fill_plus_y], [0.0], 90.0)
+            if lab.startswith("wall")]
+    out.append(("back to start", Rotation.identity()))
+    return out
+
+
+def look_joints(args):
+    """Joint targets with the arm raised and the camera facing forward (about 80 cm above the table,
+    pitched -11 deg). J1 sets the heading; J5 stays at 70 deg, far from the wrist singularity."""
+    j2, j3, j5 = args.look_arm
+    out = [(f"look {h:+g}", [h, j2, j3, 0.0, j5, 0.0]) for h in args.look_heads]
+    if args.user_pose:
+        out.append(("look user", list(args.user_pose)))
+    return out
+
+
+def base_tilt(tilt, heading):
+    """Base-frame rotation about the pivot tilting the downward camera by `tilt` toward `heading` (deg)."""
+    h = math.radians(heading)
+    return Rotation.from_rotvec(np.array([math.sin(h), -math.cos(h), 0.0]) * math.radians(tilt))
+
+
+def quick_steps(args):
+    """A short set chosen from the photos of two full scans (20261228_075521 and _082620): the 12 photo
+    poses below cover 99% of the table and wall cells all 44 poses saw. Rows with photo=False are only
+    transitions (no photo, short hold). (group, label, rotation or joints, photo)"""
+    I = Rotation.identity()
+    d = 15.0 / math.sqrt(2)
+    j2, j3, j5 = args.look_arm
+    steps = [("table", f"diagonal {-d:+.1f}/{d:+.1f}", Rotation.from_euler("xy", [-d, d], degrees=True), True),
+             ("table", "tilt y +15", Rotation.from_euler("y", 15, degrees=True), True),
+             ("table", "back to start", I, False)]
+    fd = args.fill_dir
+    steps += [("fill", "fill 35 @ -30", base_tilt(35, fd - 30), True),
+              ("fill", "fill 35 @ +0", base_tilt(35, fd), True),
+              ("fill", "fill 35 @ +30", base_tilt(35, fd + 30), True),
+              ("fill", "fill 50 @ +30", base_tilt(50, fd + 30), True),
+              ("fill", "back to start", I, False),
+              ("fill", "fill +Y 30", base_tilt(args.fill_plus_y, 90.0), True),
+              ("fill", "back to start", I, False)]
+    wd = args.wall_dir
+    steps += [("wall", "wall 30 @ +25", base_tilt(30, wd + 25), False),
+              ("wall", "wall 45 @ +25", base_tilt(45, wd + 25), False),
+              ("wall", "wall 60 @ +25", base_tilt(60, wd + 25), True),
+              ("wall", "wall 45 @ +0", base_tilt(45, wd), False),     # a direct +25 -> -25 move dips to z 144
+              ("wall", "wall 60 @ -25", base_tilt(60, wd - 25), True),
+              ("wall", "wall 45 @ +0", base_tilt(45, wd), False),
+              ("wall", "wall 30 @ +0", base_tilt(30, wd), False),
+              ("wall", "back to start", I, False)]
+    steps += [("look", "look +20", [20.0, j2, j3, 0.0, j5, 0.0], True),
+              ("look", "look -10", [-10.0, j2, j3, 0.0, j5, 0.0], True)]
+    if args.user_pose:
+        steps.append(("look", "look user", list(args.user_pose), True))
+    return steps
+
+
+def fast_steps(args):
+    """Per-session check in about 30 s: one high pose that sees almost the whole table and the whole wall,
+    one pose that sees the table beside the base on the -Y side, and the user / webcam pose. Chosen offline
+    (URDF + 1280x720 colour view): together about 100 % of the table and wall. Joint targets only."""
+    steps = [("look", "overview", list(args.overview_pose), True),
+             ("look", "overview -Y", list(args.overview_side_pose), True)]
+    if args.user_pose:
+        steps.append(("look", "look user", list(args.user_pose), True))
+    return steps
+
+
 def plan(robot, args):
     now = robot.posx()
     T0 = pose_matrix(now)
@@ -251,7 +364,8 @@ def plan(robot, args):
     pivot_local = np.array([0, 0, -args.pivot_back, 1.0])
     pivot = T0 @ pivot_local
     flange_local = np.array([0, 0, -args.tcp_length, 1.0])
-    cam = np.load(CALIBRATION, allow_pickle=False) if CALIBRATION.is_file() else None
+    cam_file = REFINED if REFINED.is_file() else CALIBRATION
+    cam = np.load(cam_file, allow_pickle=False) if cam_file.is_file() else None
     cam_local = cam[:, 3] if cam is not None else None
 
     def points(T):
@@ -262,23 +376,55 @@ def plan(robot, args):
 
     start_pts = points(T0)
     rows, problems = [], []
-    for label, rot in sweep_rotations(args.tilt, args.spin):
-        R = T0[:3, :3] @ rot.as_matrix()
-        T = np.eye(4)
-        T[:3, :3] = R
-        T[:3, 3] = pivot[:3] - R @ pivot_local[:3]
+    prev_j = list(j0)
+    if args.fast:
+        steps = fast_steps(args)
+    elif args.quick:
+        steps = quick_steps(args)
+    else:
+        steps = [("table", label, rot, True) for label, rot in sweep_rotations(args.tilt, args.spin)]
+        if args.fill:
+            steps += [("fill", label, rot, True) for label, rot in fill_rotations(args)]
+        if args.wall:
+            steps += [("wall", label, rot, True)
+                      for label, rot in wall_rotations(args.wall_tilts, args.wall_yaws, args.wall_dir)]
+        if args.look:
+            steps += [("look", label, q, True) for label, q in look_joints(args)]
+    if any(g == "look" for g, *_ in steps):
+        steps.append(("look", "back to start", list(j0), False))
+    for group, label, rot, take_photo in steps:
+        given = None
+        if group == "look":
+            # joint targets: the pose comes from the controller's forward kinematics, no IK needed
+            given = [float(v) for v in rot]
+            T = pose_matrix(robot.fkin(given))
+        else:
+            # table rows turn in the tool frame, fill/wall rows in the base frame (all about the pivot)
+            R = T0[:3, :3] @ rot.as_matrix() if group == "table" else rot.as_matrix() @ T0[:3, :3]
+            T = np.eye(4)
+            T[:3, :3] = R
+            T[:3, 3] = pivot[:3] - R @ pivot_local[:3]
         pose = matrix_pose(T)
         pts = points(T)
         bad = []
-        if not (AREA_X[0] < pose[0] < AREA_X[1] and AREA_Y[0] < pose[1] < AREA_Y[1]):
+        if group != "look" and not (AREA_X[0] < pose[0] < AREA_X[1] and AREA_Y[0] < pose[1] < AREA_Y[1]):
             bad.append("TCP outside work area")
         for name, p in pts.items():
-            if p[2] < start_pts[name][2] - args.max_drop:
+            if group == "table" and p[2] < start_pts[name][2] - args.max_drop:
                 bad.append(f"{name} drops {start_pts[name][2] - p[2]:.0f} mm")
-        try:
-            j = robot.ikin(pose, sol)
-        except Stop as e:
-            j, bad = None, bad + [f"no IK solution ({e})"]
+            if p[2] < args.min_z:
+                bad.append(f"{name} at z {p[2]:.0f} mm (min {args.min_z:g})")
+            if args.wall_x is not None and p[0] > args.wall_x - args.wall_clear:
+                bad.append(f"{name} at x {p[0]:.0f} mm, closer than {args.wall_clear:g} mm to the wall")
+            if args.keep_y is not None and p[1] < args.keep_y:
+                bad.append(f"{name} at y {p[1]:.0f} mm, past --keep-y {args.keep_y:g} (user side)")
+        if given is not None:
+            j = given
+        else:
+            try:
+                j = robot.ikin(pose, sol)
+            except Stop as e:
+                j, bad = None, bad + [f"no IK solution ({e})"]
         if j is not None:
             for i, (q, q0) in enumerate(zip(j, j0)):
                 if abs(q) > JOINT_LIMIT[i] - JOINT_MARGIN:
@@ -287,21 +433,130 @@ def plan(robot, args):
                     bad.append(f"J{i + 1} changes {q - q0:+.0f} deg")
             if abs(j[4]) < J5_MIN:
                 bad.append(f"J5 {j[4]:.1f} near wrist singularity")
+        joint_move = group == "look" or (group in ("wall", "fill") and not args.wall_line)
+        along = list(pts.values())
+        if joint_move and j is not None:
+            # a joint move follows a curve in space: check points along it with the controller's FK
+            for f in np.linspace(0, 1, args.path_checks + 2)[1:-1]:
+                q = [a + (b - a) * f for a, b in zip(prev_j, j)]
+                mid = points(pose_matrix(robot.fkin(q)))
+                along += list(mid.values())
+                for name, m in mid.items():
+                    if m[2] < args.min_z:
+                        bad.append(f"path: {name} at z {m[2]:.0f} mm")
+                    if args.wall_x is not None and m[0] > args.wall_x - args.wall_clear:
+                        bad.append(f"path: {name} at x {m[0]:.0f} mm")
+                    if args.keep_y is not None and m[1] < args.keep_y:
+                        bad.append(f"path: {name} at y {m[1]:.0f} mm (user side)")
+        if j is not None:
+            prev_j = list(j)
         move = {k: float(np.linalg.norm(pts[k] - start_pts[k])) for k in pts}
-        rows.append(dict(label=label, pose=pose, joints=j, swing=move, problems=bad))
+        bad = list(dict.fromkeys(bad))                                # same warning once per row
+        rows.append(dict(group=group, label=label, pose=pose, joints=j, swing=move, problems=bad,
+                         joint_move=joint_move, photo=take_photo,
+                         lowest_z=float(min(q[2] for q in along)), max_x=float(max(q[0] for q in along))))
         problems += [f"{label}: {b}" for b in bad]
-    return dict(start=now, start_joints=j0, sol_space=sol, pivot=list(pivot[:3]), rows=rows, problems=problems)
+    return dict(start=now, start_joints=j0, sol_space=sol, pivot=list(pivot[:3]), rows=rows, problems=problems,
+                camera_mount=str(cam_file))
+
+
+def return_after_stop(robot, args, session):
+    """After a STOP: joint move back to this sweep's start pose (same checks as --go-start, 3 s countdown so the
+    person at the emergency stop can cancel). If the robot does not answer, say how to do it by hand."""
+    for attempt in range(3):
+        try:
+            now = robot.posj()
+            break
+        except Stop:
+            print(f"robot not answering, retry in 3 s ({attempt + 1}/3)")
+            time.sleep(3.0)
+    else:
+        print("the robot does not answer: when it is back, run "
+              "python3 robot_scan/scan_sweep.py --go-start last --check, then without --check (or use the pendant)")
+        return
+    start_j = json.loads((session / "sweep_plan.json").read_text())["start_joints"]
+    if np.max(np.abs(np.array(now) - np.array(start_j))) < 0.5:
+        print("still at the start pose: nothing to return")
+        return
+    print("\nreturning to the start pose (Ctrl+C to cancel)")
+    saved = args.go_start
+    args.go_start = str(session)
+    try:
+        go_start(robot, args, session)
+        print("back at the start pose")
+    except (Stop, KeyboardInterrupt) as e:
+        halt(robot)
+        print(f"did not return ({e}): use python3 robot_scan/scan_sweep.py --go-start last, or the pendant")
+    finally:
+        args.go_start = saved
+
+
+def go_start(robot, args, session):
+    """Joint move back to the start pose of an earlier sweep (e.g. after a STOP left the robot tilted)."""
+    if args.go_start == "last":
+        plans = sorted(f for f in SCANS.glob("*_sweep/sweep_plan.json") if f.parent != session)
+        if not plans:
+            raise Stop("no earlier sweep_plan.json under scans/")
+        src = plans[-1]
+    else:
+        src = Path(args.go_start)
+        src = src / "sweep_plan.json" if src.is_dir() else src
+    old = json.loads(src.read_text())
+    target_j, target = old["start_joints"], old["start"]
+    now_j = robot.posj()
+    cam_file = REFINED if REFINED.is_file() else CALIBRATION
+    cam = np.load(cam_file, allow_pickle=False) if cam_file.is_file() else None
+    local = {"tip": np.array([0, 0, 0, 1.0]), "flange": np.array([0, 0, -args.tcp_length, 1.0])}
+    if cam is not None:
+        local["camera"] = cam[:, 3]
+    print(f"go back to the start pose of {src.parent.name}")
+    print(f"  now    joints {np.round(now_j, 1).tolist()}")
+    print(f"  target joints {np.round(target_j, 1).tolist()}  TCP {np.round(target, 1).tolist()}")
+    bad, low, far = [], 1e9, -1e9
+    for f in np.linspace(0, 1, 17):
+        q = [a + (b - a) * f for a, b in zip(now_j, target_j)]
+        T = pose_matrix(robot.fkin(q))
+        for name, v in local.items():
+            pt = (T @ v)[:3]
+            low, far = min(low, pt[2]), max(far, pt[0])
+            if pt[2] < args.min_z:
+                bad.append(f"{name} at z {pt[2]:.0f} mm on the way")
+            if args.wall_x is not None and pt[0] > args.wall_x - args.wall_clear:
+                bad.append(f"{name} at x {pt[0]:.0f} mm on the way")
+    swing = float(np.max(np.abs(np.array(target_j) - np.array(now_j))))
+    print(f"  largest joint change {swing:.1f} deg ({swing / args.jvel:.0f} s at {args.jvel:g} deg/s); "
+          f"on the way lowest point {low:.0f} mm, furthest +X {far:.0f} mm")
+    bad = list(dict.fromkeys(bad))
+    if bad:
+        raise Stop("; ".join(bad) + ". Nothing moved; use the pendant")
+    if args.check:
+        print("check only: the robot did not move.")
+        return
+    for t in range(int(math.ceil(args.countdown)), 0, -1):
+        print(f"moving in {t} s  (Ctrl+C to cancel, hold the emergency stop)")
+        time.sleep(1.0)
+    robot.mark(event="go_start", target=target, joints=target_j, source_plan=str(src))
+    robot.move(target, args.lin, args.ang, joints=target_j, jvel=args.jvel)
+    gap = pose_gap(robot.posx(), target)
+    print(f"back at the start pose ({gap[0]:.1f} mm, {gap[1]:.2f} deg)")
 
 
 def show(p, args):
     print(f"start TCP {np.round(p['start'], 1).tolist()}  pivot {np.round(p['pivot'], 1).tolist()} "
           f"({args.pivot_back:g} mm behind TCP)")
-    print(f"{'step':24s} {'tip mm':>7s} {'camera mm':>9s} {'flange mm':>9s}  joints (deg)")
+    print(f"camera position for the checks from {p.get('camera_mount')}")
+    print("move: L = move_line (TCP straight), J = move_joint (fill, wall and look rows; avoids the controller's singularity stop);")
+    print("      low z / max x of J rows include points along the joint path")
+    print(f"{'step':22s} m {'tip mm':>7s} {'camera mm':>9s} {'flange mm':>9s} {'low z':>6s} {'max x':>6s}  joints (deg)")
     for r in p["rows"]:
         s = r["swing"]
         j = " ".join(f"{q:6.1f}" for q in r["joints"]) if r["joints"] else "-"
         flag = "  <- " + "; ".join(r["problems"]) if r["problems"] else ""
-        print(f"{r['label']:24s} {s['tip']:7.0f} {s.get('camera', float('nan')):9.0f} {s['flange']:9.0f}  {j}{flag}")
+        name = r['label'] + ("" if r.get("photo", True) else " (pass)")
+        print(f"{name:22s} {'J' if r.get('joint_move') else 'L'} {s['tip']:7.0f} {s.get('camera', float('nan')):9.0f} {s['flange']:9.0f} "
+              f"{r['lowest_z']:6.0f} {r['max_x']:6.0f}  {j}{flag}")
+    print(f"furthest point toward +X: {max(r['max_x'] for r in p['rows']):.0f} mm, lowest point: "
+          f"{min(r['lowest_z'] for r in p['rows']):.0f} mm (the wall must be further than that)")
 
 
 class Tee:
@@ -363,11 +618,36 @@ def stop_recorder(proc):
         print("recorder terminated")
 
 
+def make_mosaic(session):
+    """Stitched table / wall pictures from the still photos (photo_mosaic.py, a few seconds)."""
+    py = HERE.parent / ".venv-map" / "bin" / "python"
+    if not py.exists() or not (session / "snaps").is_dir():
+        print("(no mosaic: .venv-map or photos missing)")
+        return
+    print("\nmaking table / wall pictures ...")
+    r = subprocess.run([str(py), str(HERE / "photo_mosaic.py"), str(session)], capture_output=True, text=True)
+    for line in (r.stdout + r.stderr).splitlines():
+        if "Warning" not in line and line.strip():
+            print("  " + line)
+    if (session / "mosaic" / "table.png").exists():
+        print(f"  table picture: {session / 'mosaic' / 'table.png'}")
+    if (session / "mosaic" / "wall.png").exists():
+        print(f"  wall picture:  {session / 'mosaic' / 'wall.png'}")
+    py2 = HERE.parent / ".venv" / "bin" / "python"           # mediapipe lives in the eye-tracking venv
+    if py2.exists() and any((session / "snaps").glob("*/webcam.png")):
+        print("\nfinding the webcam pose from the face (webcam_calib.py) ...")
+        r = subprocess.run([str(py2), str(HERE / "webcam_calib.py"), str(session)], capture_output=True, text=True)
+        keep = ("webcam", "landmark", "eyes", "direction", "saved", "face", "free PnP", "skipped", "no ")
+        for line in (r.stdout + r.stderr).splitlines():
+            if line.strip() and any(k in line for k in keep) and "inference_feedback" not in line:
+                print("  " + line.strip())
+
+
 def summary(session, p):
     """Short result printed at the end: motion accuracy and what the recording holds."""
     print("\n===== result =====")
     ev = [json.loads(l) for l in (session / "sweep_events.jsonl").read_text().splitlines() if l.strip()]
-    arrived = [e for e in ev if e.get("event") == "arrived"]
+    arrived = [e for e in ev if e.get("event") in ("arrived", "passed")]      # passed = transition, no photo
     if arrived:
         errs = [pose_gap(e["posx"], p["rows"][e["k"]]["pose"]) for e in arrived]
         print(f"poses reached {len(arrived)}/{len(p['rows'])}, max error {max(x[0] for x in errs):.2f} mm "
@@ -395,7 +675,54 @@ def main():
     ap.add_argument("--spin", type=float, default=45.0, help="turn about tool Z (deg)")
     ap.add_argument("--pivot-back", type=float, default=105.0, help="pivot distance behind the TCP (mm)")
     ap.add_argument("--tcp-length", type=float, default=TCP_LENGTH, help="flange to TCP along tool Z (mm)")
-    ap.add_argument("--max-drop", type=float, default=30.0, help="max mm any point may go below its start height")
+    ap.add_argument("--max-drop", type=float, default=30.0, help="table rows: max mm any point may go below its start height")
+    ap.add_argument("--min-z", type=float, default=80.0, help="every point (tip, flange, camera) stays above this z (mm)")
+    ap.add_argument("--wall", action="store_true", help="add poses that turn the camera toward the wall")
+    ap.add_argument("--wall-dir", type=float, default=0.0, help="wall heading in the base frame (deg, 0 = +X)")
+    ap.add_argument("--wall-tilts", type=lambda v: [float(x) for x in v.split(",")], default=[30.0, 45.0, 60.0],
+                    help="tilts toward the wall (deg from straight down), comma separated")
+    ap.add_argument("--wall-yaws", type=lambda v: [float(x) for x in v.split(",")], default=[-25.0, 0.0, 25.0],
+                    help="sideways headings around --wall-dir (deg), comma separated")
+    ap.add_argument("--wall-x", type=float, default=None, help="wall position along +X (mm) if known, for a clearance check")
+    ap.add_argument("--wall-clear", type=float, default=100.0, help="clearance to keep from --wall-x (mm)")
+    ap.add_argument("--jvel", type=float, default=10.0, help="joint speed and acceleration for wall rows (deg/s)")
+    ap.add_argument("--wall-line", action="store_true",
+                    help="wall rows with move_line like the table rows (the controller stopped one at J5 ~40 deg)")
+    ap.add_argument("--fill", action="store_true",
+                    help="add poses that look back beside the robot base (-Y) and at the +Y corner of the table")
+    ap.add_argument("--fill-dir", type=float, default=-120.0, help="fill tilt heading (deg, -90 = -Y)")
+    ap.add_argument("--fill-tilts", type=lambda v: [float(x) for x in v.split(",")], default=[35.0, 50.0])
+    ap.add_argument("--fill-yaws", type=lambda v: [float(x) for x in v.split(",")], default=[-30.0, 0.0, 30.0])
+    ap.add_argument("--fill-plus-y", type=float, default=30.0, help="one tilt toward +Y for the far corner (deg)")
+    ap.add_argument("--look", action="store_true",
+                    help="add raised-arm poses with the camera facing forward (wall top, person, webcam)")
+    ap.add_argument("--look-heads", type=lambda v: [float(x) for x in v.split(",")], default=[20.0, -10.0, -40.0],
+                    help="J1 angles for the look poses (deg; negative = toward -Y, the user's side)")
+    ap.add_argument("--look-arm", type=lambda v: [float(x) for x in v.split(",")], default=[-10.0, 40.0, 70.0],
+                    metavar="J2,J3,J5", help="arm shape for the look poses (deg)")
+    ap.add_argument("--user-pose", type=lambda v: [float(x) for x in v.split(",")] if v else None,
+                    default=[-48.0, -20.0, 40.0, 0.0, 90.0, 0.0], metavar="J1..J6",
+                    help="look pose toward the webcam and the user (deg); '' to leave it out")
+    ap.add_argument("--user-photos", type=int, default=3, help="photo pairs taken at the look user pose")
+    ap.add_argument("--user-gap", type=float, default=0.7, help="seconds between those photos")
+    ap.add_argument("--keep-y", type=float, default=-300.0,
+                    help="no checked point (tip, flange, camera, along joint paths) may go below this y (mm): "
+                         "keeps the arm away from the user on the -Y side")
+    ap.add_argument("--full", action="store_true", help="same as --fill --wall --look")
+    ap.add_argument("--quick", action="store_true",
+                    help="short set: 12 photo poses (+2 extra of the user) instead of 44, about the same coverage")
+    ap.add_argument("--fast", action="store_true",
+                    help="per-session check, about 30 s: 2 table/wall poses + the user pose (joint moves)")
+    ap.add_argument("--overview-pose", type=float, nargs=6, default=[0.0, -35.0, 30.0, 0.0, 130.0, 0.0],
+                    metavar="J1..J6", help="--fast: high pose looking forward and down at the table and wall")
+    ap.add_argument("--overview-side-pose", type=float, nargs=6, default=[-60.0, -40.0, 80.0, 0.0, 130.0, 0.0],
+                    metavar="J1..J6", help="--fast: pose that sees the table beside the base on the -Y side")
+    ap.add_argument("--no-return", action="store_true",
+                    help="after a STOP stay where the robot stopped (default: joint move back to the start pose)")
+    ap.add_argument("--no-mosaic", action="store_true", help="do not make the table / wall pictures at the end")
+    ap.add_argument("--go-start", nargs="?", const="last", default=None, metavar="SESSION",
+                    help="only joint-move back to the start pose of the last (or given) sweep session")
+    ap.add_argument("--path-checks", type=int, default=8, help="points checked along each joint move (controller FK)")
     ap.add_argument("--lin", type=float, default=20.0, help="linear speed (mm/s)")
     ap.add_argument("--ang", type=float, default=10.0, help="rotation speed (deg/s)")
     ap.add_argument("--hold", type=float, default=1.0, help="seconds to stay still at each step")
@@ -407,6 +734,8 @@ def main():
     ap.add_argument("--no-snap", action="store_true", help="no still photos (only matters with --no-record)")
     ap.add_argument("--snap-delay", type=float, default=0.3, help="seconds after arrival before the photo")
     args = ap.parse_args()
+    if args.full:
+        args.fill = args.wall = args.look = True
 
     stamp = datetime.now().strftime("%Y%m%d_%H%M%S")
     session = SCANS / f"{stamp}_sweep{'_check' if args.check else ''}"
@@ -419,6 +748,9 @@ def main():
     recorder, done, p = None, False, None
     try:
         robot.check_ready()
+        if args.go_start:
+            go_start(robot, args, session)
+            return
         p = plan(robot, args)
         show(p, args)
         (session / "sweep_plan.json").write_text(json.dumps(
@@ -441,14 +773,31 @@ def main():
             if args.step:
                 ask(f"[{k + 1}/{len(p['rows'])}] {r['label']}")
             robot.mark(event="move_start", k=k, label=r["label"], target=r["pose"])
-            robot.move(r["pose"], args.lin, args.ang)
+            robot.move(r["pose"], args.lin, args.ang, joints=r["joints"] if r.get("joint_move") else None, jvel=args.jvel)
             t_arrive = time.time_ns()
             posx, posj = robot.posx(), robot.posj()
+            if not r.get("photo", True):                 # transition only: no photo
+                robot.mark(event="passed", k=k, label=r["label"], posx=posx, posj=posj)
+                print(f"[{k + 1}/{len(p['rows'])}] {r['label']} (pass)")
+                time.sleep(0.2)
+                continue
             robot.mark(event="arrived", k=k, label=r["label"], posx=posx, posj=posj)
             note = ""
             if recorder is not None and not args.no_snap:  # scan_record.py takes the photo on the 'arrived' marker
-                e = robot.wait_photo(k)
+                e = robot.wait_photo(k, timeout=9.0)
                 note = "  photo" if e and not e["missing"] else f"  photo FAILED ({e['missing'] if e else 'timeout'})"
+                if r["label"] == "look user" and args.user_photos > 1:
+                    # the user is not fixed like an object: take a few more pairs (RealSense + webcam) and
+                    # let webcam_calib.py combine them
+                    print("   look user: hold still and look at the webcam ...")
+                    got = 1
+                    for i in range(1, args.user_photos):
+                        time.sleep(args.user_gap)
+                        robot.mark(event="extra_photo", k=f"{k}.{i}", label=f"look user {i + 1}",
+                                   posx=robot.posx(), posj=robot.posj())
+                        e2 = robot.wait_photo(f"{k}.{i}", timeout=9.0)
+                        got += bool(e2 and not e2["missing"])
+                    note += f" (+{got - 1} more of the user)"
             elif not args.no_snap:
                 time.sleep(args.snap_delay)
                 folder = session / "snaps" / f"{k:02d}_{r['label'].replace(' ', '_').replace('/', '_')}"
@@ -465,6 +814,10 @@ def main():
     except Stop as e:
         print(f"\nSTOP: {e}")
         halt(robot)
+        if p is not None and not args.check and not args.no_return:
+            return_after_stop(robot, args, session)
+        elif "pointing straight down" in str(e) or p is not None:
+            print("to return to the start pose: python3 robot_scan/scan_sweep.py --go-start last --check, then without --check")
     except (KeyboardInterrupt, EOFError):
         print("\nSTOP: interrupted")
         halt(robot)
@@ -474,6 +827,8 @@ def main():
         if p is not None and not args.check:
             try:
                 summary(session, p)
+                if done and not args.no_mosaic:
+                    make_mosaic(session)
             except Exception as e:  # noqa: BLE001
                 print(f"(summary failed: {e})")
         robot.node.destroy_node()

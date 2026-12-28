@@ -1,0 +1,5 @@
+{
+ "table_box_mm": [-40, 930, -320, 330],
+ "wall_box_mm": [-770, 560, -21, 670],
+ "note": "Fixed picture ranges (robot base frame, mm): table x0,x1,y0,y1 and wall y0,y1,z0,z1. Taken from the full scans of 2026-12-28 (20261228_082620). photo_mosaic.py uses them unless --table-box / --wall-box is given; delete this file to go back to automatic ranges."
+}
