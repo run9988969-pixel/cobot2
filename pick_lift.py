@@ -2,7 +2,6 @@ import json
 import math
 import sys
 import time
-from pathlib import Path
 import numpy as np
 import rclpy
 from rclpy.signals import SignalHandlerOptions
@@ -11,23 +10,10 @@ from std_msgs.msg import String
 from dsr_msgs2.srv import (CheckMotion, GetCurrentPosx, GetCurrentTcp, GetRobotMode, GetRobotState,
                            GetToolForce, MoveLine, MoveStop)
 from robot_control.onrobot import RG
+from config import (AREA_X, AREA_Y, ASK, CALIBRATION, CLEARANCE, FLOOR_GAP, FLOOR_Z, GRIP_DEPTH, GRIP_FORCE,
+                    LIFT, MAX_BLOCK, MAX_PUSH, MAX_WIDTH, MIN_HEIGHT, MIN_WIDTH, RESULT_TOPIC, SLOW, SPEED,
+                    TCP_NAME)
 
-# ===== 꼭 채워야 하는 값 =====
-FLOOR_Z = 99            # 강의 샘플 캘리브레이션으로 계산한 작업대 높이 (mm)
-# ===== 필요하면 바꾸는 값 =====
-TCP_NAME = "GripperDA_v2"
-CALIBRATION = Path.home() / "cobot2_ws/src/cobot2/robot_control/resource/T_gripper2camera.npy"
-SPEED, SLOW = 30, 10    # 이동 속도, 내려갈 때 속도 (mm/s)
-GRIP_DEPTH = 75         # 물체 윗면에서 손가락이 내려가는 깊이 (mm)
-FLOOR_GAP = 8           # 작업대에서 최소한 띄울 높이 (mm)
-ASK = False             # True로 바꾸면 단계마다 y를 물어봄
-CLEARANCE = 80          # 물체 위에서 멈추는 높이 (mm)
-LIFT = 100              # 들어 올리는 높이 (mm)
-GRIP_FORCE = 100        # 잡는 힘 (100 = 10 N)
-MAX_WIDTH = 95          # 잡을 수 있는 최대 폭 (mm)
-MAX_PUSH = 15           # 내려가다 이만큼 힘이 변하면 멈춤 (N)
-AREA_X, AREA_Y = (200, 650), (-350, 350)     # 로봇이 가도 되는 범위 (mm)
-# ============================
 
 PREFIX = "/dsr01/dsr_controller2/"
 
@@ -41,7 +27,7 @@ class Robot:
         self.node = rclpy.create_node("pick_lift")
         self.info, self.arrived = None, 0.0
         self.moving = False         # 이동 명령을 보낸 뒤 도착을 확인하기 전까지 True
-        self.node.create_subscription(String, "/selected_object", self.on_object, 10)
+        self.node.create_subscription(String, RESULT_TOPIC, self.on_object, 10)
         names = {GetCurrentPosx: "aux_control/get_current_posx",
                  GetToolForce: "aux_control/get_tool_force",
                  GetCurrentTcp: "tcp/get_current_tcp",
@@ -137,9 +123,11 @@ class Robot:
             if self.info is None or self.info["stamp"] == last:
                 continue
             last = self.info["stamp"]
-            if abs(time.time() - last) < 1.0 and self.info["visible"] and "camera_mm" in self.info:
+            if abs(time.time() - last) < 1.0 and self.info.get("grasp_ok") and "camera_mm" in self.info:
                 samples.append(self.info)
         if len(samples) < 8:
+            if self.info is not None and not self.info.get("grasp_ok"):
+                raise Stop(f"잡을 곳(노란 점)이 없습니다: {self.info.get('reason', 'live_object.py를 다시 켜세요')}")
             raise Stop("고른 물체의 최신 값이 오지 않습니다. live_object.py에서 물체를 클릭하세요.")
         places = np.array([s["camera_mm"] for s in samples])
         if np.ptp(places, axis=0).max() > 8 or len({s["name"] for s in samples}) > 1:
@@ -184,11 +172,11 @@ def make_plan(robot):
 
     height, width = item["height_mm"], item["width_mm"]
     tip = max(height - GRIP_DEPTH, FLOOR_GAP)           # 작업대에서 손가락 끝까지의 높이
-    if height < FLOOR_GAP + 7:
+    if height < MIN_HEIGHT:
         raise Stop(f"물체가 너무 낮습니다 ({height:.0f} mm).")
-    if not 5 < width < MAX_WIDTH:
+    if not MIN_WIDTH < width < MAX_WIDTH:
         raise Stop(f"잡을 수 없는 폭입니다 ({width:.0f} mm).")
-    if item["side_mm"] > tip - 3 and item["side_mm"] > 5:
+    if item["side_mm"] > tip - 3 and item["side_mm"] > MAX_BLOCK:
         raise Stop(f"손가락이 내려갈 자리에 다른 물체가 있습니다 (높이 {item['side_mm']:.0f} mm).")
     if not (AREA_X[0] < spot[0] < AREA_X[1] and AREA_Y[0] < spot[1] < AREA_Y[1]):
         raise Stop(f"정한 범위 밖입니다: X {spot[0]:.0f}, Y {spot[1]:.0f}")
