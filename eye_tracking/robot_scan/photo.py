@@ -66,7 +66,7 @@ def decompress_array(data, name):
     return cv2.imdecode(raw, cv2.IMREAD_UNCHANGED)
 
 
-def fill_from_bag(session, verbose=True):
+def fill_from_bag(session, verbose=True, max_gap_s=1.0):
     """Cut the photo images out of the recording: for every snaps/*/ folder, the first compressed colour,
     aligned depth and depth frame stamped at or after the photo time (pose.json after_ns), plus camera_info.
     Writes <name>.png and frames.json like save_set, and fixes webcam.json's time difference to the colour frame."""
@@ -79,13 +79,13 @@ def fill_from_bag(session, verbose=True):
     for f in sorted((session / "snaps").glob("*/pose.json")):
         meta = json.loads((f.parent / "frames.json").read_text()) if (f.parent / "frames.json").exists() else {}
         if meta.get("missing", list(STREAMS)):
-            todo.append((f.parent, json.loads(f.read_text())["after_ns"]))
+            pose = json.loads(f.read_text())
+            todo.append((f.parent, pose["after_ns"], pose.get("frame_stamp_ns") or {}))
     if not todo:
         return
     img_topic = {STREAMS[n][0] + COMPRESSED[n]: n for n in STREAMS}
     info_topic = {STREAMS[n][1]: n for n in STREAMS}
-    want = {n: sorted(t for _, t in todo) for n in STREAMS}
-    got = {(str(folder), n): None for folder, _ in todo for n in STREAMS}
+    got = {(str(folder), n): None for folder, _, _ in todo for n in STREAMS}
     infos = {}
     r = rosbag2_py.SequentialReader()
     r.open(rosbag2_py.StorageOptions(uri=str(session / "bag")), rosbag2_py.ConverterOptions("", ""))
@@ -98,12 +98,17 @@ def fill_from_bag(session, verbose=True):
         n = img_topic[topic]
         m = deserialize_message(data, CompressedImage)
         t = stamp_ns(m)
-        for folder, after in todo:
+        for folder, after, exact in todo:
             key = (str(folder), n)
-            if got[key] is None and t >= after:
+            if got[key] is not None:
+                continue
+            if n in exact:                              # the frame the recorder saw arrive after the photo time
+                if t == exact[n]:
+                    got[key] = m
+            elif after <= t <= after + int(max_gap_s * 1e9):
                 got[key] = m
     done = 0
-    for folder, after in todo:
+    for folder, after, _ in todo:
         meta = {}
         for n in STREAMS:
             m = got[(str(folder), n)]

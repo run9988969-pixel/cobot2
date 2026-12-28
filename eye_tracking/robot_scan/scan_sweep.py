@@ -784,7 +784,7 @@ def main():
             robot.mark(event="arrived", k=k, label=r["label"], posx=posx, posj=posj)
             note = ""
             if recorder is not None and not args.no_snap:  # scan_record.py takes the photo on the 'arrived' marker
-                e = robot.wait_photo(k, timeout=9.0)
+                e = robot.wait_photo(k, timeout=20.0)
                 note = "  photo" if e and not e["missing"] else f"  photo FAILED ({e['missing'] if e else 'timeout'})"
                 if r["label"] == "look user" and args.user_photos > 1:
                     # the user is not fixed like an object: take a few more pairs (RealSense + webcam) and
@@ -795,7 +795,7 @@ def main():
                         time.sleep(args.user_gap)
                         robot.mark(event="extra_photo", k=f"{k}.{i}", label=f"look user {i + 1}",
                                    posx=robot.posx(), posj=robot.posj())
-                        e2 = robot.wait_photo(f"{k}.{i}", timeout=9.0)
+                        e2 = robot.wait_photo(f"{k}.{i}", timeout=20.0)
                         got += bool(e2 and not e2["missing"])
                     note += f" (+{got - 1} more of the user)"
             elif not args.no_snap:

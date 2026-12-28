@@ -351,6 +351,12 @@ class Photographer(Node):
         # No image subscriptions here: the photo images are cut from the bag's compressed frames after the
         # recording (photo.fill_from_bag). A second subscriber to a camera topic makes CycloneDDS send it by
         # multicast on the robot network (enp3s0), which flooded it and cut the robot controller's heartbeat.
+        # Only the small camera_info messages (same stamp as each frame) are watched, to know that a frame
+        # after the photo time really came (the colour stream stops for seconds when the wrist bends a lot).
+        self.info_stamps = {n: collections.deque(maxlen=90) for n in photo.STREAMS}
+        for name, (img_t, info_t) in photo.STREAMS.items():
+            self.create_subscription(CameraInfo, info_t, lambda m, n=name: self.info_stamps[n].append(photo.stamp_ns(m)),
+                                     qos_profile_sensor_data)
         self.create_subscription(JointState, joint_topic, self.on_joints, 200)
         self.create_subscription(String, "/scan_log/marker", self.on_marker, 50)
         self.create_timer(0.1, self.check_still)
@@ -408,6 +414,16 @@ class Photographer(Node):
             after_ns, label, trigger, marker = self.queue.popleft()
             while time.time_ns() < after_ns:
                 time.sleep(0.01)
+            end = time.time() + 15.0         # wait until every stream has a frame after the photo time
+            frame_ns = {}
+            while time.time() < end and len(frame_ns) < len(photo.STREAMS):
+                for n, dq in self.info_stamps.items():
+                    if n not in frame_ns:
+                        later = [t for t in list(dq) if t >= after_ns]
+                        if later:
+                            frame_ns[n] = min(later)
+                time.sleep(0.02)
+            waited = max([(t - after_ns) / 1e9 for t in frame_ns.values()], default=None)
             time.sleep(0.3)                  # joints a little after the photo time, for the stillness check
             t_last = after_ns + int(0.3e9)
             sel, (t_near, q_near) = self.joints_between(after_ns - int(0.2e9), t_last)
@@ -423,9 +439,10 @@ class Photographer(Node):
                      "joint_change_during_photo_deg": change,
                      "still": change is not None and change < 0.05,
                      "sweep_marker": marker,
-                     "images": "cut from the bag's compressed frames after the recording (photo.fill_from_bag)"}
+                     "images": "cut from the bag's compressed frames after the recording (photo.fill_from_bag)",
+                     "frame_stamp_ns": frame_ns, "frame_after_photo_s": waited}
             photo.save_set(folder, {}, {}, extra)
-            missing = []
+            missing = sorted(set(photo.STREAMS) - set(frame_ns))
             if self.webcam is not None and (self.webcam_when == "all" or label.startswith("look")
                                             or trigger == "keyboard"):
                 w = self.webcam.save(folder, after_ns)

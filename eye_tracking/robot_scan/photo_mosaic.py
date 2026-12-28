@@ -190,6 +190,7 @@ def main():
         w = json.loads(ws.read_text())
         args.table_box = args.table_box or w.get("table_box_mm")
         args.wall_box = args.wall_box or w.get("wall_box_mm")
+        args.wall_x = args.wall_x if args.wall_x is not None else w.get("wall_x_mm")
     session = Path(args.session)
     out = session / "mosaic"
     out.mkdir(exist_ok=True)
