@@ -95,7 +95,7 @@ check() {
     then ok "메시지 패키지"; else bad "메시지 패키지가 빌드되지 않았음"; fi
     if [ "$1" != receiver ]; then
         local module
-        for module in PyQt5.QtWidgets sounddevice openai langchain_openai dotenv \
+        for module in PyQt5.QtWidgets cv2 sounddevice openai langchain_openai dotenv \
                       openwakeword.model tflite_runtime.interpreter vosk; do
             if python3 -c "import $module" 2>/dev/null
             then ok "$module"; else bad "$module 를 불러올 수 없음"; fi
@@ -118,7 +118,7 @@ case "$MODE" in
     all)
         check_place
         say "시스템 패키지"
-        apt_install "${BASE[@]}" python3-pip python3-pyqt5 python3-numpy python3-scipy \
+        apt_install "${BASE[@]}" python3-pip python3-pyqt5 python3-opencv python3-numpy python3-scipy \
             libportaudio2 fonts-noto-cjk curl
         install_python
         install_model

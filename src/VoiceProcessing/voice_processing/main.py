@@ -1,7 +1,9 @@
 """시작 모듈. 로그, 화면, 통신, 처리 과정을 켜고 끈다."""
 import logging
+import os
 import signal
 import sys
+from pathlib import Path
 
 from PyQt5.QtWidgets import QApplication, QTabWidget
 
@@ -15,8 +17,16 @@ from voice_processing.window import Window
 log = logging.getLogger("voice.main")
 
 
+def use_own_qt():
+    """pip 으로 설치한 OpenCV 는 불러올 때 Qt 부품 위치를 자기 폴더로 바꿔서 PyQt5 창이 뜨지 않는다. 그 설정만 지운다."""
+    for name in ("QT_QPA_PLATFORM_PLUGIN_PATH", "QT_QPA_FONTDIR"):
+        if "cv2" in Path(os.environ.get(name, "")).parts:
+            del os.environ[name]
+
+
 def main():
     folder = setup_logging()
+    use_own_qt()        # cv2 를 불러온 뒤, 창을 만들기 전에
     app = QApplication(sys.argv[:1])
     # 오른쪽 화면. 모듈은 폴더별로 나뉘어 있고 여기에서 탭으로 이어 붙인다.
     pictures, gaze, tabs = PicturePanel(), GazePanel(), QTabWidget()

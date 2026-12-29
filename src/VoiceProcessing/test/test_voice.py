@@ -277,3 +277,13 @@ def test_number_count_and_command_do_not_mix():
 def test_words_often_misheard():
     assert find_moves("삐트로") == [("아래", 1)] and find_moves("미트로 두 번") == [("아래", 2)]
     assert find_moves("비트로만") == [] and find_moves("미트볼") == []
+
+
+def test_opencv_qt_setting_does_not_block_the_window(monkeypatch):
+    """pip 의 OpenCV 가 바꾼 Qt 위치만 지우고, 사용자가 정한 위치는 그대로 둔다."""
+    from voice_processing import main
+    monkeypatch.setenv("QT_QPA_PLATFORM_PLUGIN_PATH", "/home/a/site-packages/cv2/qt/plugins")
+    monkeypatch.setenv("QT_QPA_FONTDIR", "/home/a/fonts")
+    main.use_own_qt()
+    assert "QT_QPA_PLATFORM_PLUGIN_PATH" not in main.os.environ
+    assert main.os.environ["QT_QPA_FONTDIR"] == "/home/a/fonts"
