@@ -1,0 +1,14 @@
+# 얼굴과 주변 사람이 찍힌 자료, 개인 시선 보정값: 절대 올리지 않기
+recordings/
+follow/
+shift.json
+surfaces.npz
+around.npz
+spots.json
+spots/
+
+# 모델 파일
+*.pt
+*.pth
+*.safetensors
+__pycache__/
