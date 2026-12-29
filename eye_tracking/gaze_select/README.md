@@ -24,9 +24,20 @@
 1. ROS 2 Jazzy, 두산 로봇 브링업(`dsr_msgs2`), RealSense(`/camera/color/image_raw`, `/camera/aligned_depth_to_color/image_raw`)
 2. 시스템 파이썬에 `ultralytics`, `opencv-python`, `scipy`, `Pillow`
 3. 시선 모델 UniGaze-B: `eye_tracking/`의 `adapters_gpu.py`와 그 설치 환경 (`feat/eye-tracking` 브랜치)
-4. SAM 2 모델 파일 `sam2.1_b.pt` (저장소에 올리지 않음)
+4. SAM 2 모델 파일 `sam2.1_b.pt`: 아래 "SAM 2 모델 받기"의 명령으로 받기
 5. 웹캠 (시험에는 Logitech C270 사용)
 6. **`gaze_config.py`에서 파일 위치, 웹캠 이름, 화각, TCP 이름을 자기 PC에 맞게 고치기.** 손목 카메라 보정값은 C-4조 로봇의 것이므로 다른 로봇이면 새로 구하기
+
+### SAM 2 모델 받기
+
+162 MB라서 GitHub의 파일 크기 제한(100 MB)을 넘어 저장소에는 넣지 못했습니다. 따로 학습한 모델이 아니라 Ultralytics가 배포하는 파일 그대로이므로, 아래 명령으로 같은 파일을 받을 수 있습니다.
+
+```bash
+mkdir -p ~/yolo_world_test
+wget -O ~/yolo_world_test/sam2.1_b.pt https://github.com/ultralytics/assets/releases/download/v8.4.0/sam2.1_b.pt
+```
+
+다른 폴더에 두려면 `gaze_config.py`의 `SAM2_MODEL`을 그 위치로 고치세요.
 
 로봇 자세(`record_poses.py`의 `POSES`, `follow_surface.py`의 `VIEWS`)는 C-4조 작업대에서 잰 값입니다. 로봇, 작업대, 벽의 위치가 다르면 그대로 쓰지 말고 다시 재야 합니다. 이동만 확인하려면 `python3 record_poses.py --lap`을 쓰세요.
 
