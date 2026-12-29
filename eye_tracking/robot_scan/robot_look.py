@@ -369,7 +369,8 @@ class Look:
         """(joint targets, None) of the first way that is free, or (None, reason). Seen things first: that needs no controller."""
         why, near = None, None
         middle = (np.array(now) + goal) / 2
-        ways = [[goal]] + ([[RAISED, goal]] if detours != "none" else [])
+        # wrist first, then the arm: beside the webcam it keeps 100 mm where the other ways keep 80 or less (MSI, 2026-12-29 20:30)
+        ways = [[goal]] + ([[RAISED, goal], [[*now[:3], *goal[3:]], goal]] if detours != "none" else [])
         if detours == "all":
             ways += [[(middle + [0, *lift, 0, 0, 0]).tolist(), goal] for lift in LIFTS]
         for stops in ways:

@@ -40,6 +40,9 @@ WHY = [("STOP COMMAND FAILED", "정지 명령 실패! 비상정지를 누르세�
        ("active TCP", "펜던트의 TCP를 GripperDA_v2로 바꾸세요"), ("service missing", "로봇 브링업이 꺼져 있습니다"), ("did not answer", "로봇이 응답하지 않습니다")]
 
 
+TELL = None                                  # app_link.py puts a function here: gaze_live.py then tells gaze_app.py what to draw
+
+
 def in_words(why):
     return next((k for w, k in WHY if w in why), why)
 

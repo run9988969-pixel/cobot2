@@ -109,7 +109,7 @@ def load_photos(session):
         Kd = np.array(fj["depth"]["camera_info"]["k"]).reshape(3, 3) if "depth" in fj else None
         photos.append(dict(name=d.name, label=pj["label"], posx=posx, A=pose_matrix(posx), depth=depth, color=color,
                            K=K, stamp=fj["depth_aligned"]["stamp_ns"], still=pj.get("still", True),
-                           depth_raw=raw, Kd=Kd))
+                           depth_raw=raw, Kd=Kd, body=pj.get("body")))
     return photos
 
 

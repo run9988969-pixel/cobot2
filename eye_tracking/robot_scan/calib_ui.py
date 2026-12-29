@@ -60,9 +60,17 @@ TEAM = "~/co_op_2_ws/cobot2/install/setup.bash"
 # programs that must not run at the same time: (pattern in the command line, name shown)
 OTHERS = [("scan_sweep.py", "다른 스캔"), ("robot_look.py", "로봇으로 보기"), ("scan_record.py", "스캔 녹화"), ("gaze_live.py", "시선 화면"), ("gaze_collect.py", "학습 자료 모으기"),
           ("live_table.py", "실시간 테이블"), ("record_poses", "자세 기록"),
-          ("pick_lift", "집기 프로그램")]          # the HMI, its task executor and the jog window may run: see executor_free() and untouched() in scan_sweep.py
+          ("fill_photos.py", "빈 곳 촬영"), ("pick_lift", "집기 프로그램")]          # the HMI, its task executor and the jog window may run: see executor_free() and untouched() in scan_sweep.py
 # text in "STOP: ..." -> what to do
-HINTS = [("alarm: collision", "로봇이 충돌을 감지해 멈췄습니다. 로봇은 그 자리에 있습니다. 주변을 확인하세요."),
+HINTS = [("the arm is not at home", "로봇이 홈 위치가 아닙니다. 설정에서 '테이블 촬영'을 하면 먼저 홈으로 갑니다."),
+         ("min old", "테이블 촬영이 오래됐습니다(20분 넘음). 물건이 옮겨졌을 수 있으니 '테이블'부터 다시 촬영하세요."),
+         ("the webcam is not where", "웹캠이 보정한 자리에 없습니다. 로봇은 홈으로 돌아왔습니다. '웹캠 위치'부터 다시 보정하세요."),
+         ("way not free", "갈 길이 막힌 것으로 나와 멈췄습니다. 로봇은 그 자리에 있습니다. 주변을 확인한 뒤 '테이블' 촬영을 하면 먼저 홈으로 갑니다."),
+         ("the plan is old", "계산한 지 오래됐거나 그 뒤에 새로 찍었습니다. 각도와 경로를 다시 계산하세요."),
+         ("no view of the empty places", "안전하게 갈 수 있는 자세 중에 빈 곳이 보이는 자세가 없습니다."),
+         ("showed something in the way", "찍어 보니 길에 물건이 있어서 홈으로 돌아왔습니다. 그때까지 찍은 사진은 남아 있습니다."),
+         ("something new is in the way", "이동 중에 카메라에 새 물건이 보여 멈췄습니다. 로봇은 그 자리에 있습니다. 주변을 확인하세요."),
+         ("alarm: collision", "로봇이 충돌을 감지해 멈췄습니다. 로봇은 그 자리에 있습니다. 주변을 확인하세요."),
          ("alarm: connection", "로봇과 연결이 끊겼습니다. 움직이고 있으면 비상정지를 누르세요."),
          ("robot alarm", "로봇 경보가 떠서 멈췄습니다. 펜던트를 확인하세요. 기록: results/robot_alarms.txt"),
          ("moved from outside", "다른 곳(조그 창, HMI, 펜던트)에서 로봇을 움직여서 멈췄습니다. 로봇은 그 자리에 있습니다. 주변을 확인하고 처음부터 다시 하세요."),
@@ -668,7 +676,7 @@ class Window(QtWidgets.QMainWindow):
         return bool(self.runs)
 
     def robot_running(self):
-        return self.busy() and (self.kind in ("robot", "gaze") or self.kind == "live" and self.live_robot)
+        return self.busy() and (self.kind in ("robot", "gaze", "fill") or self.kind == "live" and self.live_robot)
 
     def buttons(self):
         idle, keys = not self.busy(), self.picked()

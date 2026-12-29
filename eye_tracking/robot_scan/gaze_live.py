@@ -640,6 +640,12 @@ def main():
                 text, back = wait_text(wait, objs, now)
             if ask:
                 text, back = ask.banner()
+        if gc.TELL:                                       # shown by gaze_app.py instead of the window below
+            steady = bool(rays) and face is not None
+            gc.TELL(dict(text=text, colour=back, face=face is not None, eye=om if steady else None, way=gm if steady else None,
+                         hit=[h[1], h[2]] if h else None, objects=objs, target=target["id"] if target else None, table_z=table_z,
+                         robot=robot.state if robot else None, away=bool(robot and robot.away), asking=bool(ask or wait), fps=round(fps),
+                         sure=[sure[2]["name"], sure[2]["point"]] if sure and now - sure[0] < 5 else None))
         head = np.full((52, top.shape[1], 3), back, np.uint8)
         put(head, 14, 9, text, 23, (255, 255, 255))
         legend(bar, 345, 14, [((0, 0, 255), "빨간 원 = 보고 있는 곳, 빨간 상자 = 보고 있는 물체"),

@@ -434,6 +434,11 @@ class Run:
         return None if m is None else (m.header.stamp.sec + m.header.stamp.nanosec / 1e9,
                                        cv2.imdecode(np.frombuffer(bytes(m.data)[12:], np.uint8), cv2.IMREAD_UNCHANGED))
 
+    def body(self, q):
+        """(points, radii) of the robot itself: what the camera sees there is no obstacle."""
+        P, R, _, _ = self.arm.spheres([q])
+        return P[0], R
+
     def shoot(self):
         """Photo at rest -> map. Returns how many wanted cells became known."""
         s = self.look.picture()
@@ -443,8 +448,7 @@ class Run:
         if depth is None or depth.shape != self.mask.shape:
             raise self.ss.Stop("the camera runs at another resolution than in the table scan")
         q = self.robot.posj()
-        P, R, _, _ = self.arm.spheres([q])
-        new = self.cells.add(depth, np.array(s["K"]).reshape(3, 3), np.array(s["T_base_camera"]), self.mask, cv2.imread(s["picture"]), (P[0], R))
+        new = self.cells.add(depth, np.array(s["K"]).reshape(3, 3), np.array(s["T_base_camera"]), self.mask, cv2.imread(s["picture"]), self.body(q))
         self.plan.tried(q)
         return new
 
@@ -470,8 +474,8 @@ class Run:
             P = np.column_stack([(u * 8 - self.K[0, 2]) * z / self.K[0, 0], (v * 8 - self.K[1, 2]) * z / self.K[1, 1], z]) @ T[:3, :3].T + T[:3, 3]
             P = P[c.look(clear, P, False)]
             if len(P):                                    # the arm itself
-                S, R, _, _ = self.arm.spheres([self.robot.posj()])
-                P = P[(np.linalg.norm(P[:, None] - S[0][None], axis=2) - R).min(1) > 40]
+                S, R = self.body(self.robot.posj())
+                P = P[(np.linalg.norm(P[:, None] - S[None], axis=2) - R).min(1) > 40]
             last[1] = last[1] + 1 if len(P) > 12 else 0
             if last[1] >= 2:                              # two pictures in a row: no camera noise
                 raise self.ss.Stop("something new is in the way (seen by the camera)")

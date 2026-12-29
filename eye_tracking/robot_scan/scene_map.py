@@ -65,6 +65,11 @@ def photo_cloud(p, X, mask, step=2):
     u, v = u[m], v[m]
     d, K, T = z[v, u].astype(float), p["K"], p["A"] @ X
     pts = np.stack([(u - K[0, 2]) / K[0, 0] * d, (v - K[1, 2]) / K[1, 1] * d, d], 1) @ T[:3, :3].T + T[:3, 3]
+    if p.get("body"):                                         # photos of fill_photos.py: the robot itself is not part of the room
+        m = np.ones(len(pts), bool)
+        for c, r in zip(*map(np.array, p["body"])):
+            m &= ((pts - c) ** 2).sum(1) > (r + 30) ** 2
+        pts, u, v, d = pts[m], u[m], v[m], d[m]
     return pts, p["color"][v, u], d * step / K[0, 0]          # last: size of one sample (mm)
 
 
@@ -177,25 +182,31 @@ def sources(session, more):
     return sorted(out, key=lambda s: s[0], reverse=True)               # the names start with the time
 
 
-def make(session, more=(), out=None):
+def make(session, more=(), out=None, base=None, points=None):
+    """base: (picture, where) of the surroundings that goes first; points: (points, colour, size) for what is still empty (fine_map.py)."""
     out = out or session / "mosaic"
     info = json.loads((session / "mosaic" / "mosaic.json").read_text())
     X, _ = camera_mount(session)
     wall = info.get("wall") or {}
     wall_x = wall.get("x_mm", 927.0)
     canvas, used, box_photos = Canvas(), [], []
-    for name, photos, points in sources(session, more):
+    if base is not None:
+        canvas.under(*base)
+    for name, photos, cloud in sources(session, more):
         photos = [p for p in photos if not p["label"].startswith("look user") and p["still"] and p["depth"] is not None and p["color"] is not None]
         mask = gripper_mask(photos, 280.0) if len(photos) >= 5 else np.zeros((720, 1280), bool)
-        clouds = [photo_cloud(p, X, mask) for p in photos] + ([points] if points else [])
+        clouds = [photo_cloud(p, X, mask) for p in photos] + ([cloud] if cloud else [])
         if not clouds:
             continue
         pts, col, size = (np.concatenate([c[i] for c in clouds]) for i in range(3))
         m = keep(pts, wall_x)
         im, where = draw_points(pts[m], col[m], size[m])
         canvas.under(im, where)
-        used.append(dict(name=name, photos=len(photos), points=points is not None))
+        used.append(dict(name=name, photos=len(photos), points=cloud is not None))
         box_photos += [(p, c[0], mask) for p, c in zip(photos, clouds)]
+    if points is not None:
+        canvas.under(*draw_points(*points))
+        used.append(dict(name="video", photos=0, points=True))
     seen = float(canvas.have.mean())
 
     # ---- the box: the photo that looks at it most, laid on its lid and its front
@@ -253,6 +264,7 @@ def make(session, more=(), out=None):
     print(f"scene picture: {canvas.have.mean():.0%} of the screen seen by the robot, from " + ", ".join(f"{u['name']} ({'points' if u['points'] else str(u['photos']) + ' photos'})" for u in used))
     print(f"  box: top {found[0]:.0f} mm, x {found[1][0, 0]:.0f}..{found[1][1, 0]:.0f}, y {found[1][2, 1]:.0f}..{found[1][0, 1]:.0f} (photo {p['name']})" if found else "  box: not found")
     print(f"  saved {out / 'scene.png'}")
+    return canvas.have
 
 
 def main():
