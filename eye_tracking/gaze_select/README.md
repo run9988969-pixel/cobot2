@@ -26,7 +26,7 @@
 3. 시선 모델 UniGaze-B: `eye_tracking/`의 `adapters_gpu.py`와 그 설치 환경 (`feat/eye-tracking` 브랜치)
 4. SAM 2 모델 파일 `sam2.1_b.pt` (저장소에 올리지 않음)
 5. 웹캠 (시험에는 Logitech C270 사용)
-6. **`gaze_config.py`에서 파일 위치, 웹캠 이름, 화각, TCP 이름을 자기 PC에 맞게 고치기**
+6. **`gaze_config.py`에서 파일 위치, 웹캠 이름, 화각, TCP 이름을 자기 PC에 맞게 고치기.** 손목 카메라 보정값은 C-4조 로봇의 것이므로 다른 로봇이면 새로 구하기
 
 로봇 자세(`record_poses.py`의 `POSES`, `follow_surface.py`의 `VIEWS`)는 C-4조 작업대에서 잰 값입니다. 로봇, 작업대, 벽의 위치가 다르면 그대로 쓰지 말고 다시 재야 합니다. 이동만 확인하려면 `python3 record_poses.py --lap`을 쓰세요.
 
@@ -86,8 +86,7 @@ python3 follow_surface.py --user P02                 # 두 번째부터
 | `how` | `yes` = 확인한 물건, `click` = 직접 클릭 |
 | `camera_distance_mm`, `depth_filled` | 카메라에서 물건까지 거리, 물건 안에서 깊이가 재진 비율 |
 
-> **지금 `base_mm`은 약 5 cm 틀릴 가능성이 큽니다. 이 위치로 집거나 누르러 가지 마세요.**
-> 팀 손목 카메라 보정값(`T_gripper2camera.npy`)으로 저장된 깊이 사진을 계산하면 테이블 높이가 0이 아니라 약 50 mm로 나옵니다(13장). 다시 다듬은 보정값으로는 약 -1 mm입니다. `gaze_config.py`의 `HAND_EYE_FILE`을 바꾸면 `surfaces.npz`, `around.npz`, `spots.json`, `shift.json`과 시선 보정도 새로 만들어야 하고, 실제 로봇에서 다시 확인해야 합니다.
+> **이 위치로 집거나 누르기 전에 실제 로봇에서 자로 확인하세요.** 손목 카메라 보정값을 다듬은 값으로 바꾼 뒤의 실제 로봇 시험은 아직 하지 않았습니다 (아래 "손목 카메라 보정값").
 
 카메라에서 25 cm~1 m 밖이거나, 깊이가 60%도 안 재졌거나, 다시 찍어도 잘려 있으면 위치 대신 `reason`을 보냅니다.
 아직 `cobot2_msgs/GraspTarget`과 연결되어 있지 않습니다. `/selected_object`와 이름을 다르게 한 것은 `pick_lift.py`가 바로 집으려고 하지 않게 하기 위해서입니다.
@@ -106,9 +105,23 @@ ros2 topic echo /gazed_object std_msgs/msg/String --full-length
 
 물건 결과는 네 번의 시험을 합친 것이고, 앞의 두 번은 방향 고르는 방식이 지금과 달랐습니다.
 
+위 숫자는 이전 손목 카메라 보정값(팀 파일)으로 시험한 결과입니다.
+
+### 손목 카메라 보정값
+
+팀 파일 `T_gripper2camera.npy` 대신, 여러 자세에서 찍은 스캔 사진이 서로 가장 잘 겹치도록 다듬은 `T_tcp_camera_refined.npy`를 씁니다. 카메라 위치가 공구 축 방향으로 약 50 mm, 각도가 3.4° 다릅니다. 저장된 시험 기록을 두 값으로 다시 계산한 결과입니다.
+
+| 항목 | 팀 파일 | 다듬은 값 |
+|---|---|---|
+| 테이블 높이 (0 근처여야 함) | 약 50 mm | 약 -1 mm |
+| 평균 시선 오차 (45번) | 2.3° | 1.8° |
+| 처음부터 맞은 물건 (26개) | 20개 | 20개 |
+
+팀 파일로 만든 `surfaces.npz`, `around.npz`, `shift.json`, `spots.json`이 있다면 함께 쓰지 말고 새로 만들어야 합니다.
+
 ### 아직 확인하지 못한 것과 한계
 
-- 손목 카메라 보정값 때문에 위치가 약 5 cm 틀릴 가능성이 큽니다 (위의 토픽 설명 참고).
+- 손목 카메라 보정값을 바꾼 뒤에는 저장된 사진과 가짜 로봇으로만 확인했습니다.
 - 잘린 물건 다시 찍기는 **가짜 로봇에서만** 시험했습니다.
 - 다른 사람, 다른 PC에서는 시험하지 않았습니다.
 - 그리퍼에 가려진 물건은 위치가 조금 어긋날 수 있습니다.
@@ -120,6 +133,7 @@ ros2 topic echo /gazed_object std_msgs/msg/String --full-length
 |---|---|
 | `follow_surface.py` | **실행하는 프로그램.** 보정, 이동, 물건 고르기 |
 | `gaze_config.py` | PC와 환경에 맞춰 바꾸는 값 |
+| `T_tcp_camera_refined.npy` | 손목 카메라 보정값 (TCP 기준 4x4, mm) |
 | `direction.py` | 벽, 서랍, 바닥 중 본 쪽 고르기 |
 | `objects.py` | SAM 2 조각에서 물건만 골라 번호 붙이기 |
 | `target_topic.py` | `/gazed_object`로 보내기 |

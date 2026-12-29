@@ -7,7 +7,9 @@ HOME = Path.home()
 EYETRACK = HOME / "eyetrack"                    # adapters_gpu.py와 시선 모델이 있는 폴더 (eye_tracking/ 설치 안내 참고)
 GAZE_PYTHON = EYETRACK / ".venv/bin/python"     # 시선 모델을 돌리는 파이썬
 SAM2_MODEL = HOME / "yolo_world_test/sam2.1_b.pt"
-HAND_EYE_FILE = HOME / "cobot2_ws/src/cobot2/robot_control/resource/T_gripper2camera.npy"   # 손목 카메라 보정값
+# 손목 카메라 보정값 (TCP 기준 4x4, mm). 팀 파일(T_gripper2camera.npy)은 약 50 mm 어긋나서, 스캔 사진으로 다듬은 값을 씀.
+# C-4조 로봇의 값이므로 카메라를 다시 붙였거나 다른 로봇이면 새로 구해야 함
+HAND_EYE_FILE = Path(__file__).resolve().parent / "T_tcp_camera_refined.npy"
 
 # ===== 웹캠 =====
 WEBCAM = "C270"                 # 웹캠 이름 (번호는 꽂을 때마다 바뀜)
