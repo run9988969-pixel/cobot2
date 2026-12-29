@@ -1,0 +1,12 @@
+# 사람별 기록과 방의 모양: 올리지 않음 (공개 저장소)
+results/
+robot_scan/surfaces.npz
+robot_scan/around.npz
+# 링크로 이어 쓰는 것
+/scans
+/.venv
+/.venv-map
+/models
+/third_party
+/face_landmarker.task
+__pycache__/

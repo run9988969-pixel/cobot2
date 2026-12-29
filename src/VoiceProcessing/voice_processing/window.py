@@ -45,6 +45,15 @@ QTableWidget::item { padding: 6px; border-bottom: 1px solid #232a3b; }
 QHeaderView { background: transparent; }
 QHeaderView::section { background: #191e2b; color: #8b95b2; border: none;
               border-bottom: 1px solid #262d3f; padding: 6px; font-size: 12px; }
+QTabWidget::pane { border: none; }
+QTabBar::tab { background: #191e2b; color: #8b95b2; border: 1px solid #262d3f; border-radius: 10px;
+              padding: 8px 20px; margin: 0 8px 12px 0; font-weight: 600; }
+QTabBar::tab:selected { background: #2a3550; color: #e6eaf5; }
+QLineEdit { background: #191e2b; border: 1px solid #36405a; border-radius: 8px; padding: 8px; }
+QMessageBox, QDialog { background: #191e2b; }
+QCheckBox { spacing: 6px; }
+QCheckBox::indicator { width: 16px; height: 16px; border: 1px solid #55607e; border-radius: 4px; }
+QCheckBox::indicator:checked { background: #2f6fe0; }
 QScrollBar:vertical { background: transparent; width: 8px; }
 QScrollBar::handle:vertical { background: #36405a; border-radius: 4px; min-height: 24px; }
 QScrollBar::add-line, QScrollBar::sub-line, QScrollBar::add-page, QScrollBar::sub-page {
@@ -113,14 +122,6 @@ def badge(label, text, color):
                         "padding: 4px 12px; font-weight: 600; font-size: 13px;")
 
 
-def chips(words, color):
-    if not words:
-        return "<span style='color:#6b7490'>없음</span>"
-    return "&nbsp; ".join(
-        f"<span style='background-color:{color}; color:#10131c; font-weight:600'>"
-        f"&nbsp;&nbsp;{html.escape(word)}&nbsp;&nbsp;</span>" for word in words)
-
-
 def result_text(record):
     commands, this = record.get("commands", []), record.get("this")
     if record["status"] == "error":
@@ -134,6 +135,8 @@ def result_text(record):
             f"{what} · 받는 노드 없음", "#ffb454")
     if record["status"] == "command":
         return "조작용 말", "#5b9dff"
+    if record["status"] == "direction":
+        return "사진의 포인트 이동", "#5b9dff"
     if record["status"] == "no_keyword":
         return "명령·키워드 없음", "#8b95b2"
     return "", "#8b95b2"
@@ -186,17 +189,20 @@ class Window(QMainWindow):
     text_heard = pyqtSignal(int, str)
     command_sent = pyqtSignal(str)
     this_sent = pyqtSignal(str)
+    direction_heard = pyqtSignal(str, int)
+    number_selected = pyqtSignal(int)
     record_added = pyqtSignal(dict)
     log_added = pyqtSignal(str, str)
 
-    def __init__(self, log_folder):
+    def __init__(self, log_folder, side_panel=None):
+        """side_panel: 오른쪽에 붙일 화면 (사진). 없으면 음성 화면만 보여 준다."""
         super().__init__()
         self.count_receivers = None
         self.live = False       # 말하는 도중의 임시 글자를 보여 주는 중
         self.current = 0        # 화면에 보여 줄 문장 번호
         self.last_record = None
         self.setWindowTitle("Rokey 음성 키워드")
-        self.resize(1080, 900)
+        self.resize(1760 if side_panel else 1080, 900)
         self.setStyleSheet(STYLE)
         root = QWidget(objectName="root")
         self.setCentralWidget(root)
@@ -211,7 +217,7 @@ class Window(QMainWindow):
         self.ros_badge, self.state_badge = QLabel(), QLabel()
         header.addWidget(self.ros_badge)
         header.addWidget(self.state_badge)
-        grid.addLayout(header, 0, 0, 1, 2)
+        grid.addLayout(header, 0, 0, 1, 3 if side_panel else 2)
 
         # 마이크
         frame, layout = card("마이크")
@@ -244,7 +250,7 @@ class Window(QMainWindow):
         layout.addLayout(row)
         grid.addWidget(frame, 2, 0, 1, 2)
 
-        # 방금 말한 문장과 키워드
+        # 방금 말한 문장
         frame, layout = card("방금 말한 문장")
         self.sentence = QLabel("아직 없습니다", objectName="sentence", wordWrap=True)
         self.sentence.setTextFormat(Qt.PlainText)
@@ -252,20 +258,7 @@ class Window(QMainWindow):
         layout.addWidget(self.sentence, 1)
         self.result = QLabel(objectName="hint", wordWrap=True)
         layout.addWidget(self.result)
-        grid.addWidget(frame, 3, 0)
-
-        frame, layout = card("뽑은 키워드")
-        words = QGridLayout()
-        words.setColumnStretch(1, 1)
-        words.setSpacing(12)
-        self.objects, self.destinations = QLabel(chips([], "")), QLabel(chips([], ""))
-        words.addWidget(QLabel("도구"), 0, 0)
-        words.addWidget(self.objects, 0, 1)
-        words.addWidget(QLabel("목적지"), 1, 0)
-        words.addWidget(self.destinations, 1, 1)
-        layout.addLayout(words)
-        layout.addStretch()
-        grid.addWidget(frame, 3, 1)
+        grid.addWidget(frame, 3, 0, 1, 2)
 
         # 기록
         frame, layout = card("말한 문장 기록")
@@ -292,6 +285,9 @@ class Window(QMainWindow):
             grid.setRowStretch(row_index, stretch)
         grid.setColumnStretch(0, 3)
         grid.setColumnStretch(1, 2)
+        if side_panel:
+            grid.addWidget(side_panel, 1, 2, 5, 1)
+            grid.setColumnStretch(2, 4)
 
         self.state_changed.connect(self.show_state)
         self.sound_changed.connect(self.show_sound)
@@ -332,8 +328,6 @@ class Window(QMainWindow):
         self.sentence.setStyleSheet("color: #8b95b2;" if draft else "")
         self.result.setText(note)
         self.result.setStyleSheet("")
-        self.objects.setText(chips([], ""))
-        self.destinations.setText(chips([], ""))
 
     def show_live(self, text):
         """말하는 도중의 임시 글자. 빈 글자는 문장이 되지 못한 잡음이라는 뜻이다."""
@@ -379,8 +373,6 @@ class Window(QMainWindow):
         text, color = result_text(record)
         self.show_sentence(record["text"] or "(인식된 문장 없음)", text)
         self.result.setStyleSheet(f"color: {color};")
-        self.objects.setText(chips(record["objects"], "#5b9dff"))
-        self.destinations.setText(chips(record["destinations"], "#2fd6a3"))
 
     def add_row(self, record):
         """새 기록을 맨 위에 넣는다."""
@@ -390,6 +382,7 @@ class Window(QMainWindow):
         text, color = result_text(record)
         spoken = [f"{record['this']['word']} → true"] if record.get("this") else []
         spoken += [f"{c['word']} → {c['number']}" for c in record.get("commands", [])]
+        spoken += record.get("directions", [])
         cells = [shown, record["text"], ", ".join(spoken) or "-", ", ".join(record["objects"]) or "-",
                  ", ".join(record["destinations"]) or "-", text]
         for column, value in enumerate(cells):

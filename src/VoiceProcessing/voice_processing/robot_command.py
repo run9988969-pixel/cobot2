@@ -26,7 +26,8 @@ def _pattern(command):
 _PATTERNS = {name: _pattern(command) for name, command in COMMANDS.items()}
 
 
-def _matches(text):
+def command_spans(text):
+    """[(시작, 끝, 명령 이름), ...]"""
     found = [(match.start(), match.end(), name) for name, pattern in _PATTERNS.items()
              for match in pattern.finditer(text) if not _NOT.search(text[:match.start()])]
     return sorted(found)
@@ -34,15 +35,15 @@ def _matches(text):
 
 def find_commands(text):
     """말한 순서대로 [(명령 이름, 번호), ...]"""
-    return [(name, COMMANDS[name]["number"]) for _, _, name in _matches(text)]
+    return [(name, COMMANDS[name]["number"]) for _, _, name in command_spans(text)]
 
 
 def starts_with_command(text):
-    return any(start == 0 for start, _, _ in _matches(text))
+    return any(start == 0 for start, _, _ in command_spans(text))
 
 
 def is_only_commands(text):
     """명령 말고 다른 말이 없는 문장인지"""
-    for start, end, _ in reversed(_matches(text)):
+    for start, end, _ in reversed(command_spans(text)):
         text = text[:start] + " " + text[end:]
     return not re.search(r"[^\W_]", text)

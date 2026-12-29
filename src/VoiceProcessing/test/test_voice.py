@@ -1,15 +1,25 @@
 import numpy as np
 import pytest
 
+from voice_processing.direction_word import SELECT, find_live_moves, find_moves, remove_moves
 from voice_processing.keyword_extraction import parse_answer
 from voice_processing.live_text import clean, heard_start
-from voice_processing.pipeline import Recorder
+from voice_processing.pipeline import Pipeline, Recorder
 from voice_processing.robot_command import find_commands, is_only_commands
 from voice_processing.settings import FRAME, FRAME_SECONDS, SAMPLE_RATE
 from voice_processing.this_word import find_this, remove_this
 from voice_processing.voice_command import split_command
 
 FRAME_DATA = np.zeros(FRAME, dtype=np.int16)
+
+
+def find_directions(text, find=find_moves):
+    """방향만 횟수만큼 펼쳐서"""
+    return [name for name, count in find(text) if name != SELECT for _ in range(count)]
+
+
+def find_live_directions(text):
+    return find_directions(text, find_live_moves)
 
 
 def run(recorder, speaking, seconds):
@@ -36,12 +46,12 @@ def test_sentence_ends_after_silence():
     assert not run(recorder, True, 2.0)
     assert not run(recorder, False, 0.8)
     assert run(recorder, False, 0.5)
-    assert 3.2 < len(recorder.take()) / SAMPLE_RATE < 4.0
+    assert 2.0 < len(recorder.take()) / SAMPLE_RATE < 2.9   # 앞 0.5초와 뒤 0.25초만 남긴다
 
 
 def test_short_noise_is_dropped():
     recorder = Recorder()
-    assert not run(recorder, True, 0.4)
+    assert not run(recorder, True, 0.32)
     assert not run(recorder, False, 3.0)
     assert not recorder.has_sentence()
 
@@ -128,3 +138,142 @@ def test_detector_still_hears_after_long_room_noise():
     assert len(resets) >= 55
     assert all(hear(6000, 12)[1:])      # 가까이에서 오래 말해도 끊기지 않는다
     assert not hear(1500, 1)[-1]
+
+
+@pytest.mark.parametrize("name, texts", [
+    ("위", ["위", "위.", "위로", "위쪽", "위쪽으로", "윗쪽으로", "상단", "상단으로", "위로 이동", "위로 이동해줘",
+          "위로 가", "위로 올라가", "위에 거", "한 칸 위로"]),
+    ("아래", ["아래", "아래로", "아래쪽으로!", "아랫쪽", "밑으로", "밑", "하단으로", "하단", "아래로 내려가 줘", "아래로 움직여줘"]),
+    ("오른쪽", ["오른쪽", "오른쪽으로", "오른 쪽으로", "오른편", "우측으로", "오른쪽으로 이동해 주세요", "오른쪽으로가",
+            "오른쪽에 있는 거", "오른쪽 객체로", "오른쪽 방향으로 좀 더"]),
+    ("왼쪽", ["왼쪽", "왼쪽으로", "왼편으로", "좌측", "좌측으로 이동", "왼쪽이요", "왼쪽으로 한 번 더"]),
+])
+def test_direction_words(name, texts):
+    for text in texts:
+        assert find_directions(text) == [name], text
+
+
+def test_directions_in_order_and_with_commands():
+    assert find_directions("오른쪽 위로") == ["오른쪽", "위"]
+    assert find_directions("오른쪽, 오른쪽, 아래") == ["오른쪽", "오른쪽", "아래"]
+    assert find_directions("왼쪽으로 두 번") == ["왼쪽"] * 2
+    assert find_directions("오른쪽 말고 왼쪽") == ["왼쪽"]
+    assert find_directions("오른쪽 거 가져와줘") == ["오른쪽"]
+    assert find_directions("오른쪽 이거 옮겨줘") == ["오른쪽"]
+    assert [n for _, n in find_commands("오른쪽 거 가져와줘")] == [3]
+    for text in ("오른쪽으로 이동해줘", "위, 아래", "오른쪽 거 가져와줘", "이거 위로 옮겨줘"):
+        assert is_only_commands(remove_this(remove_moves(text))), text
+    assert not is_only_commands(remove_moves("오른쪽, 해머를 pos1에 둬"))
+
+
+@pytest.mark.parametrize("text", [
+    "왼쪽에 있는 해머를 옮겨줘", "위험해", "위치가 어디야", "너를 위해", "위로가 필요해", "위로해줘", "위가 아파",
+    "오른쪽으로 가지 마", "해머를 상자 위에 둬", "가위", "왼손으로 해", "아래 사진 보여줘", "오른쪽에 앉은 사람",
+    "주위", "바위", "밑줄", "옮겨줘", "이거", ""])
+def test_other_words_are_not_directions(text):
+    assert find_directions(text) == []
+
+
+@pytest.mark.parametrize("text, expected", [
+    ("오른쪽", ["오른쪽"]), ("오른 쪽 으로", ["오른쪽"]), ("여야 에 오른", ["오른쪽"]), ("왼쪽 으로", ["왼쪽"]),
+    ("위 로", ["위"]), ("밑 에", ["아래"]), ("청년실업 상황아래서", []), ("그러나 양이 네모 는 아래", []),
+    ("남은", []), ("", [])])
+def test_directions_in_live_text(text, expected):
+    assert find_live_directions(text) == expected
+
+
+@pytest.fixture
+def heard(monkeypatch, tmp_path):
+    """Whisper 대신 정해 둔 문장을 돌려주는 처리 과정. (방향, 명령)을 모은다."""
+    monkeypatch.setenv("VOICE_LOG_DIR", str(tmp_path))
+
+    def run(whisper, live):
+        moved, sent = [], []
+        nothing = lambda *_: None
+        pipeline = Pipeline(nothing, nothing, nothing, nothing, nothing, sent.append, nothing, lambda name, count: moved.extend([name] * count),
+                            lambda number: moved.append(number), nothing)
+        pipeline.sender = type("Sender", (), {"send_command": lambda *_: 0, "send_this": lambda *_: 0})()
+        tools = {"stt": type("STT", (), {"speech2text": lambda *_: whisper})(),
+                 "keyword": type("LLM", (), {"extract_keyword": lambda *_: ([], [])})()}
+        pipeline._work(tools, 1, "mic", None, 1, live)
+        return moved, sent
+    return run
+
+
+def test_live_text_helps_only_when_whisper_misses(heard):
+    assert heard("시청해 주셔서 감사합니다.", "오른쪽") == (["오른쪽"], [])
+    assert heard("오른쪽", "오른쪽 으로") == (["오른쪽"], [])          # 한 번만 옮긴다
+    assert heard("왼쪽으로", "오른쪽") == (["왼쪽"], [])
+    assert heard("가져와줘", "오른쪽") == ([], ["가져와줘"])
+    assert heard("스톱", "위로") == ([], [])
+    assert heard("고맙습니다", "고맙 습니다") == ([], [])
+    assert heard("3번 선택", "") == ([3], [])
+    assert heard("삐트로", "여유롭") == (["아래"], [])
+
+
+def test_direction_works_before_listening_starts(heard):
+    moved, nothing = [], lambda *_: None
+    pipeline = Pipeline(nothing, nothing, nothing, nothing, nothing, nothing, nothing, lambda *move: moved.append(move), nothing, nothing)
+    pipeline._heard_live("오른 쪽 두 번")
+    pipeline._move_by_live_text("대기 중")
+    pipeline._move_by_live_text("대기 중")
+    assert moved == [("오른쪽", 2)]
+
+
+def test_one_syllable_word_is_a_sentence():
+    recorder = Recorder()
+    assert not run(recorder, True, 0.4)     # "위": 0.1초와 말이 끝난 뒤의 여유 0.3초
+    assert run(recorder, False, 1.3)
+
+
+@pytest.mark.parametrize("name", ["위로", "아래로", "왼쪽", "오른쪽으로"])
+@pytest.mark.parametrize("words, count", [
+    ("한 번", 1), ("두번", 2), ("두 번", 2), ("2번", 2), ("2 번", 2), ("세번", 3), ("세 번", 3), ("3번", 3),
+    ("네 칸", 4), ("다섯 번", 5), ("여섯번", 6), ("열 번", 10), ("12번", 12), ("두 번째", 2), ("삼 번", 3)])
+def test_moves_as_many_times_as_spoken(name, words, count):
+    way = find_directions(name)
+    for text in (f"{name} {words}", f"{name} {words}.", f"{name}, {words}", f"{name} {words} 이동해줘", f"{words} {name}",
+                 f"{name} {words}만"):
+        assert find_directions(text) == way * count, text
+        assert find_live_directions(text) == way * count, text
+        assert find_commands(text) == [], text              # "2번" 은 로봇 명령 번호가 아니다
+        assert is_only_commands(remove_moves(text)), text
+
+
+def test_counts_belong_to_their_direction():
+    assert find_moves("오른쪽 두 번 위로 세 번") == [("오른쪽", 2), ("위", 3)]
+    assert find_moves("위로 왼쪽 2번") == [("위", 1), ("왼쪽", 2)]
+    assert find_moves("오른쪽 두 번, 아래") == [("오른쪽", 2), ("아래", 1)]
+    assert find_moves("오른쪽 두 번 눌러줘") == [("오른쪽", 2)]
+    assert [n for _, n in find_commands("오른쪽 3번 눌러줘")] == [2]
+    for text in ("2번", "두 번", "세 번 말했어", "오른쪽 0번", "오른쪽 두 번 말고"):
+        assert find_directions(text) == [], text
+
+
+@pytest.mark.parametrize("number, texts", [
+    (1, ["일번 선택", "1번 선택", "1번선택", "일 번 선택해줘", "1번을 선택해 주세요.", "일본 선택"]),
+    (2, ["이번 선택", "2번 선택"]),
+    (3, ["삼번 선택", "3번 선택!", "삼 번 선택", "3번 객체 선택", "3번으로 이동", "3번 객체로 이동해줘", "3번 선텍"]),
+    (10, ["십번 선택", "10번 선택"]), (12, ["십이번 선택", "12번 선택", "십 이번 선택"]), (20, ["이십번 선택"]),
+    (21, ["이십일 번 선택"])])
+def test_select_by_number(number, texts):
+    for text in texts:
+        assert find_moves(text) == [(SELECT, number)], text
+        assert find_live_moves(text) == [(SELECT, number)], text
+        assert find_commands(text) == [] and find_this(text) == "", text
+        assert is_only_commands(remove_moves(text)), text
+
+
+def test_number_count_and_command_do_not_mix():
+    assert find_moves("오른쪽 3번") == [("오른쪽", 3)]
+    assert find_moves("오른쪽으로 3번 이동") == [("오른쪽", 3)]
+    assert find_moves("3번 선택, 오른쪽 두 번") == [(SELECT, 3), ("오른쪽", 2)]
+    assert find_moves("3번 선택하고 눌러줘") == find_moves("3번 선택해서 가져와") == [(SELECT, 3)]
+    assert find_moves("3번 선택 눌러줘") == [(SELECT, 3)] and [n for _, n in find_commands("3번 선택 눌러줘")] == [2]
+    for text in ("3번", "3번 이동", "선택", "3층 선택", "0번 선택", "이번 선택지는 뭐야", "물체 선택해서", "103번 선택"):
+        assert find_moves(text) == [], text
+
+
+def test_words_often_misheard():
+    assert find_moves("삐트로") == [("아래", 1)] and find_moves("미트로 두 번") == [("아래", 2)]
+    assert find_moves("비트로만") == [] and find_moves("미트볼") == []

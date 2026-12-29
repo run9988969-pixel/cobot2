@@ -8,3 +8,10 @@ log/
 logs/
 resource/vosk-model-*/
 resource/.download/
+picture_point/picture/
+picture_point/result/
+# 컨테이너에서 가져온 외부 패키지 (clip, ftfy, regex, wcwidth)
+picture_point/lib/
+model/*.pt
+# 같은 저장소의 feat/eye-tracking 브랜치에 있음
+eye-tracking/
