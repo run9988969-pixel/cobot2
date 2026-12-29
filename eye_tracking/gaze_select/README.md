@@ -86,6 +86,9 @@ python3 follow_surface.py --user P02                 # 두 번째부터
 | `how` | `yes` = 확인한 물건, `click` = 직접 클릭 |
 | `camera_distance_mm`, `depth_filled` | 카메라에서 물건까지 거리, 물건 안에서 깊이가 재진 비율 |
 
+> **지금 `base_mm`은 약 5 cm 틀릴 가능성이 큽니다. 이 위치로 집거나 누르러 가지 마세요.**
+> 팀 손목 카메라 보정값(`T_gripper2camera.npy`)으로 저장된 깊이 사진을 계산하면 테이블 높이가 0이 아니라 약 50 mm로 나옵니다(13장). 다시 다듬은 보정값으로는 약 -1 mm입니다. `gaze_config.py`의 `HAND_EYE_FILE`을 바꾸면 `surfaces.npz`, `around.npz`, `spots.json`, `shift.json`과 시선 보정도 새로 만들어야 하고, 실제 로봇에서 다시 확인해야 합니다.
+
 카메라에서 25 cm~1 m 밖이거나, 깊이가 60%도 안 재졌거나, 다시 찍어도 잘려 있으면 위치 대신 `reason`을 보냅니다.
 아직 `cobot2_msgs/GraspTarget`과 연결되어 있지 않습니다. `/selected_object`와 이름을 다르게 한 것은 `pick_lift.py`가 바로 집으려고 하지 않게 하기 위해서입니다.
 
@@ -105,6 +108,7 @@ ros2 topic echo /gazed_object std_msgs/msg/String --full-length
 
 ### 아직 확인하지 못한 것과 한계
 
+- 손목 카메라 보정값 때문에 위치가 약 5 cm 틀릴 가능성이 큽니다 (위의 토픽 설명 참고).
 - 잘린 물건 다시 찍기는 **가짜 로봇에서만** 시험했습니다.
 - 다른 사람, 다른 PC에서는 시험하지 않았습니다.
 - 그리퍼에 가려진 물건은 위치가 조금 어긋날 수 있습니다.
