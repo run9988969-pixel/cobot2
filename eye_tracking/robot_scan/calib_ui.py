@@ -15,6 +15,7 @@ import json
 import os
 import re
 import signal
+import struct
 import subprocess
 import sys
 import threading
@@ -26,17 +27,20 @@ from PyQt5 import QtCore, QtGui, QtWidgets
 from PyQt5.QtCore import Qt
 
 HERE = Path(__file__).resolve().parent
+sys.path.insert(0, str(HERE))
+import person  # noqa: E402
+
 ROOT = HERE.parent
 SCANS = ROOT / "scans"
 RESULTS = ROOT / "results" / "gaze_table_test"
 GOOD = {"table": 0.9, "wall": 0.35}      # share of the picture that must have been seen (same as gaze_live.py)
 CHECK_VALID_S = 600
 
-# key, title, when it is needed. table / wall / webcam move the robot (scan_sweep.py --parts), gaze does not
-ITEMS = [("table", "테이블 촬영", "로봇이 테이블을 촬영해 지도를 만듭니다.\n다시 할 때: 로봇이나 테이블을 옮김"),
-         ("wall", "벽 촬영", "로봇이 앞쪽 벽과 스티커를 촬영해 지도를 만듭니다.\n다시 할 때: 로봇이나 벽을 바꿈, 스티커를 옮기거나 더 붙임"),
+# key, title, when it is needed. All move the robot: table / wall / webcam with scan_sweep.py --parts, gaze with robot_look.py
+ITEMS = [("table", "테이블 촬영", "로봇이 테이블을 촬영해 지도를 만듭니다. 박스까지 함께 찍습니다.\n물건을 치우고 하면 전선 위치도 갱신합니다.  다시 할 때: 테이블이나 전선을 옮김"),
+         ("wall", "벽 촬영", "로봇이 앞쪽 벽을 촬영해 지도를 만듭니다.\n다시 할 때: 로봇이나 벽을 옮김, 벽에 붙인 것이 바뀜"),
          ("webcam", "웹캠 위치", "웹캠이 어디에 있는지 찾습니다. 사람이 웹캠 앞에 서야 합니다.\n다시 할 때: 웹캠을 옮기거나 돌림"),
-         ("gaze", "시선 (테이블 + 벽 스티커)", "보는 사람의 눈에 맞춥니다. 로봇은 움직이지 않습니다.\n다시 할 때: 사람이 바뀜, 웹캠 위치를 다시 보정함")]
+         ("gaze", "시선 (로봇 카메라 렌즈 보기)", "보는 사람의 눈에 맞춥니다. 로봇이 카메라를 네 곳에서 보여 줍니다.\n다시 할 때: 사람이 바뀜, 웹캠 위치를 다시 보정함")]
 # seconds per block, from the event log of the 2026-12-28 14:07 scan
 BLOCKS = {"table": 53, "wall": 49, "look": 16, "user": 20, "back": 7}
 NEEDS = {"table": ("table", "wall"), "wall": ("wall", "look", "back"), "webcam": ("user", "back")}
@@ -44,7 +48,7 @@ NEEDS = {"table": ("table", "wall"), "wall": ("wall", "look", "back"), "webcam":
 
 def seconds(keys):
     blocks = {b for k in keys for b in NEEDS.get(k, ())}
-    return sum(BLOCKS[b] for b in blocks) + (60 if "gaze" in keys else 0)
+    return sum(BLOCKS[b] for b in blocks) + (120 if "gaze" in keys else 0)
 
 
 def clock(sec):
@@ -178,8 +182,8 @@ def webcam_problem(name="C270"):
     return ""
 
 
-def status():
-    """What is calibrated now, from the files the programs saved."""
+def status(who):
+    """What is calibrated now, from the files the programs saved. who: whose gaze (person.key)."""
     s = dict(webcam=None, failed=None, unconfirmed=None, table=None, wall=None, gaze=None)
     for d in sorted(SCANS.glob("*_sweep"), reverse=True):
         good = read_json(d / "webcam_calib" / "webcam_calib.json")
@@ -195,8 +199,8 @@ def status():
                 s[k] = d
     for f in sorted(RESULTS.glob("*.json"), reverse=True):
         r = read_json(f)
-        if r and (r.get("result") or {}).get("model"):             # a calibration, not an accuracy test
-            s["gaze"] = (f, r.get("session"), bool(r["result"].get("corrected_wall")))
+        if r and (r.get("result") or {}).get("model") and person.fits(r.get("user"), who):             # a calibration, not an accuracy test
+            s["gaze"] = (f, r.get("session"), r.get("kind") == "lens")
             break
     return s
 
@@ -226,6 +230,76 @@ class Runner(QtCore.QObject):
         """Same as Ctrl+C in its terminal."""
         if self.proc.poll() is None:
             self.proc.send_signal(signal.SIGINT)
+
+
+class CameraPanel(QtWidgets.QWidget):
+    """What the robot camera sees, beside the window. cam_view.py reads the camera in its own process."""
+    WIDTH = 640
+    picture = QtCore.pyqtSignal(object, bytes)
+
+    def __init__(self):
+        super().__init__()
+        self.proc, self.last, self.started = None, 0.0, 0.0
+        lay = QtWidgets.QVBoxLayout(self)
+        lay.setContentsMargins(0, 16, 20, 14)
+        title = QtWidgets.QLabel("로봇 카메라")
+        title.setObjectName("title")
+        lay.addWidget(title)
+        self.view = QtWidgets.QLabel()
+        self.view.setFixedSize(self.WIDTH, self.WIDTH * 9 // 16)
+        self.view.setAlignment(Qt.AlignCenter)
+        self.view.setStyleSheet("background:#1d2330; color:#ffffff; border-radius:8px; font-size:17px;")
+        lay.addWidget(self.view)
+        lay.addStretch(1)
+        self.picture.connect(self.show_picture)
+        self.timer = QtCore.QTimer(self, interval=500, timeout=self.watch)
+
+    def start(self):
+        self.timer.start()
+        self.view.setText("영상을 기다리는 중입니다")
+        self.run()
+
+    def run(self):
+        self.started = time.monotonic()
+        try:
+            self.proc = subprocess.Popen([sys.executable, str(HERE / "cam_view.py")], stdin=subprocess.DEVNULL,
+                                         stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, start_new_session=True)
+        except OSError:
+            self.proc = None
+            return
+        threading.Thread(target=self.read, args=(self.proc,), daemon=True).start()
+
+    def read(self, proc):
+        while True:
+            head = proc.stdout.read(4)
+            data = proc.stdout.read(struct.unpack(">I", head)[0]) if len(head) == 4 else b""
+            if not data:
+                break
+            try:
+                self.picture.emit(proc, data)
+            except RuntimeError:                                   # the window is gone
+                break
+        proc.wait()
+
+    def show_picture(self, proc, data):
+        pic = QtGui.QPixmap()
+        if proc is self.proc and pic.loadFromData(data, "JPG"):
+            self.last = time.monotonic()
+            self.view.setPixmap(pic.scaled(self.view.size(), Qt.KeepAspectRatio, Qt.SmoothTransformation))
+
+    def watch(self):
+        """An old picture must not look like a live one."""
+        now = time.monotonic()
+        if now - max(self.last, self.started) > 2:
+            self.view.setText("로봇 카메라 영상이 없습니다" if camera_on() else "로봇 카메라가 꺼져 있습니다")
+        if (self.proc is None or self.proc.poll() is not None) and now - self.started > 5:
+            self.run()
+
+    def stop(self):
+        self.timer.stop()
+        proc, self.proc = self.proc, None
+        if proc and proc.poll() is None:
+            proc.terminate()
 
 
 class Picture(QtWidgets.QLabel):
@@ -291,6 +365,7 @@ HELP = """
 <p style="color:#b3261e; font-weight:600;">위험하면 이 창의 '정지'가 아니라 비상정지를 누르세요.</p>
 <h3>순서</h3>
 <ol>
+<li>맨 위에서 <b>시선을 쓸 사람</b>(코드)과 <b>안경</b>을 고릅니다. 시선 보정은 사람과 안경마다 따로 저장됩니다.</li>
 <li>필요한 항목은 미리 체크되어 있습니다. <b>시작</b>을 누릅니다.</li>
 <li>로봇이 안전하게 움직일 수 있는지 먼저 계산합니다. 이때 로봇은 움직이지 않습니다.</li>
 <li>확인 창에 체크하고 <b>로봇 시작</b>을 누르면 로봇이 촬영합니다. 비상정지를 잡고 계세요.</li>
@@ -304,10 +379,10 @@ HELP = """
 <b>긴 삐</b> = 웹캠을 보고 가만히 &nbsp;&nbsp; <b>삐삐삐</b> = 끝</p>
 <h3>시선: 사람이 할 일</h3>
 <ol>
-<li>테이블 그림에서 구멍 하나를 빨간 화살표가 가리킵니다. 맨 위에 몇 번째 줄인지도 나옵니다.</li>
-<li>화면이 아니라 <b>실제 테이블에서</b> 그 구멍을 보면서 스페이스 키를 누르고 1초 기다립니다.</li>
-<li><b>삐</b> 소리가 나면 다음 구멍입니다. 테이블 구멍 16개가 끝나면 <b>벽의 스티커</b>가 이어집니다.</li>
-<li>끝나면 읽힌 시선이 테이블 그림 위에 겹쳐 나옵니다. 빨간 점이 있으면 <b>R</b>을 눌러 다시 하고, 괜찮으면 <b>스페이스</b>로 저장합니다.</li>
+<li>비상정지를 들고 웹캠 앞 평소 자리에 섭니다. 새 창에서 <b>스페이스</b>를 누르면 로봇이 카메라를 보여 줍니다.</li>
+<li>화면이 아니라 <b>로봇 카메라의 렌즈</b>를 보면서 스페이스를 누르고, <b>소리가 날 때까지</b> 2초쯤 계속 봅니다.</li>
+<li>스페이스를 누르면 다음 자리로 갑니다. 모두 <b>네 곳</b>입니다. 움직이는 동안 아무 키나 누르면 멈춥니다.</li>
+<li>끝나면 로봇이 원래 자리로 돌아가고 저장됩니다. 실시간 보기에서 "맞나요?"에 답한 곳도 보정에 더해져 점점 잘 맞습니다.</li>
 </ol>
 <h3>안 될 때</h3>
 <p>"먼저 꺼 주세요"가 나오면 그 프로그램을 끕니다. 로봇은 자동(Auto) 모드여야 합니다.</p>
@@ -329,7 +404,15 @@ class Window(QtWidgets.QMainWindow):
     # ------------------------------------------------------------ layout ---
     def build(self):
         root = QtWidgets.QWidget()
-        self.setCentralWidget(root)
+        both = QtWidgets.QWidget()
+        side = QtWidgets.QHBoxLayout(both)
+        side.setContentsMargins(0, 0, 0, 0)
+        side.setSpacing(0)
+        self.cam = CameraPanel()
+        self.cam.hide()
+        side.addWidget(root, 1)
+        side.addWidget(self.cam)
+        self.setCentralWidget(both)
         lay = QtWidgets.QVBoxLayout(root)
         lay.setContentsMargins(20, 16, 20, 14)
         lay.setSpacing(12)
@@ -343,8 +426,27 @@ class Window(QtWidgets.QMainWindow):
         row.addStretch(1)
         self.help_btn = QtWidgets.QPushButton("사용 방법")
         self.help_btn.clicked.connect(self.show_help)
+        self.cam_btn = QtWidgets.QPushButton("로봇 카메라 보기")
+        self.cam_btn.clicked.connect(lambda: self.show_cam(self.cam.isHidden()))
+        row.addWidget(self.cam_btn)
         row.addWidget(self.help_btn)
         row.addWidget(self.all_btn)
+        lay.addLayout(row)
+
+        row = QtWidgets.QHBoxLayout()                              # whose gaze: maps and webcam position are for everybody
+        ask = QtWidgets.QLabel("시선을 쓸 사람")
+        self.who, self.glasses = QtWidgets.QComboBox(), QtWidgets.QComboBox()
+        for text, value in (("안경: 고르세요", None), ("안경 안 씀", False), ("안경 씀", True)):
+            self.glasses.addItem(text, value)
+        self.fill_who()
+        self.who.activated.connect(self.pick_who)
+        self.glasses.activated.connect(self.pick_who)
+        for w in (ask, self.who, self.glasses):
+            row.addWidget(w)
+        hint = QtWidgets.QLabel("보정은 사람과 안경마다 따로 저장됩니다")
+        hint.setObjectName("small")
+        row.addWidget(hint)
+        row.addStretch(1)
         lay.addLayout(row)
 
         card = QtWidgets.QFrame()
@@ -446,6 +548,17 @@ class Window(QtWidgets.QMainWindow):
         self.help.show()
         self.help.raise_()
 
+    def show_cam(self, on):
+        if on == self.cam.isHidden():
+            wide = self.cam.sizeHint().width()
+            width = self.width() + (wide if on else -wide)         # before the layout widens the window by itself
+            self.cam.setVisible(on)
+            self.cam.start() if on else self.cam.stop()
+            self.cam_btn.setText("로봇 카메라 닫기" if on else "로봇 카메라 보기")
+            for part in (self.centralWidget(), self):              # else the old minimum width still holds
+                part.layout().activate()
+            QtCore.QTimer.singleShot(0, lambda: self.resize(width, self.minimumSizeHint().height()))
+
     def show_log(self, on):
         self.log.setVisible(on)
         self.log_btn.setText("기록 닫기" if on else "기록 보기")
@@ -472,6 +585,32 @@ class Window(QtWidgets.QMainWindow):
         self.banner.setStyleSheet(f"background:{bg}; color:{fg}; border-radius:8px; padding:10px; font-weight:700; font-size:{size}px;")
 
     # ------------------------------------------------------------- state ---
+    def fill_who(self):
+        p = person.read()
+        self.who.clear()
+        self.who.addItems(p["codes"] + ["새 사람 추가"])
+        self.who.setCurrentText(p["code"])
+        self.glasses.setCurrentIndex(self.glasses.findData(p["glasses"]))
+
+    def pick_who(self):
+        old = person.read()
+        code, glasses = self.who.currentText(), self.glasses.currentData()
+        if self.who.currentIndex() == self.who.count() - 1:       # a new one: the next free number, nobody types a name
+            code, glasses = f"P{max(int(c[1:]) for c in old['codes']) + 1:02d}", None
+        elif code != old["code"]:                                 # do not keep the glasses of the person before
+            glasses = None
+        person.write(code, glasses)
+        self.fill_who()
+        self.refresh()
+        self.suggest()
+
+    def who_ready(self):
+        """Looking belongs to one person; ask before anything is stored under the wrong one."""
+        if person.read()["glasses"] is None:
+            self.say(f"맨 위에서 {person.read()['code']}의 안경 여부를 먼저 고르세요.", "bad")
+            return False
+        return True
+
     def picked(self):
         return [k for k, *_ in ITEMS if self.box[k].isChecked()]
 
@@ -481,7 +620,7 @@ class Window(QtWidgets.QMainWindow):
             b.setChecked(on)
 
     def refresh(self):
-        s = self.now = status()
+        s = self.now = status(person.key())
 
         def put(key, text, good):
             self.state[key].setText(text)
@@ -498,9 +637,9 @@ class Window(QtWidgets.QMainWindow):
             put("webcam", f"완료  {when(s['webcam'].name)}", True)
         self.gaze_ok = bool(s["gaze"] and s["webcam"] and s["gaze"][1] == s["webcam"].name)
         if self.gaze_ok and not s["failed"]:
-            put("gaze", f"완료  {when(s['gaze'][0].name)}\n" + ("테이블 + 벽" if s["gaze"][2] else "테이블만 (벽은 안 됨)"), s["gaze"][2])
+            put("gaze", f"완료  {when(s['gaze'][0].name)}  ({person.words(person.key())})\n" + ("렌즈 보기" if s["gaze"][2] else "예전 방식 (점, 스티커)"), True)
         else:
-            put("gaze", "다시 필요" if s["gaze"] else "필요함", False)
+            put("gaze", ("다시 필요" if s["gaze"] else "필요함") + f"\n({person.words(person.key())})", False)
         self.review = next((d for d in (s["failed"], s["unconfirmed"])
                             if d and (d / "webcam_calib" / "where.json").exists()), None)
         self.buttons()
@@ -526,13 +665,15 @@ class Window(QtWidgets.QMainWindow):
         return bool(self.runs)
 
     def robot_running(self):
-        return self.busy() and (self.kind == "robot" or self.kind == "live" and self.live_robot)
+        return self.busy() and (self.kind in ("robot", "gaze") or self.kind == "live" and self.live_robot)
 
     def buttons(self):
         idle, keys = not self.busy(), self.picked()
         for b in self.box.values():
             b.setEnabled(idle)
         self.all_btn.setEnabled(idle)
+        self.who.setEnabled(idle)
+        self.glasses.setEnabled(idle)
         self.all_btn.setText("전체 해제" if len(keys) == len(ITEMS) else "전체 선택")
         self.go_btn.setEnabled(idle and bool(keys))
         self.go_btn.setText(f"시작  ·  약 {clock(seconds(keys))}" if keys else "시작")
@@ -580,6 +721,8 @@ class Window(QtWidgets.QMainWindow):
     def start(self):
         if self.busy() or not self.picked():
             return
+        if "gaze" in self.picked() and not self.who_ready():
+            return
         self.keys = self.picked()
         self.log.clear()
         if self.robot_keys():
@@ -618,20 +761,23 @@ class Window(QtWidgets.QMainWindow):
         self.say("5초 뒤 로봇이 움직입니다. 비상정지를 잡으세요.", "look")
         self.launch("robot", [self.scan_cmd(False)])
 
-    def ask_motion(self):
+    def ask_motion(self, gaze=False):
         d = QtWidgets.QDialog(self)
         d.setWindowTitle("로봇을 움직입니다")
         lay = QtWidgets.QVBoxLayout(d)
         lay.setContentsMargins(20, 16, 20, 16)
         lay.setSpacing(12)
         back = self.keys == ["return"]
-        names = "시작 자세로 복귀" if back else " + ".join(n for k, n, _ in ITEMS if k in self.robot_keys())
-        t = QtWidgets.QLabel("안전 검사를 통과했습니다")
+        names = "시작 자세로 복귀" if back else " + ".join(n for k, n, _ in ITEMS if k in (["gaze"] if gaze else self.robot_keys()))
+        t = QtWidgets.QLabel("길은 움직이기 직전마다 검사합니다" if gaze else "안전 검사를 통과했습니다")
         t.setObjectName("head")
         lay.addWidget(t)
-        lay.addWidget(QtWidgets.QLabel(names + ("" if back else f"  ·  로봇 약 {clock(seconds(self.robot_keys()))}")))
+        lay.addWidget(QtWidgets.QLabel(names + ("" if back else f"  ·  로봇 약 {clock(seconds(["gaze"] if gaze else self.robot_keys()))}")))
         items = ["비상정지를 잡은 사람이 있음", "팔이 지나갈 곳에 사람과 물건이 없음"]
-        if "webcam" in self.keys:
+        if gaze:
+            items.append(f"지금 볼 사람은 {person.words(person.key())}")
+            items += ["볼 사람이 웹캠 앞 평소 자리에 서 있음", "웹캠을 옮기지 않았음 (옮겼으면 '웹캠 위치'부터)"]
+        elif "webcam" in self.keys:
             items.append("웹캠 앞에 사람이 서 있음")
         ok = QtWidgets.QPushButton("로봇 시작")
         ok.setObjectName("go")
@@ -669,21 +815,29 @@ class Window(QtWidgets.QMainWindow):
         return False
 
     def start_gaze(self):
-        if self.busy() or not self.ready_to_look():
+        if self.busy() or not self.ready_to_look() or self.blocked(True):
             return
-        self.say("시선 보정 창을 여는 중입니다. 웹캠 앞에 서세요.")
+        if not self.ask_motion(gaze=True):
+            self.say("취소했습니다. 로봇은 움직이지 않았습니다.")
+            return
+        if self.busy() or self.blocked(True):
+            return
+        self.say("시선 보정 창을 여는 중입니다. 할 일은 그 창에 나옵니다.\n비상정지를 손에 드세요.", "look")
         self.launch("gaze", [[ROOT / ".venv/bin/python", HERE / "gaze_live.py", "--calibrate"]])
 
     def collect(self):
         """Looks with face pictures, to train the gaze model (gaze_collect.py). The robot does not move."""
-        if self.busy() or not self.ready_to_look():
+        if self.busy() or not self.who_ready() or not self.ready_to_look():
             return
         self.keys = []
         self.say("창을 여는 중입니다. 서는 자리와 할 일은 그 창에 나옵니다. 로봇은 움직이지 않습니다.")
         self.launch("collect", [[ROOT / ".venv/bin/python", HERE / "gaze_collect.py"]])
 
     def live(self):
-        if self.busy() or not self.ready_to_look():
+        if self.busy() or not self.who_ready() or not self.ready_to_look():
+            return
+        if not self.gaze_ok:
+            self.say(f"{person.words(person.key())}: 이 웹캠 위치에서 한 시선 보정이 없습니다.\n먼저 '시선'을 골라 보정하세요.", "bad")
             return
         box = QtWidgets.QMessageBox(QtWidgets.QMessageBox.Question, "로봇도 움직일까요?",
                                     "스페이스 키로 '지금 보는 곳'을 확인할 때, 로봇이 카메라로 그곳을 보러 가게 할까요?\n\n"
@@ -770,7 +924,7 @@ class Window(QtWidgets.QMainWindow):
         elif t.startswith("check only: the robot did not move"):
             self.ok_text = True
         elif t.startswith("webcam /dev/") and self.kind == "gaze":
-            self.say("새 창에 표시된 구멍이나 스티커를 실제로 찾아 보면서\n스페이스 키를 누르세요.")
+            self.say("새 창의 안내대로 로봇 카메라의 렌즈를 보세요.\n로봇이 움직입니다. 비상정지를 손에 드세요.")
         elif "the measured bias is now used" in t:
             self.ok_text = True
             self.say("시선 보정을 저장했습니다.", "good")
@@ -811,6 +965,11 @@ class Window(QtWidgets.QMainWindow):
                 self.say("촬영은 끝났지만 계산을 중단했습니다. 다시 하세요.", "bad")
             else:
                 after = self.after_scan
+        elif kind == "cables":
+            if stopped or code != 0:
+                self.say("전선 위치를 갱신하지 못했습니다. 예전 것을 계속 씁니다.\n테이블 사진은 저장되었습니다. '기록 보기'를 확인하세요.", "bad")
+            else:
+                after = self.after_cables
         elif kind == "webcam":
             after = self.after_webcam
         elif kind == "gaze":
@@ -829,18 +988,11 @@ class Window(QtWidgets.QMainWindow):
             QtCore.QTimer.singleShot(0, after)
 
     def gaze_result(self):
-        """The accuracy in plain words. The holes are 150 mm apart: a 90 % error above half of that picks wrong ones."""
-        r = read_json(self.now["gaze"][0])["result"]
-        c = r["corrected"]
-        text = f"시선 오차: 보통 {c['mm_median'] / 10:.0f}cm, 큰 경우 {c['mm_p90'] / 10:.0f}cm"
-        if r.get("corrected_wall"):
-            text += f"  (벽: 보통 {r['corrected_wall']['mm_median'] / 10:.0f}cm)"
-        if r.get("order_shift"):
-            self.say(f"{text}\n보는 순서가 소리와 한 칸 어긋났습니다. '시선'을 한 번 더 하세요.", "bad")
-        elif c["mm_p90"] > 75:
-            self.say(f"{text}\n오차가 큽니다. '시선'을 한 번 더 해 보세요.", "bad")
-        else:
-            self.say(f"모두 마쳤습니다. {text}\n'실시간 보기'로 확인하세요.", "good")
+        """The result in plain words."""
+        d = read_json(self.now["gaze"][0])
+        text = f"시선 보정을 마쳤습니다. 네 곳이 서로 평균 {d['result']['deg_mean']:.1f}도 안에서 맞습니다."
+        self.say(text + ("\n'실시간 보기'로 확인하세요." if d.get("shift") else
+                         "\n처음 하는 사람입니다. '실시간 보기'에서 6곳을 확인하면 더 정확해집니다."), "good")
 
     def clear_ticks(self):
         for b in self.box.values():
@@ -855,6 +1007,22 @@ class Window(QtWidgets.QMainWindow):
             if k in self.keys and seen < GOOD[k]:
                 self.say(f"{name} 사진이 부족합니다 (보인 부분 {seen:.0%}, 기준 {GOOD[k]:.0%}).\n이전 사진을 계속 씁니다. 다시 해 보세요.", "bad")
                 return
+        if "table" in self.keys and QtWidgets.QMessageBox.question(
+                self, "테이블이 비어 있었나요?", "방금 촬영할 때 테이블에 전선만 있고 물건은 없었나요?\n\n"
+                "예: 전선 위치를 새로 기억해, 전선을 물체로 잘못 보지 않게 합니다.\n"
+                "아니요: 전선 위치는 예전 것을 그대로 씁니다. (물건이 있었는데 '예'를 누르면 그 물건을 못 찾게 됩니다)",
+                QtWidgets.QMessageBox.Yes | QtWidgets.QMessageBox.No, QtWidgets.QMessageBox.No) == QtWidgets.QMessageBox.Yes:
+            self.scanned = self.session, self.face_failed
+            self.say("전선 위치를 기억하는 중입니다. 로봇은 움직이지 않습니다.")
+            self.launch("cables", [[ROOT / ".venv-map/bin/python", HERE / "live_table.py", "--clutter", self.session]])
+            return
+        self.scan_done()
+
+    def after_cables(self):
+        self.session, self.face_failed = self.scanned     # launch() forgot them
+        self.scan_done()
+
+    def scan_done(self):
         if "webcam" in self.keys:
             self.after_webcam()
         else:
@@ -901,6 +1069,7 @@ class Window(QtWidgets.QMainWindow):
             self.say("로봇이 움직이는 동안에는 닫을 수 없습니다. 먼저 정지를 누르세요.", "bad")
             e.ignore()
             return
+        self.cam.stop()
         for r in self.runs:
             r.interrupt()
         e.accept()
@@ -919,7 +1088,11 @@ def main():
     room = app.primaryScreen().availableGeometry()
     w.resize(min(760, room.width()), 10)
     w.show()
-    return app.exec_()
+    if room.width() >= 760 + CameraPanel.WIDTH + 40:
+        w.show_cam(True)
+    code = app.exec_()
+    w.cam.stop()                                                   # Ctrl+C does not go through closeEvent
+    return code
 
 
 if __name__ == "__main__":

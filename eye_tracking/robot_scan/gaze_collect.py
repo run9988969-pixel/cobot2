@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Collect training data for the gaze model: the user looks at 16 bolt holes and the wall stickers, one after the other, in
+"""Collect training data for the gaze model: the user looks at the table dots and the wall stickers, one after the other, in
 several rounds (other places to stand, other head turns). For every look the face cut-outs that the gaze model sees are kept
 together with the right answer. The robot is not used.
 
@@ -24,6 +24,7 @@ HERE = Path(__file__).resolve().parent
 sys.path[:0] = [str(HERE), str(HERE.parent)]
 import gaze_live as gl  # noqa: E402
 import gaze_objects as go  # noqa: E402
+import person  # noqa: E402
 from ktext import put  # noqa: E402
 
 DATA = HERE.parent / "data" / "gaze_train"
@@ -40,8 +41,8 @@ def finished():
 class Collect(go.PointCalib):
     """Same handling as the calibration, but the order is mixed and every finished look is written to disk at once."""
 
-    def __init__(self, T_bw, table_z, stickers, folder, model):
-        super().__init__(T_bw, table_z, stickers)
+    def __init__(self, T_bw, table_z, stickers, dots, folder, model):
+        super().__init__(T_bw, table_z, stickers, dots)
         rng = np.random.default_rng()                     # table first, then wall; mixed, so that the eyes can not run ahead
         self.todo = [int(k) for k in rng.permutation(self.holes)] + [int(k) + self.holes for k in rng.permutation(len(self.stickers))]
         self.folder, self.model, self.faces, self.heads, self.last = folder, model, [], [], None
@@ -118,7 +119,7 @@ def draw_intro(n, face):
     put(img, 60, 50, f"{n + 1}번째 바퀴   (모두 {len(ROUNDS)}바퀴)", 36, (120, 120, 120))
     put(img, 60, 130, place, 74, (0, 0, 215))
     put(img, 60, 250, how, 44, (30, 30, 30))
-    for i, t in enumerate(("1.  화면에 표시된 구멍이나 스티커를 찾습니다", "2.  화면 말고 실제 그 자리를 보면서 스페이스를 한 번 누릅니다",
+    for i, t in enumerate(("1.  화면에 표시된 점이나 스티커를 찾습니다", "2.  화면 말고 실제 그 자리를 보면서 스페이스를 한 번 누릅니다",
                            "3.  '띵' 소리가 날 때까지 계속 봅니다 (약 1.5초)", "4.  다음 자리가 나옵니다. 한 바퀴에 약 2분입니다")):
         put(img, 60, 380 + 56 * i, t, 30, (60, 60, 60))
     put(img, 60, 640, "준비되면 스페이스       Esc = 그만하기 (끝낸 바퀴는 저장됨)", 34, (150, 90, 30))
@@ -141,6 +142,9 @@ def main():
     ws = json.loads((HERE / "workspace.json").read_text())
     table_z, box = mos.get("table_z_mm", 0.0), (*mos["table"]["x_mm"], *mos["table"]["y_mm"])
     stickers = go.find_stickers(cv2.imread(str(wall_pics / "mosaic" / "wall_raw.png")), (*wall["y_mm"], *wall["z_mm"]), ws.get("wall_x_mm", wall["x_mm"]))
+    dots, problem = go.table_points(cv2.imread(str(pics / "mosaic" / "table_raw.png")), box)
+    if problem:
+        raise SystemExit(f"STOP: {problem}")
     T_bw, K = np.array(cal["T_base_webcam"]), np.array(cal["K"])
     W, H = cal.get("image_size") or [1280, 720]
     hfov = math.degrees(2 * math.atan(W / 2 / K[0, 0]))
@@ -148,7 +152,7 @@ def main():
     print("loading UniGaze-B ...")
     gaze = UniGazeAdapter(hfov=hfov)
     scale = gl.scale_from_session(gaze, session, T_bw) or 1.0
-    bias = go.latest_bias()
+    bias = go.latest_bias(person.key())
     dev = gl.find_webcam()
     if dev is None:
         raise SystemExit("webcam not found, or another program is using it")
@@ -184,7 +188,7 @@ def main():
                     off = [float(np.load(f)["off_deg"]) for f in c.folder.glob("look_*.npz")]
                     n = min(len(finished()), len(ROUNDS) - 1)
                     (c.folder / "round.json").write_text(json.dumps(dict(
-                        place=ROUNDS[n][0], how=ROUNDS[n][1], looks=len(c.logs), off_deg_median=float(np.median(off)), session=session.name,
+                        user=person.key(), place=ROUNDS[n][0], how=ROUNDS[n][1], looks=len(c.logs), off_deg_median=float(np.median(off)), session=session.name,
                         T_base_webcam=T_bw.tolist(), face_scale=scale, hfov=hfov, calibration=bias[2].name if bias else None), ensure_ascii=False, indent=1))
                     print(f"round finished: {c.folder.name}, {len(c.logs)} looks", flush=True)
                     c, shown, wait = None, None, now + 1.0         # a key pressed once too often must not start the next round
@@ -202,7 +206,7 @@ def main():
             elif press and here and now > wait:
                 folder = DATA / time.strftime("%Y%m%d_%H%M%S")
                 folder.mkdir(parents=True)
-                c = Collect(T_bw, table_z, stickers, folder, bias[3] if bias else None)
+                c = Collect(T_bw, table_z, stickers, dots, folder, bias[3] if bias and "turn" not in (bias[3] or {}) else None)
             elif c and k in (8, ord("b"), ord("B")):
                 c.back()
     finally:

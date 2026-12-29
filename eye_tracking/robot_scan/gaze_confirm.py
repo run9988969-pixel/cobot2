@@ -1,4 +1,4 @@
-"""Space in gaze_live.py: which place is the user looking at? The places near the gaze (objects, stickers, bolt holes) are
+"""Space in gaze_live.py: which place is the user looking at? The places near the gaze (objects) are
 numbered on a picture, the user confirms one. With --robot the wrist camera goes there first and the picture is its photo;
 without it the picture is a cut-out of the scan. A confirmed place is published on /gaze/confirmed and logged in
 results/gaze_confirmed.jsonl (numbers only) together with the uncorrected gaze, so it can serve as calibration data later."""
@@ -14,6 +14,7 @@ import cv2
 import numpy as np
 
 import gaze_objects as go
+import gaze_sam
 from ktext import put
 
 HERE = Path(__file__).resolve().parent
@@ -74,6 +75,8 @@ class RobotLook:
     def send(self, **c):
         try:
             self.state, self.t = "planning", time.time()
+            with LOG.with_name("robot_look_log.txt").open("a") as f:
+                f.write(time.strftime("%Y-%m-%d %H:%M:%S  ") + f"asked: {c}\n")
             self.p.stdin.write(json.dumps(c, default=float) + "\n")
             self.p.stdin.flush()
         except OSError:
@@ -102,12 +105,6 @@ def places(o, g, surface, point, objs, stickers, table_z):
         for s in stickers:
             c = np.array(s["pos"], float)
             out.append((np.linalg.norm(c - point), go.angle(g, c - o), dict(kind="sticker", name=s["words"], point=c)))
-    else:
-        for k, c in enumerate(go.hole_targets(table_z)):
-            if any(np.linalg.norm(c[:2] - q["point"][:2]) < 40 for *_, q in out if q["kind"] == "object"):
-                continue                                  # an object stands on it
-            row, side = go.place_words(k)
-            out.append((np.linalg.norm(c - point), go.angle(g, c - o), dict(kind="hole", name=f"구멍: {row.split(' (')[0]}, {side}", point=c)))
     out = [q for d, _, q in sorted(out, key=lambda x: x[1]) if d < NEAR[surface]][:4]
     return out + [dict(kind="point", name="시선이 닿은 곳", point=np.asarray(point, float))]
 
@@ -154,15 +151,18 @@ class PhotoView:
         self.pad = max(0, (SIZE * 4 // 3 - self.img.shape[1]) // 2)      # a portrait photo: room for the text above it
         self.img = cv2.copyMakeBorder(self.img, 0, 0, self.pad, self.pad, cv2.BORDER_CONSTANT, value=(40, 40, 40))
 
+    def seen(self, u, v):
+        """A pixel of the photo -> pixel of the upright picture on the screen."""
+        a, b = {0: (u, v), 1: (v, self.W - 1 - u), 2: (self.W - 1 - u, self.H - 1 - v), 3: (self.H - 1 - v, u)}[self.turn]
+        return a * self.k + self.pad, b * self.k
+
     def raw(self, p):
         q = self.T[:3, :3].T @ (np.asarray(p, float) - self.T[:3, 3])
         q = self.K @ q
         return q[0] / q[2], q[1] / q[2]
 
     def px(self, p):
-        u, v = self.raw(p)
-        a, b = {0: (u, v), 1: (v, self.W - 1 - u), 2: (self.W - 1 - u, self.H - 1 - v), 3: (self.H - 1 - v, u)}[self.turn]
-        return a * self.k + self.pad, b * self.k
+        return self.seen(*self.raw(p))
 
     def from_raw(self, u, v):
         r = self.T[:3, :3] @ np.array([(u - self.K[0, 2]) / self.K[0, 0], (v - self.K[1, 2]) / self.K[1, 1], 1.0])
@@ -192,20 +192,18 @@ class PhotoView:
 
 
 class Confirm:
-    """One question, from the space key to the answer."""
+    """One question, from the space key to the answer. While the robot moves (quiet) there is no window of its own: the live view
+    shows banner() and hands every key to step(). The window opens with the robot's new photo, or at once without a robot."""
     WIN = "confirm place"
 
-    def __init__(self, surface, found, sample, picture, robot, clear_z, plane, home=False):
+    def __init__(self, surface, found, sample, picture, robot, clear_z, plane, home=False, sam=None):
         """picture(place) -> MapView. robot: RobotLook or None. plane: wall x or table z.
-        home: no question, only bring the robot back to its start."""
+        home: no question, only bring the robot back to its start. sam: gaze_sam.Sam, finds the things in the robot's photo."""
+        self.sam = sam
         self.surface, self.found, self.sample, self.robot, self.plane = surface, found, sample, robot, plane
         self.sel, self.clear, self.note, self.answer, self.over = 0, clear_z, "", None, False
         self.view, self.shown, self.t0 = picture(found[0]), None, time.time()
-        self.clicks = []
-        cv2.namedWindow(self.WIN, cv2.WINDOW_NORMAL)
-        cv2.resizeWindow(self.WIN, 1200, 990)
-        cv2.setWindowTitle(self.WIN, "여기가 맞나요?")
-        cv2.setMouseCallback(self.WIN, lambda e, x, y, *_: self.clicks.append((x, y)) if e == cv2.EVENT_LBUTTONDOWN else None)
+        self.clicks, self.open, self.refused = [], False, ""       # refused: why the robot did not go; then nothing is asked
         self.phase = "ask"
         if home:
             self.phase = "back"
@@ -215,7 +213,34 @@ class Confirm:
                 self.phase = "go"
                 robot.send(cmd="look", surface=surface, point=list(map(float, found[0]["point"])), clear_z=clear_z)
             else:
-                self.note = "로봇이 준비되지 않아 스캔 사진으로 묻습니다"
+                self.over, self.refused = True, "로봇이 아직 준비되지 않았습니다. 잠시 뒤에 다시 누르세요"
+
+    @property
+    def quiet(self):
+        return self.phase in ("go", "back", "stopped", "end")
+
+    def banner(self):
+        """(text, BGR background) for the top line of the live view while quiet."""
+        orange, red = (0, 90, 200), (0, 0, 190)
+        if self.phase == "stopped":
+            return "로봇을 멈췄습니다" + ("" if self.note == "멈췄습니다" else f": {self.note}") + ".   스페이스 = 원래 자리로 (로봇이 움직입니다)   Esc = 그대로 두기", red
+        if self.phase == "end":
+            return f"{self.note}.   로봇 상태를 확인한 뒤 아무 키나 누르세요", red
+        if self.robot.state == "failed":                  # the next step() says why
+            return "로봇을 멈추는 중입니다", red
+        where = "보러 갑니다" if self.phase == "go" else "원래 자리로 돌아갑니다"
+        return {"moving": f"로봇이 {where}!   아무 키나 누르면 바로 멈춥니다. 비상정지를 손에 드세요",
+                "settling": "로봇이 도착했습니다. 키를 누르지 말고 잠깐 기다리세요"}.get(
+                    self.robot.state, f"곧 로봇이 {where}. 비상정지를 손에 드세요   Esc = 취소"), orange
+
+    def _show(self):
+        if not self.open:
+            self.open = True
+            cv2.namedWindow(self.WIN, cv2.WINDOW_NORMAL)
+            cv2.resizeWindow(self.WIN, 1200, 990)
+            cv2.setWindowTitle(self.WIN, "여기가 맞나요?")
+            cv2.setMouseCallback(self.WIN, lambda e, x, y, *_: self.clicks.append((x, y)) if e == cv2.EVENT_LBUTTONDOWN else None)
+        cv2.imshow(self.WIN, self.draw())
 
     def step(self, objs, key):
         """Call once per frame; self.over = done, self.answer = the confirmed place or None."""
@@ -229,17 +254,34 @@ class Confirm:
                 self.view = PhotoView(r.d, self.surface, self.plane)
                 for q in self.found:
                     self._measure(q, objs)
+                if self.sam is not None:
+                    if r.d.get("depth"):
+                        eye = np.array(self.sample["eye"], float)
+                        self.phase = "sam"
+                        self.sam.ask(picture=r.d["picture"], depth=r.d["depth"], K=r.d["K"], T=r.d["T_base_camera"], eye=eye.tolist(),
+                                     way=(np.array(self.sample["gaze_point"], float) - eye).tolist())
+                    else:
+                        self.note = "깊이 사진이 없어 물건을 나누지 못했습니다"
             elif r.state in ("failed", "off"):
                 why = in_words(r.d.get("why", "로봇 프로그램이 끝났습니다")) if r.state == "failed" else "로봇 프로그램이 끝났습니다"
                 if r.state == "failed" and r.d.get("stopped"):
                     self.phase, self.t0, self.note = "stopped", time.time(), why
                 elif self.phase == "go":
-                    self.phase, self.t0 = "ask", time.time()
-                    self.note = f"로봇이 가지 않았습니다: {why}.  (스캔 사진)"
+                    self.over, self.refused = True, f"로봇이 가지 않았습니다: {why}"
                 else:
                     self.phase, self.note = "end", f"{why}.  로봇이 돌아오지 못했습니다"
             elif self.phase == "back" and r.state == "back":
                 self.over = True
+        elif self.phase == "sam":                         # the robot stands still, the photo is being separated into things
+            a = self.sam.answer()
+            if key == 27:
+                self._leave()
+            elif a is not None:
+                self.phase, self.t0 = "ask", time.time()
+                if isinstance(a, str):
+                    self.note = a
+                else:
+                    self._things(a)
         elif self.phase == "stopped":                     # it moves again only when told so, and not by the key that stopped it
             if key == 32 and time.time() - self.t0 > 1.5:
                 self.phase, self.t0 = "back", time.time()
@@ -264,13 +306,25 @@ class Confirm:
             elif key in (27, ord("n"), ord("N"), ord("q")):
                 self._leave()
         self.clicks.clear()
-        if not self.over:
+        if self.over or self.quiet:
+            if self.open:
+                self.open, self.shown = False, None
+                cv2.destroyWindow(self.WIN)
+        else:
             state = (self.phase, self.sel, self.note, r.state if r else "", tuple(np.round(self.found[-1]["point"])))
             if state != self.shown:
                 self.shown = state
-                cv2.imshow(self.WIN, self.draw())
-        else:
-            cv2.destroyWindow(self.WIN)
+                self._show()
+
+    def _things(self, a):
+        """The things SAM 2 found, nearest to the gaze first, in front of the place the gaze itself hit."""
+        near = [x for x in a if x["off"] <= gaze_sam.MOST_OFF][:gaze_sam.MOST]
+        new = [dict(kind="thing", name=f"물건 {x['size'] / 10:.0f}cm", point=np.array(x["point"]), outline=x["outline"], measured=True, moved=None) for x in near]
+        old = [q for q in self.found[:-1] if all(np.linalg.norm(q["point"][:2] - n["point"][:2]) > 60 for n in new)]      # seen from its height only
+        self.found = (new + old)[:4] + self.found[-1:]
+        self.sel = 0
+        if not new:
+            self.note = "시선 근처에서 물건을 찾지 못했습니다. 물건을 클릭하거나 시선이 닿은 곳을 쓰세요"
 
     def _measure(self, q, objs):
         if q["kind"] == "sticker":
@@ -294,27 +348,20 @@ class Confirm:
         img = self.view.img.copy()
         q = self.found[self.sel]
         for i, x in enumerate(self.found):
+            if x.get("outline") is not None and isinstance(self.view, PhotoView):
+                line = np.array([self.view.seen(*c) for c in x["outline"]], np.int32)
+                cv2.polylines(img, [line], True, (255, 255, 255), 9 if i == self.sel else 5, cv2.LINE_AA)
+                cv2.polylines(img, [line], True, COLORS[i], 5 if i == self.sel else 2, cv2.LINE_AA)
+        for i, x in enumerate(self.found):
             u, v = map(int, np.clip(self.view.px(x["point"]), -9999, 9999))
             on = i == self.sel
             cv2.circle(img, (u, v), 44 if on else 24, (255, 255, 255), 9 if on else 5, cv2.LINE_AA)
             cv2.circle(img, (u, v), 44 if on else 24, COLORS[i], 5 if on else 2, cv2.LINE_AA)
             put(img, u + (50 if on else 28), v - 16, str(i + 1), 32 if on else 24, (255, 255, 255), edge=COLORS[i])
         head = np.full((90, img.shape[1], 3), (150, 90, 30), np.uint8)
-        moving = self.phase in ("go", "back")
-        if moving:
-            head[:] = (0, 90, 200)
-            a = {"planning": "안전한 길을 계산하는 중입니다", "moving": "로봇이 움직입니다!", "settling": "도착했습니다. 잠깐만요"}.get(self.robot.state, "기다리는 중")
-            put(head, 16, 8, f"{a}   ({q['name']} 확인하러 가는 중)" if self.phase == "go" else f"{a}   (원래 자리로)", 27, (255, 255, 255))
-            put(head, 16, 50, "아무 키나 누르면 바로 멈춥니다. 비상정지를 손에 들고 계세요" if self.robot.state == "moving" else
-                "키를 누르지 말고 기다리세요" if self.robot.state == "settling" else "곧 움직입니다. 비상정지를 손에 드세요     Esc = 취소", 21, (255, 255, 255))
-        elif self.phase == "stopped":
-            head[:] = (0, 0, 190)
-            put(head, 16, 8, f"로봇을 멈췄습니다" + ("" if self.note == "멈췄습니다" else f": {self.note}"), 27, (255, 255, 255))
-            put(head, 16, 50, "스페이스 = 원래 자리로 돌아가기 (로봇이 움직입니다)     Esc = 그대로 두기", 21, (255, 255, 255))
-        elif self.phase == "end":
-            head[:] = (0, 0, 190)
-            put(head, 16, 8, self.note, 27, (255, 255, 255))
-            put(head, 16, 50, "로봇 상태를 확인한 뒤 아무 키나 누르세요", 21, (255, 255, 255))
+        if self.phase == "sam":
+            put(head, 16, 8, "사진에서 물건을 찾는 중입니다" + ("" if self.sam.ready else "  (SAM 2를 켜는 중)"), 27, (255, 255, 255))
+            put(head, 16, 50, "잠깐만 기다리세요     Esc = 취소", 21, (255, 255, 255))
         else:
             put(head, 16, 8, f"{self.sel + 1}번  {q['name']}  맞나요?", 29, (255, 255, 255))
             put(head, 16, 52, "스페이스 = 맞음     숫자 = 다른 것     사진 클릭 = 직접 지정     Esc = 취소", 21, (255, 255, 255))
@@ -322,13 +369,13 @@ class Confirm:
         foot = np.full((70, img.shape[1], 3), 255, np.uint8)
         put(foot, 16, 6, "     ".join(rows), 19, (50, 50, 50))
         src = "로봇 카메라 사진" if isinstance(self.view, PhotoView) else "스캔 사진"
-        put(foot, 16, 37, self.note or f"{src}" + (f"     카메라로 잰 위치 (지도와 {q['moved'] / 10:.1f}cm 차이)" if q.get("measured") else ""), 18,
+        put(foot, 16, 37, self.note or f"{src}" + (f"     카메라로 잰 위치 (지도와 {q['moved'] / 10:.1f}cm 차이)" if q.get("moved") is not None else ""), 22 if self.note else 18,
             (0, 0, 200) if self.note else (110, 110, 110))
         return np.vstack([head, img, foot])
 
 
-def save(answer, surface, sample, session):
-    d = dict(t=round(time.time(), 2), session=session, surface=surface, kind=answer["kind"], name=answer["name"],
+def save(answer, surface, sample, session, user):
+    d = dict(t=round(time.time(), 2), user=user, session=session, surface=surface, kind=answer["kind"], name=answer["name"],
              point=np.round(answer["point"], 1).tolist(), measured=bool(answer.get("measured")), **sample)
     LOG.parent.mkdir(exist_ok=True)
     with LOG.open("a") as f:

@@ -5,7 +5,7 @@
     .venv/bin/python robot_scan/evaluate.py --day 20261228
 
 Honest test set = looks confirmed AFTER the newest calibration was saved (it never saw them). Truth = the place the user
-confirmed (sticker, bolt hole or a click on the picture). Writes results/eval_<day>.md and .json. Goals: GOALS below.
+confirmed (sticker, object or a click on the picture). Writes results/eval_<day>_<person>.md and .json. Goals: GOALS below.
 """
 import argparse
 import json
@@ -19,9 +19,10 @@ import numpy as np
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
 import gaze_objects as go  # noqa: E402
+import person  # noqa: E402
 
 RESULTS = HERE.parent / "results"
-# goal, better = lower / higher. The holes stand 150 mm apart, the closest stickers about 140 mm: beyond half of that the neighbour is nearer
+# goal, better = lower / higher. The closest stickers about 140 mm: beyond half of that the neighbour is nearer
 GOALS = {"table_median_mm": (30, "low"), "table_p90_mm": (75, "low"), "wall_median_mm": (50, "low"), "wall_p90_mm": (70, "low"),
          "first_guess": (0.9, "high"), "offered": (0.95, "high"), "trips_ok": (0.95, "high"), "stops_ok": (1.0, "high"),
          "wait_s": (10, "low"), "remeasure_mm": (15, "low")}
@@ -47,12 +48,12 @@ def spread(e):
     return [round(float(v)) for v in np.percentile(m, [2.5, 97.5])]
 
 
-def looks(day):
+def looks(day, who):
     out = []
     f = RESULTS / "gaze_confirmed.jsonl"
     for line in f.read_text().splitlines() if f.exists() else []:
         d = json.loads(line)
-        if time.strftime("%Y%m%d", time.localtime(d["t"])) != day:
+        if time.strftime("%Y%m%d", time.localtime(d["t"])) != day or not person.fits(d.get("user"), who):
             continue
         o, p, g = (np.array(d[k], float) for k in ("eye", "point", "gaze_point"))
         d.update(mm=float(np.linalg.norm(p - g)), deg=float(go.angle(p - o, g - o)))
@@ -68,15 +69,19 @@ def known(session):
 
 
 def guesses(ls):
-    """Would the right place have been offered first / at all by today's program (gaze_confirm.places)?"""
+    """Would the right sticker have been offered first / at all by today's program (gaze_confirm.places)? Wall only: the log does
+    not hold the objects that lay on the table."""
     import gaze_confirm as gc
     st = {s: known(s) for s in {d["session"] for d in ls}}
     for d in ls:
+        d["first"] = d["offered"] = None
+        if d["surface"] != "wall":
+            continue
         o, g, p = (np.array(d[k], float) for k in ("eye", "gaze_point", "point"))
         names = gc.places(o, (g - o) / np.linalg.norm(g - o), d["surface"], g, [], st[d["session"]], 1.0)[:-1]
         near = [np.linalg.norm(q["point"] - p) < 25 for q in names]
         d["first"], d["offered"] = bool(near and near[0]), any(near)
-        if d["surface"] == "wall":
+        if st[d["session"]]:
             d["from_map"] = min((float(np.linalg.norm(np.array(s["pos"]) - p)) for s in st[d["session"]]), default=None)
 
 
@@ -84,7 +89,7 @@ def robot(day):
     f = RESULTS / "robot_look_log.txt"
     ev = []
     for line in f.read_text().splitlines() if f.exists() else []:
-        if line[:10].replace("-", "") == day:
+        if line[:10].replace("-", "") == day and line[21:22] == "{":      # not the "asked:" lines
             ev.append((time.mktime(time.strptime(line[:19], "%Y-%m-%d %H:%M:%S")), eval(line[21:], {"__builtins__": {}})))      # our own log: a dict
     r = dict(trips=0, arrived=0, back=0, back_tries=0, by_hand=0, errors=[], wait=[])
     leg = None
@@ -120,9 +125,12 @@ def robot(day):
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--day", default=time.strftime("%Y%m%d"))
-    day = ap.parse_args().day
-    ls = looks(day)
-    cals = [f for f in sorted((RESULTS / "gaze_table_test").glob(f"{day}_*.json")) if (json.loads(f.read_text()).get("result") or {}).get("model")]
+    ap.add_argument("--user", default=person.key(), help="who looked (person.py); default: chosen in the calibration window")
+    args = ap.parse_args()
+    day, who = args.day, args.user
+    ls = looks(day, who)
+    cals = [f for f in sorted((RESULTS / "gaze_table_test").glob(f"{day}_*.json"))
+            if (d := json.loads(f.read_text())) and (d.get("result") or {}).get("model") and person.fits(d.get("user"), who)]
     since = day_time(cals[-1].stem) if cals else 0
     test = [d for d in ls if d["t"] > since]
     guesses(test)
@@ -138,10 +146,11 @@ def main():
             add(f"{s}_median_mm", f"{word} 시선 오차, 보통(중앙값)", float(np.median(e)), len(e), spread(e), "mm")
             add(f"{s}_p90_mm", f"{word} 시선 오차, 큰 경우(90%)", float(np.percentile(e, 90)), len(e), None, "mm")
             add(f"{s}_deg", f"{word} 시선 각도 오차, 보통", float(np.median([d["deg"] for d in test if d["surface"] == s])), len(e), None, "deg")
-    if test:
-        for key, name in (("first", "첫 후보가 맞은 비율"), ("offered", "후보 목록에 정답이 있던 비율")):
-            k = sum(d[key] for d in test)
-            add("first_guess" if key == "first" else key, name, k / len(test), len(test), wilson(k, len(test)), "rate")
+    asked = [d for d in test if d["first"] is not None]
+    if asked:
+        for key, name in (("first", "벽에서 첫 후보가 맞은 비율"), ("offered", "벽 후보 목록에 정답이 있던 비율")):
+            k = sum(d[key] for d in asked)
+            add("first_guess" if key == "first" else key, name, k / len(asked), len(asked), wilson(k, len(asked)), "rate")
     r = robot(day)
     n = r["trips"] - r["by_hand"] - r.get("cancelled_at_arrival", 0)      # rough: stops on the way back count for the way back
     ways, fine = r["trips"] + r["back_tries"], r["arrived"] + r["back"]
@@ -178,9 +187,9 @@ def main():
     lines += [f"| {x['name']} | {show(x)} | {goal(x)} | {'-' if x['ok'] is None else '달성' if x['ok'] else '미달'} | {x['n']} | {rng(x)} |" for x in M.values()]
     lines += ["", "범위: 오차 중앙값과 비율은 95% 신뢰구간, 시간과 지도 차이는 최소 ~ 최대.", "", "## 시험 한 번 한 번", "",
               "| 시각 | 면 | 정답 | 오차 | 첫 후보 |", "|---|---|---|---|---|"]
-    lines += [f"| {time.strftime('%H:%M:%S', time.localtime(d['t']))} | {'벽' if d['surface'] == 'wall' else '테이블'} | {d['name']} | {d['mm'] / 10:.1f}cm | {'맞음' if d['first'] else '틀림'} |" for d in test]
-    (RESULTS / f"eval_{day}.md").write_text("\n".join(lines) + "\n")
-    (RESULTS / f"eval_{day}.json").write_text(json.dumps(dict(day=day, calibration=cals[-1].stem if cals else None, metrics=M, robot=r), ensure_ascii=False, indent=1, default=float))
+    lines += [f"| {time.strftime('%H:%M:%S', time.localtime(d['t']))} | {'벽' if d['surface'] == 'wall' else '테이블'} | {d['name']} | {d['mm'] / 10:.1f}cm | {'-' if d['first'] is None else '맞음' if d['first'] else '틀림'} |" for d in test]
+    (RESULTS / f"eval_{day}_{who}.md").write_text("\n".join(lines) + "\n")
+    (RESULTS / f"eval_{day}_{who}.json").write_text(json.dumps(dict(day=day, user=who, calibration=cals[-1].stem if cals else None, metrics=M, robot=r), ensure_ascii=False, indent=1, default=float))
     print("\n".join(lines))
     print("robot:", r)
 

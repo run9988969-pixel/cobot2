@@ -91,6 +91,43 @@ def splat(keys_h, keys_v, primary, score, colors, shape):
     return img, seen | small.astype(bool)
 
 
+def even(co, agree, sc, pick, H, W, soft=30.0, border=90.0):
+    """One even picture out of photos that differ in brightness and tint. First every photo gets one gain per colour so that the
+    places seen by several photos match. What is left (light falling off, shadows) is slow over the picture: that slow part is the
+    average of all photos, each fading out towards its border; the detail comes from the best photo alone, so it stays sharp."""
+    n = len(co)
+    logs = np.log(co[:, ::7].astype(np.float32) + 4)
+    use = agree[:, ::7] & (co[:, ::7].min(2) > 60) & (co[:, ::7].max(2) < 252)        # no black cables, nothing overexposed
+    A, b = [np.eye(n) * 0.05], [np.zeros((n, 3))]
+    for i in range(n):
+        for j in range(i + 1, n):
+            both = use[i] & use[j]
+            if both.sum() > 300:
+                row, w = np.zeros(n), np.sqrt(both.sum() / 1000.0)
+                row[i], row[j] = w, -w
+                A.append(row[None])
+                b.append(-w * np.median(logs[i][both] - logs[j][both], axis=0)[None])
+    gain = np.exp(np.clip(np.linalg.lstsq(np.vstack(A), np.vstack(b), rcond=None)[0], -0.7, 0.7))
+    total, weight, detail = np.zeros((H, W, 3), np.float32), np.full((H, W, 1), 1e-6, np.float32), np.zeros((H * W, 3), np.float32)
+
+    def blur(x):
+        return cv2.GaussianBlur(x, (0, 0), soft)
+    for i in range(n):
+        on = agree[i].reshape(H, W)
+        if not on.any():
+            continue
+        c = co[i].reshape(H, W, 3).astype(np.float32) * gain[i].astype(np.float32)
+        slow = blur(c * on[..., None]) / np.maximum(blur(on.astype(np.float32)), 1e-3)[..., None]
+        whole = cv2.morphologyEx(np.pad(on, 1).astype(np.uint8), cv2.MORPH_CLOSE, np.ones((9, 9), np.uint8))       # pinholes are no border
+        fade = np.clip(cv2.distanceTransform(whole, cv2.DIST_L2, 5)[1:-1, 1:-1] / border, 0, 1) ** 2
+        w = (blur(fade * on) * (on | (whole[1:-1, 1:-1] > 0)))[..., None] + 1e-5 * on[..., None]
+        total += w * slow
+        weight += w
+        mine = pick == i
+        detail[mine] = (c - slow).reshape(-1, 3)[mine]
+    return np.clip(total / weight + detail.reshape(H, W, 3), 0, 255).astype(np.uint8).reshape(-1, 3)
+
+
 def consensus(parts, shape, tol=10.0, px=1.0, fill_mm=15.0):
     """parts: one (keys_h, keys_v, primary, score, colours) per photo.
     Each photo gives its own surface per pixel (largest `primary`, i.e. what that photo sees on top).
@@ -123,7 +160,7 @@ def consensus(parts, shape, tol=10.0, px=1.0, fill_mm=15.0):
     dist = np.where(np.isnan(hm), np.inf, np.abs(hm - ref))
     agree = dist < tol
     pick = np.where(agree.any(axis=0), np.argmax(np.where(agree, sc, -np.inf), axis=0), np.argmin(dist, axis=0))
-    img = co[pick, np.arange(H * W)]
+    img = even(co, agree, sc, pick, H, W)
     img[~seen] = 0
     img, seen = img.reshape(H, W, 3), seen.reshape(H, W)
     # fill thin gaps (pinholes between photo pixels, and the strips hidden under the gripper fingers in every
@@ -133,7 +170,7 @@ def consensus(parts, shape, tol=10.0, px=1.0, fill_mm=15.0):
     small = hole & (cv2.morphologyEx(hole, cv2.MORPH_OPEN, np.ones((k, k), np.uint8)) == 0)
     if small.any():
         img = cv2.inpaint(img, small.astype(np.uint8), 3, cv2.INPAINT_TELEA)
-    return img, seen | small.astype(bool), cnt.reshape(H, W), small
+    return img, seen | small.astype(bool), cnt.reshape(H, W), small, ref.reshape(H, W)
 
 
 def add_grid(img, h0, h1, v0, v1, px, h_flip, h_name, v_name, title, grid=100.0):
@@ -185,10 +222,12 @@ def main():
     ap.add_argument("--wall-depth", type=float, default=60.0, help="wall picture: points within this distance of the wall (mm)")
     ap.add_argument("--wall-box", type=box_arg, default=None, metavar="y0,y1,z0,z1", help="wall picture range (mm)")
     args = ap.parse_args()
+    table_only = None
     ws = Path(__file__).resolve().parent / "workspace.json"
     if ws.exists():                                   # the workspace is fixed: same picture ranges every scan
         w = json.loads(ws.read_text())
-        args.table_box = args.table_box or w.get("table_box_mm")
+        table_only = None if args.table_box else w.get("table_box_mm")
+        args.table_box = args.table_box or w.get("map_box_mm") or table_only
         args.wall_box = args.wall_box or w.get("wall_box_mm")
         args.wall_x = args.wall_x if args.wall_x is not None else w.get("wall_x_mm")
     session = Path(args.session)
@@ -224,14 +263,22 @@ def main():
     shape = (int((y1 - y0) / args.px) + 1, int((x1 - x0) / args.px) + 1)
     parts = []
     for w, c, r in data:
-        m = (w[:, 2] > table_z - 20) & (w[:, 2] < table_z + args.table_max_height) & (-r[:, 2] > np.cos(np.radians(args.table_max_angle)))
+        flattest = np.full(len(w), args.table_max_angle)
+        if table_only:                                       # beside the table: only seen from the side so far, take that too
+            flattest[w[:, 1] > table_only[3] + 20] = max(85.0, args.table_max_angle)
+        m = (w[:, 2] > table_z - 20) & (w[:, 2] < table_z + args.table_max_height) & (-r[:, 2] > np.cos(np.radians(flattest)))
         parts.append((((w[m, 0] - x0) / args.px).astype(int), ((y1 - w[m, 1]) / args.px).astype(int),
                       w[m, 2], -r[m, 2], c[m]))              # -ray z: straight down = 1
-    img, seen, cnt, filled = consensus(parts, shape, px=args.px, fill_mm=args.fill_mm)
+    img, seen, cnt, filled, high = consensus(parts, shape, px=args.px, fill_mm=args.fill_mm)
     img[~seen] = (40, 40, 40)
     cv2.imwrite(str(out / "table_raw.png"), img)
+    np.save(out / "table_height.npy", high.astype(np.float32))         # mm, base frame; NaN = not seen
     cv2.imwrite(str(out / "table.png"), add_grid(img, x0, x1, y0, y1, args.px, False, "X", "Y", "table, from above"))
-    info["table"] = {"x_mm": [x0, x1], "y_mm": [y0, y1], "covered": float(seen.mean()), "filled": float(filled.mean()),
+    on = seen                                                # how much of the table itself was seen, without the space beside it
+    if table_only:
+        a, b, c, d = table_only
+        on = seen[int(max(0, y1 - d) / args.px):int((y1 - c) / args.px) + 1, int(max(0, a - x0) / args.px):int((b - x0) / args.px) + 1]
+    info["table"] = {"x_mm": [x0, x1], "y_mm": [y0, y1], "covered": float(on.mean()), "filled": float(filled.mean()),
                      "photos_per_pixel_median": float(np.median(cnt[cnt > 0])) if (cnt > 0).any() else 0}
     print(f"table picture x {x0:.0f}..{x1:.0f}, y {y0:.0f}..{y1:.0f} mm, {shape[1]}x{shape[0]} px, covered {seen.mean():.0%}")
 
@@ -264,7 +311,7 @@ def main():
             # primary: nearness to the robot (things in front of the wall), score: how head-on the photo looks
             parts.append((((y1w - w[m, 1]) / args.px).astype(int), ((z1w - w[m, 2]) / args.px).astype(int),
                           -w[m, 0], r[m, 0], c[m]))
-        img, seen, cnt, filled = consensus(parts, shape, px=args.px, fill_mm=args.fill_mm)
+        img, seen, cnt, filled, _ = consensus(parts, shape, px=args.px, fill_mm=args.fill_mm)
         img[~seen] = (40, 40, 40)
         cv2.imwrite(str(out / "wall_raw.png"), img)
         cv2.imwrite(str(out / "wall.png"), add_grid(img, y0w, y1w, z0w, z1w, args.px, True, "Y", "Z",

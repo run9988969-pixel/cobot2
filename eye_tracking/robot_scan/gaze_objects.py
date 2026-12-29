@@ -1,7 +1,7 @@
 """Which object is looked at, and how accurate the gaze is. Used by gaze_live.py; no camera or robot code here.
 
-Accuracy test: the table's bolt holes (150 mm grid, positions from the scan pictures, about +-4 mm) are the targets, so
-nothing has to be put on the table. The gaze error is split into a constant offset (bias, different per person, can be
+What to look at on the table: small coloured dots drawn on the white paper, found in the scan picture (find_dots). No position is
+written in the code. In results and variable names a table place is still called 'hole' (old logs). The gaze error is split into a constant offset (bias, different per person, can be
 corrected) and the rest. Results after correction are leave-one-out: each hole is judged with the bias of the others.
 """
 import json
@@ -14,16 +14,10 @@ from pathlib import Path
 
 import numpy as np
 
-HOLES_X = [270.0, 421.0, 570.0, 722.0]
-HOLES_Y = [-222.0, -74.0, 76.0, 229.0]           # near row first for a user standing on the -Y side
-# the two rows in the middle have a fifth hole that is NOT used (seen in all scans); drawn, so that counting works
-EXTRA_HOLES = [(670.0, 74.0), (670.0, -77.0)]
+import person
+
+MIN_DOTS = 4             # fewer are not used. Looks of 2026-12-28, median error: 16 places 3.1 cm, 9 3.8, 4 4.1, 2 8.0, wall only 15
 RESULTS = Path(__file__).resolve().parent.parent / "results" / "gaze_table_test"
-
-
-def hole_targets(z=0.0):
-    """Order: near row to far row, each row left to right as seen by the user (-Y side, looking at +Y: right = +X)."""
-    return [np.array([x, y, z]) for y in HOLES_Y for x in HOLES_X]
 
 
 def yawpitch(v):
@@ -41,6 +35,72 @@ def angle(a, b):
 
 
 # ------------------------------------------------------------------ objects ---
+def to_pixel(point, K, T_base_camera, size):
+    """(u, v, in view) of a place (base frame, mm) in the robot camera's picture. size = width, height."""
+    x, y, z = np.linalg.inv(T_base_camera)[:3] @ np.array([*map(float, point), 1.0])
+    if z < 50:
+        return None, None, False                          # behind the camera or right at the lens
+    u, v = K[0][0] * x / z + K[0][2], K[1][1] * y / z + K[1][2]
+    return float(u), float(v), bool(0 <= u < size[0] and 0 <= v < size[1])
+
+
+class PointPixel:
+    """The confirmed place as a pixel of the robot camera's picture NOW, on /gaze/confirmed_pixel (5 times a second, for KEEP
+    seconds after the confirmation). The grasp side takes a pixel, and the pixel changes whenever the arm moves.
+    Only an announcement. in_view says that the place lies inside the picture, not that nothing stands in front of it."""
+    KEEP = 60.0
+
+    def __init__(self, node, String):
+        import tf2_ros
+        from rclpy.qos import qos_profile_sensor_data
+        from sensor_msgs.msg import CameraInfo
+        self.tf2, self.String, self.info, self.place = tf2_ros, String, None, None
+        self.mount = np.load(Path(__file__).resolve().parent / "live_table_setup.npz", allow_pickle=True)["T_tool0_camera"]
+        self.buf = tf2_ros.Buffer()
+        self.listener = tf2_ros.TransformListener(self.buf, node)
+        self.pub = node.create_publisher(String, "/gaze/confirmed_pixel", 5)
+        node.create_subscription(CameraInfo, "/camera/aligned_depth_to_color/camera_info", self._info, qos_profile_sensor_data)
+        node.create_timer(0.2, self._tick)
+
+    def _info(self, m):
+        self.info = m
+
+    def _tool0(self, t):
+        tr = self.buf.lookup_transform("base_link", "tool0", t).transform
+        x, y, z, w = tr.rotation.x, tr.rotation.y, tr.rotation.z, tr.rotation.w
+        T = np.eye(4)
+        T[:3, :3] = [[1 - 2 * (y * y + z * z), 2 * (x * y - z * w), 2 * (x * z + y * w)],
+                     [2 * (x * y + z * w), 1 - 2 * (x * x + z * z), 2 * (y * z - x * w)],
+                     [2 * (x * z - y * w), 2 * (y * z + x * w), 1 - 2 * (x * x + y * y)]]
+        T[:3, 3] = [1000 * tr.translation.x, 1000 * tr.translation.y, 1000 * tr.translation.z]
+        return T
+
+    def _tick(self):
+        if self.place is None or time.time() - self.place["t"] > self.KEEP:
+            return
+        d = dict(point=self.place["point"], name=self.place["name"], confirmed_t=self.place["t"], t=time.time(), u=None, v=None,
+                 in_view=False, arm_moving=None, problem=None)
+        try:
+            if self.info is None:
+                raise ValueError("no camera info yet")
+            from rclpy.time import Time
+            when = self.info.header.stamp.sec * 10**9 + self.info.header.stamp.nanosec
+            if abs(time.time() - when / 1e9) > 1.0:
+                raise ValueError("the robot camera stopped")
+            newest = self.buf.get_latest_common_time("base_link", "tool0").nanoseconds
+            if when - newest > 500_000_000:
+                raise ValueError("the robot pose stopped")
+            at = min(when, newest)
+            A, B = self._tool0(Time(nanoseconds=at)), self._tool0(Time(nanoseconds=at - 300_000_000))
+            size = (self.info.width, self.info.height)
+            u, v, inside = to_pixel(d["point"], np.array(self.info.k).reshape(3, 3), A @ self.mount, size)
+            d.update(u=None if u is None else round(u), v=None if v is None else round(v), in_view=inside, width=size[0], height=size[1],
+                     stamp_ns=at, arm_moving=bool(np.linalg.norm(A[:3, 3] - B[:3, 3]) > 1.0 or np.abs(A[:3, :3] - B[:3, :3]).max() > 0.0026))
+        except (ValueError, self.tf2.TransformException) as e:
+            d["problem"] = str(e)[:120]
+        self.pub.publish(self.String(data=json.dumps(d, ensure_ascii=False)))
+
+
 class ObjectFeed:
     """Latest /table/objects from live_table.py, received in the background; also publishes /gaze/target."""
 
@@ -56,6 +116,11 @@ class ObjectFeed:
             self.pub = self.node.create_publisher(String, "/gaze/target", 5)
             self.sure = self.node.create_publisher(String, "/gaze/confirmed", 5)
             self.node.create_subscription(String, "/table/objects", self._got, 5)
+            self.pixel = None
+            try:
+                self.pixel = PointPixel(self.node, String)
+            except Exception as e:  # noqa: BLE001  the confirmed place still goes out in robot coordinates
+                print(f"confirmed place not available as a pixel: {e}")
             self.ex = SingleThreadedExecutor()
             self.ex.add_node(self.node)
             self.spinner = threading.Thread(target=self._spin, daemon=True)
@@ -91,6 +156,8 @@ class ObjectFeed:
         """A place the user has confirmed (gaze_confirm.py). Only an announcement: nothing here moves the robot for it."""
         if not self.error:
             self.sure.publish(self.String(data=json.dumps(d, ensure_ascii=False)))
+            if self.pixel:
+                self.pixel.place = dict(t=time.time(), point=[round(float(x), 1) for x in d["point"]], name=d.get("name"))
 
     def close(self):
         if not self.error:
@@ -154,10 +221,11 @@ def beep(kind):
 
 
 class AccuracyTest:
-    """Look at each hole while it is announced. Samples are numbers only (eye position, gaze angles), no pictures."""
+    """Look at each dot while it is announced. Samples are numbers only (eye position, gaze angles), no pictures."""
 
-    def __init__(self, T_bw, table_z, lead=6.0, settle=1.3, collect=2.0):
-        self.targets, self.T_bw, self.z = hole_targets(table_z), T_bw, table_z
+    def __init__(self, T_bw, table_z, dots, lead=6.0, settle=1.3, collect=2.0):
+        self.targets, self.T_bw, self.z = [np.array([*d["pos"], table_z], float) for d in dots], T_bw, table_z
+        self.new_row = {i for i in range(1, len(dots)) if dots[i]["row"] != dots[i - 1]["row"]}
         self.lead, self.settle, self.collect = lead, settle, collect
         self.t0, self.k, self.samples, self.done = time.time(), -1, [], False
 
@@ -176,7 +244,7 @@ class AccuracyTest:
         if k != self.k:
             self.k = k
             if k > 0:                       # no sound for hole 1: the user is already waiting on it, a beep means "move on"
-                beep("row" if k % len(HOLES_X) == 0 else "next")
+                beep("row" if k in self.new_row else "next")
         return k, r >= self.settle
 
     def add(self, k, o, Rn, yaw, pitch):
@@ -203,7 +271,7 @@ def evaluate(samples, targets, T_bw, table_z, min_samples=10):
         rows.append(dict(k=k, target=tg, n=len(s), diff=np.median(diff, 0), o=mid[1:4], Rn=mid[4:13].reshape(3, 3),
                          yp=yawpitch(mid[4:13].reshape(3, 3) @ Rwb @ (tg - mid[1:4])) - np.median(diff, 0),
                          jitter=float(np.degrees(np.sqrt(((diff - np.median(diff, 0)) ** 2).sum(1).mean())))))
-    if len(rows) < 6:
+    if len(rows) < MIN_DOTS:
         return None
 
     def error(r, bias):
@@ -261,7 +329,7 @@ def report(res):
     for n, t in (("raw", "raw"), ("corrected", "bias corrected (leave one out)")):
         s = res[n]
         out.append(f"{t}: median {s['deg_median']:.1f} deg / {s['mm_median']:.0f} mm, 90% within {s['deg_p90']:.1f} deg / {s['mm_p90']:.0f} mm, "
-                   f"right hole of 16 (150 mm apart) {s['right_hole']:.0%}")
+                   f"right one of {res['holes_total']} {s['right_hole']:.0%}")
     if res.get("order_shift"):
         out.append(f"NOTE: the looks were one hole {'ahead of' if res['order_shift'] > 0 else 'behind'} the signals; the numbers above "
                    "are after shifting them back. Repeat the test to confirm.")
@@ -277,12 +345,15 @@ def save(res, samples, T_bw, table_z, extra):
     return f
 
 
-def latest_bias():
-    """The newest calibration (key c). An accuracy test (key t) only counts when there is no calibration at all: its
+def latest_bias(who):
+    """The newest calibration (key c) of this person (person.key). An accuracy test (key t) only counts when there is no calibration at all: its
     simple shift comes from the table and put the gaze about 19 cm off on the wall (2026-12-28)."""
     test = None
     for f in sorted(RESULTS.glob("*.json"), reverse=True):
-        r = json.loads(f.read_text()).get("result")
+        d = json.loads(f.read_text())
+        r = d.get("result")
+        if not person.fits(d.get("user"), who):
+            continue
         if r and r.get("model"):
             return r["bias_yaw_deg"], r["bias_pitch_deg"], f, r["model"]
         if r and test is None:
@@ -290,10 +361,10 @@ def latest_bias():
     return test
 
 
-def check_model(samples, model, T_bw, table_z, shift=0):
+def check_model(samples, model, targets, T_bw, table_z, shift=0):
     """How well a calibration made EARLIER does on the samples of an accuracy test: an honest check of what is in use.
     Returns a result for draw_result(), or None. shift = holes the user was behind the beeps (evaluate_order)."""
-    S, T, targets = np.array(samples, float), np.asarray(T_bw), hole_targets(table_z)
+    S, T = np.array(samples, float), np.asarray(T_bw)
     holes = []
     for k, tg in enumerate(targets):
         s = S[S[:, 0] == k - shift] if len(S) else S
@@ -305,6 +376,9 @@ def check_model(samples, model, T_bw, table_z, shift=0):
         h = dict(x=float(tg[0]), y=float(tg[1]), k=k)
         for name, d in (("raw", np.zeros(2)), ("corrected", np.array(correction(model, *yp, eye=o)))):
             g = R @ vec(*(yp + d))
+            if name == "corrected" and "turn" in (model or {}):                            # lens calibration (gaze_zero.py)
+                import gaze_zero
+                g = gaze_zero.apply(model, q[4:13].reshape(3, 3).T @ vec(*yp))
             p = o + (table_z - o[2]) / g[2] * g if g[2] < -1e-3 else np.full(3, 9999.0)
             h.update({f"{name}_deg": angle(g, tg - o), f"{name}_mm": float(np.linalg.norm(p - tg)), f"{name}_point": p[:2].tolist(),
                       f"{name}_hit": int(np.argmin([angle(g, t - o) for t in targets])) == k})
@@ -323,7 +397,7 @@ def check_model(samples, model, T_bw, table_z, shift=0):
 def correction(model, yaw, pitch, eye=None):
     """What to add to the model's yaw / pitch (rad). Outside the calibrated range the value at its edge is used.
     eye: position of the eyes (base frame, mm). On the wall the misreading changes with how far beside the webcam they are."""
-    if model is None:
+    if model is None or "turn" in model:                 # turn: gaze_zero.py, does not work with yaw / pitch
         return 0.0, 0.0
     def one(m):
         y, p = np.clip([yaw, pitch], m["low"], m["high"])
@@ -388,15 +462,76 @@ def find_stickers(wall_img, box, wall_x):
     return [s for row in rows for s in row]
 
 
-def table_log(session, minutes=60):
-    """The table part of a calibration just made with this webcam pose, so that only the wall has to be looked at."""
+def find_dots(table_img, box):
+    """Small coloured dots (about 8 mm) drawn on the white paper on the table, from the stitched picture. Any number,
+    any place. box = x0, x1, y0, y1 (mm).
+    Near row first, each row left to right as the user sees it. [dict(pos (x, y), color, words)]"""
+    import cv2
+    if table_img is None:
+        return []
+    x0, x1, y0, y1 = box
+    img = cv2.resize(table_img, (int(round(x1 - x0)), int(round(y1 - y0))))
+    hsv = cv2.cvtColor(img, cv2.COLOR_BGR2HSV)
+    m = ((hsv[:, :, 1] > 90) & (hsv[:, :, 2] > 50)).astype(np.uint8)
+    m = cv2.morphologyEx(cv2.morphologyEx(m, cv2.MORPH_CLOSE, np.ones((5, 5), np.uint8)), cv2.MORPH_OPEN, np.ones((3, 3), np.uint8))
+    n, lab, st, cen = cv2.connectedComponentsWithStats(m)
+    found, r = [], 18
+    for i in range(1, n):
+        _, _, w, h, a = st[i]
+        u, v = np.round(cen[i]).astype(int)
+        if not (20 < a < 350 and max(w, h) < 24 and min(w, h) > 0.55 * max(w, h)) or min(u, v) < r or \
+           u + r > img.shape[1] or v + r > img.shape[0]:
+            continue
+        ring = cv2.dilate((lab[v - r:v + r, u - r:u + r] == i).astype(np.uint8), np.ones((5, 5), np.uint8)) == 0
+        around = hsv[v - r:v + r, u - r:u + r][ring]       # white paper on all sides: not a part of an object, not wood
+        if ((around[:, 1] > 60) | (around[:, 2] < 90)).mean() > 0.05:
+            continue
+        hue = np.median(hsv[:, :, 0][lab == i])
+        color = "빨간색" if hue < 9 or hue > 165 else "노란색" if hue < 35 else "초록색" if hue < 85 else "파란색" if hue < 130 else "보라색"
+        found.append(dict(pos=(float(x0 + cen[i][0]), float(y1 - cen[i][1])), color=color))
+    found.sort(key=lambda d: d["pos"][1])
+    rows = []
+    for d in found:
+        if not rows or d["pos"][1] - rows[-1][-1]["pos"][1] > 50:
+            rows.append([])
+        rows[-1].append(d)
+    for j, row in enumerate(rows):
+        row.sort(key=lambda d: d["pos"][0])
+        for i, d in enumerate(row):
+            name = "맨 앞줄 (나와 가장 가까운 줄)" if j == 0 else "맨 뒷줄" if j == len(rows) - 1 else f"앞에서 {j + 1}번째 줄"
+            side = "" if len(row) == 1 else ",  왼쪽 끝" if i == 0 else ",  오른쪽 끝" if i == len(row) - 1 else f",  왼쪽에서 {i + 1}번째"
+            d["row"] = j
+            d["words"] = f"{name}{side},  {d['color']} 점"
+    return [d for row in rows for d in row]
+
+
+def table_points(table_img, box):
+    """What to look at on the table: (dots, "") or ([], what the user has to do)."""
+    dots = find_dots(table_img, box)
+    ws = Path(__file__).resolve().parent / "workspace.json"
+    if ws.exists():                                       # the map also shows the box beside the table: no dots there
+        y0, y1 = json.loads(ws.read_text())["table_box_mm"][2:]
+        dots = [d for d in dots if y0 <= d["pos"][1] <= y1]
+    p = np.array([d["pos"] for d in dots]).reshape(-1, 2)
+    if len(dots) >= MIN_DOTS and np.ptp(p[:, 0]) >= 300 and np.ptp(p[:, 1]) >= 250:
+        return dots, ""
+    what = "테이블 사진에 볼 점이 없습니다" if not dots else f"점이 {len(dots)}개뿐입니다" if len(dots) < MIN_DOTS else "점들이 한쪽에 몰려 있습니다"
+    return [], f"{what}. 흰 종이에 색 점 9개를 넓게 찍고 테이블을 다시 스캔하세요"
+
+
+def table_log(session, targets, minutes=60):
+    """The table part of a calibration just made with this webcam pose, so that only the wall has to be looked at.
+    Only when it was made with the same places on the table (targets)."""
     for f in sorted(RESULTS.glob("*.json"), reverse=True):
         r = json.loads(f.read_text())
         if r.get("result") and r.get("kind") == "points":
             old = time.time() - time.mktime(time.strptime(f.stem, "%Y%m%d_%H%M%S")) > 60 * minutes
             if old or r.get("session") != session:
                 return None
-            return [s for s in r["samples"] if s[0] < len(HOLES_X) * len(HOLES_Y)]
+            old = {h["k"]: (h["x"], h["y"]) for h in r["result"]["holes"] if not h.get("wall")}
+            if len(old) != len(targets) or any(k not in old or np.hypot(*(np.array(old[k]) - t[:2])) > 10 for k, t in enumerate(targets)):
+                return None
+            return [s for s in r["samples"] if s[0] < len(targets)]
     return None
 
 
@@ -409,9 +544,13 @@ class PointCalib:
     MIN_SAMPLES = 10
     FAR_MM = 75.0                        # half the hole spacing: such a point is offered again
 
-    def __init__(self, T_bw, table_z, stickers=(), before=None):
-        """stickers: from find_stickers(), looked at after the holes. before: samples of the holes made a moment ago."""
-        self.targets, self.T_bw, self.z = [np.asarray(t, float) for t in hole_targets(table_z)], T_bw, table_z
+    def __init__(self, T_bw, table_z, stickers, dots, session=None):
+        """stickers: from find_stickers(), looked at after the table. dots: from table_points().
+        session: reuse the table part of a calibration made a moment ago with this webcam pose."""
+        self.dots = list(dots)
+        self.targets = [np.array([*d["pos"], table_z], float) for d in self.dots]
+        self.T_bw, self.z = T_bw, table_z
+        before = table_log(session, self.targets) if session else None
         self.holes, self.stickers = len(self.targets), list(stickers)
         self.targets += [np.array(s["pos"]) for s in self.stickers]
         self.logs, self.reused = {}, False
@@ -461,13 +600,28 @@ class PointCalib:
             return True
         jitter = np.degrees(np.sqrt(((a[:, 13:15] - np.median(a[:, 13:15], 0)) ** 2).sum(1).mean()))
         if jitter > self.MAX_JITTER:
-            self.problem = "눈이 움직였습니다. 같은 구멍을 다시 봐 주세요."
+            self.problem = "눈이 움직였습니다. 같은 곳을 다시 봐 주세요."
             return True
         self.logs[self.todo.pop(0)] = self.now_log
         beep("next" if self.todo else "end")
         if not self.todo:
-            self.res = fit(self.samples(), self.targets, self.T_bw, self.z, self.holes)
+            self.finish()
         return True
+
+    def finish(self):
+        self.res = fit(self.samples(), self.targets, self.T_bw, self.z, self.holes)
+
+    def skip(self):
+        """Leave out a dot that is not really there (something else in the picture was taken for one)."""
+        if not self.todo or self.t_key is not None or self.res is not None or self.k >= self.holes:
+            return
+        if sum(k < self.holes for k in [*self.logs, *self.todo]) <= MIN_DOTS:
+            self.problem = f"테이블 점은 {MIN_DOTS}개 이상 봐야 합니다."
+            return
+        self.todo.pop(0)
+        self.problem = ""
+        if not self.todo:
+            self.finish()
 
     def samples(self):
         return [s for k in sorted(self.logs) for s in self.logs[k]]
@@ -553,15 +707,6 @@ def fit(samples, targets, T_bw, table_z, holes=None):
                             corrected_mm=b[1], raw_point=a[3], corrected_point=b[3]) for r, a, b in zip(rows, raw, fixed)])
 
 
-def place_words(k):
-    """Hole k in words, counted the way the user sees it (all holes, also the unused ones)."""
-    y, x = HOLES_Y[k // 4], HOLES_X[k % 4]
-    row = sorted(HOLES_X + [ex for ex, ey in EXTRA_HOLES if abs(ey - y) < 20])
-    n = row.index(x) + 1
-    side = "왼쪽 끝" if n == 1 else "오른쪽 끝" if n == len(row) else f"왼쪽에서 {n}번째"
-    return ("맨 앞줄 (나와 가장 가까운 줄)", "앞에서 2번째 줄", "앞에서 3번째 줄", "맨 뒷줄")[k // 4], side
-
-
 def draw_point(calib, table_img, box, px_mm, face, busy):
     """The one hole to look at now, on a plain drawing. busy = logging."""
     import cv2
@@ -573,10 +718,10 @@ def draw_point(calib, table_img, box, px_mm, face, busy):
     else:
         img, at = _sheet(box)
         c = at(calib.targets[calib.k])
-        y = c[1]                                         # the row to look at
+        y = max(62, c[1])                                # the row to look at
         band = img[y - 62:y + 62, MARGIN + 175:-MARGIN - 6]
         band[:] = (band * 0.45 + np.array((150, 235, 255)) * 0.55).astype(np.uint8)
-        _holes(img, at)
+        _dots(img, at, [d["pos"] for d in calib.dots])
     H, W = img.shape[:2]
     for k, t in enumerate(calib.targets):
         if k in calib.logs and k != calib.k and (k >= calib.holes) == wall:
@@ -589,8 +734,8 @@ def draw_point(calib, table_img, box, px_mm, face, busy):
     tip = np.array([(0, -36), (-26, -66), (-10, -66), (-10, -96), (10, -96), (10, -66), (26, -66)], np.int32) + c
     cv2.fillPoly(img, [tip], col, cv2.LINE_AA)
     cv2.polylines(img, [tip], True, (255, 255, 255), 2, cv2.LINE_AA)
-    words = calib.stickers[calib.k - calib.holes]["words"] if wall else ",  ".join(place_words(calib.k))
-    what = "실제 벽의 이 스티커" if wall else "실제 테이블의 이 구멍"
+    words = calib.stickers[calib.k - calib.holes]["words"] if wall else calib.dots[calib.k]["words"]
+    what = "실제 벽의 이 스티커" if wall else "실제 테이블의 이 점"
     head = "기록 중! 계속 보세요" if busy else words
     sub, sc = (calib.problem, (0, 0, 225)) if calib.problem else (
         f"화면 말고 {what}{'를' if wall else '을'} 보면서  스페이스 키 (또는 마우스 클릭)", (50, 50, 50))
@@ -598,7 +743,7 @@ def draw_point(calib, table_img, box, px_mm, face, busy):
         sub, sc = "얼굴이 안 보입니다. 웹캠 앞에 서 주세요.", (0, 0, 225)
     sides = _wall_sides(img) if wall else _sides(img)
     keys = "테이블은 방금 한 기록을 씁니다 (A = 테이블부터 다시)      Esc = 취소" if calib.reused else \
-        "소리가 나면 다음      B = 이전 것 다시      Esc = 취소"
+        "소리가 나면 다음      B = 이전 것 다시      " + ("N = 없는 점 건너뛰기      " if not wall else "") + "Esc = 취소"
     return _text(img, sides + [(MARGIN, 0, head, 42, col), (MARGIN, 60, sub, 27, sc),
                                      (MARGIN, H - 58, f"{len(calib.logs)} / {len(calib.targets)} 완료", 32, (60, 130, 30)),
                                      (MARGIN + 260, H - 50, keys, 24, (90, 90, 90))])
@@ -653,13 +798,11 @@ def _sheet(box):
     return img, at
 
 
-def _holes(img, at):
-    """All holes as they look on the table: metal discs."""
+def _dots(img, at, dots):
+    """The places to look at on the table."""
     import cv2
-    for p in [(t[0], t[1]) for t in hole_targets()] + EXTRA_HOLES:
-        cv2.circle(img, at(p), 17, (160, 160, 160), -1, cv2.LINE_AA)
-        cv2.circle(img, at(p), 17, (110, 110, 110), 2, cv2.LINE_AA)
-        cv2.circle(img, at(p), 5, (50, 50, 50), -1, cv2.LINE_AA)
+    for p in dots:
+        cv2.circle(img, at(p), 9, (70, 70, 70), -1, cv2.LINE_AA)
 
 
 def _wall_sheet(stickers):
@@ -695,17 +838,17 @@ def _sides(img):
             (W - MARGIN + 50, TOP + 300, "벽", 32, blue)]
 
 
-def draw_guide(table_img, box, px_mm):
-    """The order in which to look at the holes."""
+def draw_guide(dots, box):
+    """The order in which to look at the dots."""
     import cv2
     img, at = _sheet(box)
-    _holes(img, at)
-    tg = hole_targets()
-    txt = [(MARGIN, 14, "정밀도 검사: 1번부터 16번 구멍까지 차례로 보기", 32, (0, 0, 0)),
-           (MARGIN, 60, "1번을 보며 기다리기 → 첫 삑에 2번으로   삑 2번 = 다음 줄 첫 구멍   삑 3번 = 끝", 24, (90, 90, 90))] + _sides(img)
+    tg = [d["pos"] for d in dots]
+    _dots(img, at, tg)
+    txt = [(MARGIN, 14, f"정밀도 검사: 1번부터 {len(dots)}번 점까지 차례로 보기", 32, (0, 0, 0)),
+           (MARGIN, 60, "1번을 보며 기다리기 → 첫 삑에 2번으로   삑 2번 = 다음 줄 첫 점   삑 3번 = 끝", 24, (90, 90, 90))] + _sides(img)
     for i, t in enumerate(tg):
         x, y = at(t)
-        if i % len(HOLES_X):
+        if i and dots[i]["row"] == dots[i - 1]["row"]:
             a = at(tg[i - 1])
             cv2.arrowedLine(img, (a[0] + 30, a[1]), (x - 30, y), (255, 0, 200), 3, tipLength=0.12)
         cv2.circle(img, (x, y), 24, (0, 160, 0), 4)
@@ -718,7 +861,7 @@ def draw_result(res, table_img, box, px_mm, note="", stickers=()):
     With wall stickers the wall is drawn beside the table."""
     note = note or ("순서가 한 칸 밀려서 당겨 계산함" if res.get("order_shift") else "")
     img, at = _sheet(box)
-    _holes(img, at)
+    _dots(img, at, [(h["x"], h["y"]) for h in res["holes"] if not h.get("wall")])
     pics = [_result_part(img, at, [h for h in res["holes"] if not h.get("wall")], res["raw"], res["corrected"], "테이블", _sides(img), note)]
     if res.get("corrected_wall"):
         img, at = _wall_sheet(stickers)

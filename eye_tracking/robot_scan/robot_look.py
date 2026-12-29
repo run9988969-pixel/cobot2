@@ -3,6 +3,7 @@
 as its child: commands come only over stdin (one JSON per line), answers go to stdout, so no other PC can send it moves.
 
     {"cmd": "look", "surface": "wall", "point": [927, 175, 551], "clear_z": 200}   -> moving, then arrived (picture) or failed
+    {"cmd": "lens", "name": "left_bottom"}                                       -> moving, then arrived with the lens position
     {"cmd": "back"}                                                               -> moving, then back
 Ctrl+C (SIGINT) stops the robot at once and the program stays ready; stdin closing (gaze_live gone) stops it too and ends.
 
@@ -40,10 +41,18 @@ WALL_X, KEEP_Y = 927.0, -300.0
 # most forward part (the top leans toward the robot: depth gave x 898..911 there, 2026-12-28).
 WALL_FRONT, WALL_CLEAR, WALL_GAP = 895.0, 150.0, 80.0     # x; tip, flange, camera; thick arm and gripper (mm)
 SHOT = Path(os.environ.get("XDG_RUNTIME_DIR", "/tmp")) / "eyetrack_look.jpg"
+SHOT_DEPTH = SHOT.with_name("eyetrack_look_depth.png")     # mm, same pixels as the photo
 START = SHOT.with_name("eyetrack_look_start.json")        # where to go back to, kept while the arm is away (also over a restart)
 PATH_STEP = 4.0                      # deg between checked points of the way
 ARM_R, HAND_R = 75.0, 95.0           # half thickness: arm links; gripper with camera (mm)
 WEBCAM_R, GAP = 60.0, 80.0           # webcam with its holder; free space to keep (mm)
+
+
+# Where the camera stands while the user looks into its lens (gaze_zero.py): the four corners of what is looked at later.
+# Joints from gaze_test/record_poses.py (CORNERS), used there with this robot and a user in front of the webcam since 2026-12-28.
+LENS = {"left_bottom": [31.257, 28.642, 94.525, -72.961, 116.221, -142.841], "right_bottom": [24.017, 46.129, 63.977, -82.552, 112.688, -158.396],
+        "right_high": [13.717, 45.529, 25.603, -95.600, 102.212, -199.267], "left_high": [24.747, 16.577, 68.277, -93.694, 114.156, -185.861]}
+RAISED = [0.0, -5.0, 60.0, 0.0, 125.0, 0.0]               # detour when the straight way is not free
 
 
 def say(**d):
@@ -151,6 +160,8 @@ class Look:
         self.last = {}
         self.robot.node.create_subscription(CompressedImage, "/camera/color/image_raw/compressed",
                                             lambda m: self.last.__setitem__("c", m), qos_profile_sensor_data)
+        self.robot.node.create_subscription(CompressedImage, "/camera/aligned_depth_to_color/image_raw/compressedDepth",
+                                            lambda m: self.last.__setitem__("d", m), qos_profile_sensor_data)
         self.robot.node.create_subscription(CameraInfo, "/camera/color/camera_info", lambda m: self.last.__setitem__("k", m), qos_profile_sensor_data)
         self.local = {"tip": np.array([0, 0, 0, 1.0]), "flange": np.array([0, 0, -ss.TCP_LENGTH, 1.0]), "camera": self.X[:, 3]}
 
@@ -203,6 +214,16 @@ class Look:
                     return f"arm too close to the {name} ({d:.0f} mm)"
         return None
 
+    def route(self, goal, clear_z):
+        """Joint targets to a known pose: straight, or over the raised pose. Every part is checked before the first move."""
+        now = self.robot.posj()
+        bad = self.way(now, goal, clear_z)
+        if bad is None:
+            return [goal]
+        if self.way(now, RAISED, clear_z) is None and self.way(RAISED, goal, clear_z) is None:
+            return [RAISED, goal]
+        raise Stop("way there: " + bad)
+
     def plan(self, surface, point, clear_z):
         """(joints, TCP pose) of the best view of the point; Stop with the reason when there is none."""
         now, sol = self.robot.posj(), self.robot.call(GetCurrentSolutionSpace).sol_space
@@ -254,7 +275,15 @@ class Look:
             if m is not None and k is not None and m.header.stamp.sec + m.header.stamp.nanosec / 1e9 > after:
                 T = ss.pose_matrix(self.robot.posx()) @ self.X
                 SHOT.write_bytes(bytes(m.data))
-                return dict(picture=str(SHOT), K=list(map(float, k.k)), T_base_camera=T.tolist())
+                out, end = dict(picture=str(SHOT), K=list(map(float, k.k)), T_base_camera=T.tolist()), time.time() + 1.0
+                while time.time() < end:                  # the depth of the same view; without it only the photo is shown
+                    d = self.last.get("d")
+                    if d is not None and d.header.stamp.sec + d.header.stamp.nanosec / 1e9 > after:
+                        SHOT_DEPTH.write_bytes(bytes(d.data)[12:])
+                        out["depth"] = str(SHOT_DEPTH)
+                        break
+                    rclpy.spin_once(self.robot.node, timeout_sec=0.05)
+                return out
         raise Stop("no camera picture")
 
     def go(self, joints, pose):
@@ -276,15 +305,28 @@ class Look:
                 START.write_text(json.dumps(dict(joints=list(map(float, self.start[0])), clear_z=clear)))
             self.go(joints, pose)
             say(state="arrived", **self.picture())
+        elif c["cmd"] == "lens":
+            self.robot.check_ready(0.1)
+            say(state="planning")
+            clear = max(200.0, float(c.get("clear_z", 0)))
+            stops = self.route(LENS[c["name"]], clear)
+            if self.start is None:
+                self.start = (self.robot.posj(), clear)
+                START.write_text(json.dumps(dict(joints=list(map(float, self.start[0])), clear_z=clear)))
+            for joints in stops:
+                self.go(joints, self.robot.fkin(joints))
+            say(state="arrived", name=c["name"], lens=(ss.pose_matrix(self.robot.posx()) @ self.X)[:3, 3].tolist())
         elif c["cmd"] == "back" and self.start is None:
             say(state="back")                             # it never left
         elif c["cmd"] == "back":
             joints, clear = self.start
             self.robot.check_ready(0.1)                   # the arm may have been jogged meanwhile: plan from where it is
-            bad = self.way(self.robot.posj(), joints, max(clear, float(c.get("clear_z", 0))))
-            if bad:
-                raise Stop("way back: " + bad)
-            self.go(joints, self.robot.fkin(joints))
+            try:
+                stops = self.route(joints, max(clear, float(c.get("clear_z", 0))))
+            except Stop as e:
+                raise Stop(str(e).replace("way there", "way back"))
+            for q in stops:
+                self.go(q, self.robot.fkin(q))
             self.start = None
             START.unlink(missing_ok=True)
             say(state="back")
@@ -307,6 +349,17 @@ def check(look):
                   f"  tip {np.round(pose[:3]).astype(int).tolist()}   (planned in {time.time() - t:.1f} s)")
         except Stop as e:
             print(f"{surface:5s} {name:14s} NO   {e}   ({time.time() - t:.1f} s)")
+
+
+def check_lens(look):
+    """Plan only: from here to every lens pose, from each to the next, and back."""
+    now, seen = list(look.robot.posj()), [("here", None)] + list(LENS.items())
+    for (a, qa), (b, qb) in zip(seen, seen[1:] + [("here", None)]):
+        look.robot.posj = lambda q=qa or now: list(q)
+        try:
+            print(f"lens  {a:12s} -> {b:12s} ok   over {len(look.route(qb or now, 200.0)) - 1} detour")
+        except Stop as e:
+            print(f"lens  {a:12s} -> {b:12s} NO   {e}")
 
 
 def halt(look, why):
@@ -338,6 +391,7 @@ def main():
         look.robot.check_ready()
         if args.check:
             check(look)
+            check_lens(look)
             return
         say(state="ready", away=look.start is not None)
     except Stop as e:

@@ -31,3 +31,9 @@ results/gaze_table_test/
 # confirmed looks (per person) and the robot log of single tests
 results/gaze_confirmed.jsonl
 results/robot_look_log.txt
+# how far each person looks past a lens (per person)
+results/gaze_shift.json
+# every lens look of the gaze calibration (per person)
+results/gaze_zero_looks.jsonl
+# who is looking now (code and glasses)
+results/gaze_person.json
