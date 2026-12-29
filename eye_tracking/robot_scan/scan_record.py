@@ -247,9 +247,13 @@ class CameraLight:
     The RealSense node does everything (alignment, point cloud, JPEG, PNG) in one thread. In a scan that thread
     used 81% of a CPU core and the colour stream stopped for up to 104 s on busy scenes; with these settings 37%
     (2026-12-28). Nothing is lost: PNG is lossless at any level, the point cloud and the aligned depth are
-    computed from the raw depth."""
-    WANT = {"pointcloud.enable": False, "align_depth.enable": False,
-            "camera.depth.image_rect_raw.compressedDepth.png_level": 1}
+    computed from the raw depth.
+
+    pointcloud.enable and align_depth.enable are NOT switched while the camera runs: the node then removes a publisher
+    that another thread is still sending on, and crashed twice (segmentation fault, 2026-12-29 16:13 and 16:14).
+    Start the camera with pointcloud.enable:=false and enable_rgbd:=false instead; HEAVY only tells about it."""
+    WANT = {"camera.depth.image_rect_raw.compressedDepth.png_level": 1}
+    HEAVY = ("pointcloud.enable", "enable_rgbd")
     # The camera node can come up with "jpeg" here (seen 2026-12-28 after its USB reset). Depth can not be sent as JPEG,
     # so nothing at all is published, without an error. Set to png and NOT put back: jpeg never works.
     DEPTH_FORMAT = "camera.depth.image_rect_raw.compressedDepth.format"
@@ -293,6 +297,11 @@ class CameraLight:
             failed = self.apply({n: self.WANT[n] for n in self.old})
             print(f"[scan] camera load reduced for the recording: {', '.join(self.old) or 'already light'}"
                   + (f"  (refused: {', '.join(failed)})" if failed else ""), flush=True)
+            heavy = self.call(self.get, GetParameters.Request(names=list(self.HEAVY))).values
+            heavy = [n for n, v in zip(self.HEAVY, heavy) if v.bool_value]
+            if heavy:
+                print(f"[scan] WARNING: the camera runs with {', '.join(heavy)} on; the colour stream may stall. "
+                      "Restart the camera with these set to false", flush=True)
         except Exception as e:  # noqa: BLE001 - the recording must go on
             print(f"[scan] WARNING: camera settings not changed ({e}); the colour stream may stall", flush=True)
 

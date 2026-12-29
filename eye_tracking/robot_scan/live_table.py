@@ -40,6 +40,7 @@ SETUP = HERE / "live_table_setup.npz"
 CLUTTER = HERE / "live_table_clutter.npz"        # cables that stay on the table: --clutter
 MIN_DEPTH, MAX_DEPTH = 280.0, 1300.0
 MAX_HEIGHT = 300.0
+LOOKS_DOWN = 0.65                    # how much the camera must look down to judge the table (1 = straight). Views of the wall: up to 0.57, of the table: from 0.82
 VIEW = Path(os.environ.get("XDG_RUNTIME_DIR") or "/dev/shm") / "eyetrack_live_table.npy"      # memory, not disk; only this user
 
 
@@ -79,6 +80,7 @@ class Table:
     def reset(self):
         self.h = np.full((self.ny, self.nx), np.nan, np.float32)
         self.t = np.full((self.ny, self.nx), -np.inf)
+        self.through = np.zeros((self.ny, self.nx), np.uint8)
         self.tracks, self.next_id = [], 1
 
     def measure(self, depth, K, T, mask=None, step=2):
@@ -124,6 +126,32 @@ class Table:
         if np.hypot(c[0], c[1]) > 30:                  # more than about 1.7 deg is not a mount error
             return h
         return h - (c[0] * self.gx / 1000 + c[1] * self.gy / 1000 + c[2]).astype(np.float32)
+
+    def look_through(self, depth, K, T, mask=None, margin=60.0):
+        """Forget high cells where the camera now sees something farther away: what was there is gone. Without this one wrong
+        moment (a hand before the camera) stayed as an object for good, and kept the robot from looking again (2026-12-29).
+        Three heights of the cell must be in the picture with clearly more depth behind them, in two updates in a row."""
+        d = depth.astype(np.float32)
+        d[d <= 0] = 0                                     # no depth = says nothing
+        if mask is not None:
+            d[mask] = 0
+        d = cv2.erode(d, np.ones((7, 7), np.uint8))       # the nearest around it; 0 = not sure
+        up = self.h - self.empty
+        iy, ix = np.nonzero(np.isfinite(up) & (up > self.min_height))
+        gone = np.ones(len(iy), bool)
+        C = np.linalg.inv(T)
+        for f in (0.6, 0.8, 1.0):
+            p = C[:3, :3] @ np.vstack([self.gx[iy, ix], self.gy[iy, ix], self.empty[iy, ix] + f * up[iy, ix]]) + C[:3, 3:4]
+            z = np.maximum(p[2], 1.0)
+            u, v = np.round(K[0, 0] * p[0] / z + K[0, 2]).astype(int), np.round(K[1, 1] * p[1] / z + K[1, 2]).astype(int)
+            ok = (p[2] > 100) & (u >= 0) & (u < d.shape[1]) & (v >= 0) & (v < d.shape[0])
+            gone &= ok
+            gone[ok] &= d[v[ok], u[ok]] > z[ok] + margin
+        n = np.zeros_like(self.through)
+        n[iy[gone], ix[gone]] = np.minimum(self.through[iy[gone], ix[gone]] + 1, 2)
+        self.through = n
+        self.h[n >= 2], self.t[n >= 2] = np.nan, -np.inf
+        return int((n >= 2).sum())
 
     def update(self, h, now):
         seen = np.isfinite(h)
@@ -372,11 +400,13 @@ def run(args):
                         if mask.shape != depth.shape:
                             raise SystemExit(f"camera is {depth.shape[1]}x{depth.shape[0]} but the gripper mask is "
                                              f"{mask.shape[1]}x{mask.shape[0]}: check the USB 3 port or redo --setup")
-                        h = tab.measure(depth, K, T, mask)
+                        tab.look_through(depth, K, T, mask)
+                        down = -T[2, 2] > LOOKS_DOWN       # turned to the wall: a hand before it must not become a thing on the table
+                        h = tab.measure(depth, K, T, mask) if down else np.full_like(tab.h, np.nan)
                         seen = tab.update(h, stamp / 1e9)
                         n, cost = n + 1, cost + time.time() - t_loop
                         c = last.get("c")
-                        if c is not None:
+                        if c is not None and down:
                             col = cv2.imdecode(np.frombuffer(bytes(c.data), np.uint8), cv2.IMREAD_COLOR)
                             if col is not None and T[2, 3] > 100:
                                 new = warp_color(tab, col, K, T, args.scale)

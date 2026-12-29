@@ -58,6 +58,7 @@ from std_msgs.msg import String
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import photo  # noqa: E402
+from dsr_msgs2.msg import RobotDisconnection, RobotError  # noqa: E402
 from dsr_msgs2.srv import (CheckMotion, GetCurrentPosj, GetCurrentPosx, GetCurrentSolutionSpace,
                            GetCurrentTcp, GetRobotMode, GetRobotState, GetToolForce, Fkin, Ikin, MoveJoint,
                            MoveLine, MoveStop)
@@ -72,8 +73,10 @@ except ImportError:
 EXECUTOR = "cobot2_task_executor"
 TELEMETRY_OLD = 2.0                  # its state (15 Hz) must not be older than this while we move (s)
 PREFIX = "/dsr01/dsr_controller2/"
+ALARMS = "/dsr01/"                   # the driver publishes "error" and "robot_disconnection" here
 HERE = Path(__file__).resolve().parent
 SCANS = HERE.parent / "scans"
+ALARM_LOG = HERE.parent / "results/robot_alarms.txt"
 TCP_NAME = "GripperDA_v2"            # same as the team's pick_lift.py
 TCP_LENGTH = 210.0                   # flange -> TCP along tool Z (mm), estimated; set from the pendant
 CALIBRATION = Path.home() / "cobot2_ws/src/cobot2/robot_control/resource/T_gripper2camera.npy"
@@ -96,6 +99,12 @@ class Stop(Exception):
 
 class Touched(Stop):
     """Somebody else moved or stopped the arm (jog window, HMI, pendant): stay where it is, no way back on our own."""
+
+
+# names of alarm codes, from the driver's DRFC.h and DRFC.py; other codes are shown as numbers
+ALARM_NAMES = {1206: "position out of reach", 3014: "no heartbeat", 3205: "entered a singularity region",
+               3206: "left a singularity region", 7060: "collision detected", 9011: "collision detected",
+               9012: "safety limit of position", 9015: "safety limit of force"}
 
 
 # sounds for the person at the webcam: (frequency Hz, seconds) notes, 0 Hz = pause
@@ -166,6 +175,32 @@ class Robot:
                                           lambda m: setattr(self, "telemetry", (time.time(), m)), 1)
             self.manual = ActionClient(self.node, ManualMove, "/cobot2/manual_move")
         self.node.create_subscription(String, "/scan_log/marker", self.on_marker, 50)
+        self.alarm = None           # (arrival time, text) of the newest warning or error of the robot
+        self.node.create_subscription(RobotError, ALARMS + "error", self.on_alarm, 100)
+        self.node.create_subscription(RobotDisconnection, ALARMS + "robot_disconnection",
+                                      lambda _: self.keep_alarm(3, "connection to the robot lost"), 10)
+
+    def on_alarm(self, m):
+        more = " ".join(t.strip() for t in (m.msg1, m.msg2, m.msg3) if t.strip())
+        self.keep_alarm(m.level, f"{ALARM_NAMES.get(m.code, 'code')} [{m.code}] {more}".strip())
+
+    def keep_alarm(self, level, text):
+        """Every message goes to the log, with what we were doing; warnings and errors (level 2, 3) stop our move."""
+        if level >= 2:
+            self.alarm = (time.time(), text)
+        try:
+            ALARM_LOG.parent.mkdir(exist_ok=True)
+            with open(ALARM_LOG, "a") as f:
+                f.write(f"{time.strftime('%Y-%m-%d %H:%M:%S')}  level {level}  "
+                        f"{'during our move' if self.moving else 'not moving'}  {text}\n")
+        except OSError:                                   # a full disk must not stop the stop
+            pass
+
+    def check_alarm(self, since):
+        """The driver clears a protective stop by itself, so the state alone can miss a collision. Touched: no way back
+        on our own after it."""
+        if self.alarm and self.alarm[0] >= since:
+            raise Touched(f"robot alarm: {self.alarm[1]}")
 
     def call(self, kind, timeout=3.0, **values):
         client = self.services[kind]
@@ -356,7 +391,9 @@ class Robot:
         shared = running and joints is not None
         base_force = self.force()
         start = self.posx()
+        self.check_alarm(time.time() - 2)                 # one that just came in: do not start
         far, turn = pose_gap(start, target)
+        asked = time.time()
         self.moving = True
         if joints is None:
             limit = time.time() + max(far / lin, turn / ang) * 2 + 15
@@ -376,13 +413,16 @@ class Robot:
         last, started = start, not shared
         while True:
             time.sleep(1.0 / LOOP_HZ)
+            self.check_alarm(asked)
             state = self.call(GetRobotState).robot_state
+            self.check_alarm(asked)                       # says more than the state
             if state not in (1, 2):
                 raise Stop(f"robot stopped (state {state}); check the pendant")
             change = float(np.linalg.norm(self.force() - base_force))
             if change > MAX_PUSH:
                 raise Stop(f"force changed by {change:.0f} N: something was touched")
             here = self.posx()
+            self.check_alarm(asked)
             if watch:
                 watch(here)
             busy = self.call(CheckMotion).status != 0

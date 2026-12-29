@@ -62,7 +62,10 @@ OTHERS = [("scan_sweep.py", "다른 스캔"), ("robot_look.py", "로봇으로 �
           ("live_table.py", "실시간 테이블"), ("record_poses", "자세 기록"),
           ("pick_lift", "집기 프로그램")]          # the HMI, its task executor and the jog window may run: see executor_free() and untouched() in scan_sweep.py
 # text in "STOP: ..." -> what to do
-HINTS = [("moved from outside", "다른 곳(조그 창, HMI, 펜던트)에서 로봇을 움직여서 멈췄습니다. 로봇은 그 자리에 있습니다. 주변을 확인하고 처음부터 다시 하세요."),
+HINTS = [("alarm: collision", "로봇이 충돌을 감지해 멈췄습니다. 로봇은 그 자리에 있습니다. 주변을 확인하세요."),
+         ("alarm: connection", "로봇과 연결이 끊겼습니다. 움직이고 있으면 비상정지를 누르세요."),
+         ("robot alarm", "로봇 경보가 떠서 멈췄습니다. 펜던트를 확인하세요. 기록: results/robot_alarms.txt"),
+         ("moved from outside", "다른 곳(조그 창, HMI, 펜던트)에서 로봇을 움직여서 멈췄습니다. 로봇은 그 자리에 있습니다. 주변을 확인하고 처음부터 다시 하세요."),
          ("short of the target", "이동 중에 멈췄습니다(조그 창이나 펜던트의 정지). 로봇은 그 자리에 있습니다. 주변을 확인하고 다시 하세요."),
          ("not in autonomous", "티칭펜던트에서 자동(Auto) 모드로 바꾸세요."),
          ("not standby", "로봇이 대기 상태가 아닙니다. 펜던트의 알람과 서보를 확인하세요."),

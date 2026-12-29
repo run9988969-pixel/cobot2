@@ -22,9 +22,12 @@ LOG = HERE.parent / "results" / "gaze_confirmed.jsonl"
 NEAR = {"table": 90.0, "wall": 300.0}      # a place further than this from the gaze point is not offered (mm); the wall is less exact
 SIZE = 900                                  # picture height on the screen (px)
 COLORS = [(0, 0, 235), (0, 150, 0), (200, 90, 0), (170, 0, 170), (0, 120, 200)]
-WHY = [("moved from outside", "다른 곳(조그 창, HMI, 펜던트)에서 로봇을 움직여서 멈췄습니다"), ("short of the target", "이동 중에 멈췄습니다(조그 창이나 펜던트의 정지)"),
-       ("differ by", "펜던트의 TCP 길이가 달라졌습니다"), ("robot_description", "로봇 모델 정보를 받지 못했습니다. 브링업을 확인하세요"), ("way there", "가는 길이 안전하지 않습니다"), ("way back", "돌아오는 길이 안전하지 않습니다"), ("no safe view", "로봇이 안전하게 볼 수 있는 자세가 없습니다"),
-       ("STOP COMMAND FAILED", "정지 명령 실패! 비상정지를 누르세요!"), ("stopped by hand", "멈췄습니다"), ("force changed", "무언가에 닿아 멈췄습니다"),
+WHY = [("STOP COMMAND FAILED", "정지 명령 실패! 비상정지를 누르세요!"), ("alarm: collision", "로봇이 충돌을 감지해 멈췄습니다. 주변을 확인하세요"), ("alarm: connection", "로봇과 연결이 끊겼습니다. 움직이고 있으면 비상정지를 누르세요"),
+       ("alarm: position out of reach", "팔이 닿지 않는 위치라 멈췄습니다"), ("robot alarm", "로봇 경보가 떠서 멈췄습니다. 펜던트를 확인하세요"),
+       ("moved from outside", "다른 곳(조그 창, HMI, 펜던트)에서 로봇을 움직여서 멈췄습니다"), ("short of the target", "이동 중에 멈췄습니다(조그 창이나 펜던트의 정지)"),
+       ("differ by", "펜던트의 TCP 길이가 달라졌습니다"), ("robot_description", "로봇 모델 정보를 받지 못했습니다. 브링업을 확인하세요"), ("way there", "가는 길이 안전하지 않습니다"), ("way back", "돌아오는 길이 안전하지 않습니다"), ("no safe view: tip too close to the wall", "벽에 너무 가까워 로봇이 안전하게 볼 수 있는 자세가 없습니다"), ("no safe view: out of reach", "팔이 닿지 않는 곳입니다"),
+       ("no safe view", "로봇이 안전하게 볼 수 있는 자세가 없습니다"),
+       ("stopped by hand", "멈췄습니다"), ("force changed", "무언가에 닿아 멈췄습니다"),
        ("no camera picture", "카메라 영상이 없습니다"), ("another robot program", "로봇을 직접 움직이는 다른 프로그램이 켜져 있습니다"),
        ("task executor is busy", "HMI(작업 실행기)가 로봇을 쓰는 중입니다. 그 작업이 끝난 뒤 다시 하세요"),
        ("holds an object", "그리퍼가 물건을 잡고 있습니다. 물건을 내려놓은 뒤 다시 하세요"),
@@ -196,34 +199,41 @@ class Confirm:
     shows banner() and hands every key to step(). The window opens with the robot's new photo, or at once without a robot."""
     WIN = "confirm place"
 
-    def __init__(self, surface, found, sample, picture, robot, clear_z, plane, home=False, sam=None):
+    def __init__(self, surface, found, sample, picture, robot, clear_z, plane, home=False, sam=None, to=None):
         """picture(place) -> MapView. robot: RobotLook or None. plane: wall x or table z.
-        home: no question, only bring the robot back to its start. sam: gaze_sam.Sam, finds the things in the robot's photo."""
+        home: no question, only bring the robot back to its start. sam: gaze_sam.Sam, finds the things in the robot's photo.
+        to: what the robot is told to look at when that is not the surface of the picture ("box": drawn on the table's picture)."""
         self.sam = sam
         self.surface, self.found, self.sample, self.robot, self.plane = surface, found, sample, robot, plane
         self.sel, self.clear, self.note, self.answer, self.over = 0, clear_z, "", None, False
         self.view, self.shown, self.t0 = picture(found[0]), None, time.time()
+        self.gaze = None                                  # where the gaze hit, only shown (SAM 2 found things to choose from)
         self.clicks, self.open, self.refused = [], False, ""       # refused: why the robot did not go; then nothing is asked
         self.phase = "ask"
         if home:
-            self.phase = "back"
-            robot.send(cmd="back", clear_z=clear_z)
+            self._send("back", cmd="back", clear_z=clear_z)
         elif robot is not None:
             if robot.state in ("ready", "back", "failed", "arrived"):
-                self.phase = "go"
-                robot.send(cmd="look", surface=surface, point=list(map(float, found[0]["point"])), clear_z=clear_z)
+                self._send("go", cmd="look", surface=to or surface, point=list(map(float, found[0]["point"])), clear_z=clear_z)
             else:
                 self.over, self.refused = True, "로봇이 아직 준비되지 않았습니다. 잠시 뒤에 다시 누르세요"
 
+    def _send(self, phase, **c):
+        self.phase, self.t0, self.trip = phase, time.time(), (phase, c)
+        self.robot.send(**c)
+
     @property
     def quiet(self):
-        return self.phase in ("go", "back", "stopped", "end")
+        return self.phase in ("go", "back", "stopped", "near", "end")
 
     def banner(self):
         """(text, BGR background) for the top line of the live view while quiet."""
         orange, red = (0, 90, 200), (0, 0, 190)
         if self.phase == "stopped":
             return "로봇을 멈췄습니다" + ("" if self.note == "멈췄습니다" else f": {self.note}") + ".   스페이스 = 원래 자리로 (로봇이 움직입니다)   Esc = 그대로 두기", red
+        if self.phase == "near":
+            return (("가는 길" if self.trip[0] == "go" else "돌아가는 길") + f" 가까이에 높이 {self.high / 10:.0f}cm인 것이 보였습니다. 치웠거나 없나요?   스페이스 = 없음, 로봇이 움직입니다   Esc = "
+                    + ("취소" if self.trip[0] == "go" else "그대로 두기")), orange
         if self.phase == "end":
             return f"{self.note}.   로봇 상태를 확인한 뒤 아무 키나 누르세요", red
         if self.robot.state == "failed":                  # the next step() says why
@@ -264,7 +274,9 @@ class Confirm:
                         self.note = "깊이 사진이 없어 물건을 나누지 못했습니다"
             elif r.state in ("failed", "off"):
                 why = in_words(r.d.get("why", "로봇 프로그램이 끝났습니다")) if r.state == "failed" else "로봇 프로그램이 끝났습니다"
-                if r.state == "failed" and r.d.get("stopped"):
+                if r.state == "failed" and r.d.get("near"):
+                    self.phase, self.t0, self.high = "near", time.time(), r.d["at"][2]
+                elif r.state == "failed" and r.d.get("stopped"):
                     self.phase, self.t0, self.note = "stopped", time.time(), why
                 elif self.phase == "go":
                     self.over, self.refused = True, f"로봇이 가지 않았습니다: {why}"
@@ -284,11 +296,17 @@ class Confirm:
                     self._things(a)
         elif self.phase == "stopped":                     # it moves again only when told so, and not by the key that stopped it
             if key == 32 and time.time() - self.t0 > 1.5:
-                self.phase, self.t0 = "back", time.time()
-                r.send(cmd="back", clear_z=self.clear)
+                self._send("back", cmd="back", clear_z=self.clear)
                 r.d = {}
             elif key == 27 and time.time() - self.t0 > 0.7:
                 self.over = True
+        elif self.phase == "near":                        # the person looks at the way and decides
+            waited = time.time() - self.t0
+            if key == 27 and waited > 0.7 or waited > 30:
+                self.over = True
+            elif key == 32 and waited > 0.7:
+                self._send(self.trip[0], **{**self.trip[1], "force": True})
+                r.d = {}
         elif self.phase == "end":
             self.over = key != -1
         else:
@@ -296,7 +314,9 @@ class Confirm:
                 x, y = self.clicks[-1]
                 y -= 90                                   # the text bar above the picture
                 if 0 <= y < self.view.img.shape[0]:
-                    self.found[-1] = dict(kind="point", name="클릭한 곳", point=self.view.place(x, y))
+                    if self.found[-1]["kind"] != "thing":
+                        self.found.pop()                  # the clicked place takes the gaze point's or the last click's number
+                    self.found.append(dict(kind="point", name="클릭한 곳", point=self.view.place(x, y)))
                     self.sel = len(self.found) - 1
             if ord("1") <= key < ord("1") + len(self.found):
                 self.sel = key - ord("1")
@@ -317,11 +337,12 @@ class Confirm:
                 self._show()
 
     def _things(self, a):
-        """The things SAM 2 found, nearest to the gaze first, in front of the place the gaze itself hit."""
+        """The things SAM 2 found, nearest to the gaze first, are the only choices then; the place the gaze hit becomes a small cross.
+        Mixed with the gaze point and the live table's objects, one orange had two or three marks (2026-12-29)."""
         near = [x for x in a if x["off"] <= gaze_sam.MOST_OFF][:gaze_sam.MOST]
         new = [dict(kind="thing", name=f"물건 {x['size'] / 10:.0f}cm", point=np.array(x["point"]), outline=x["outline"], measured=True, moved=None) for x in near]
-        old = [q for q in self.found[:-1] if all(np.linalg.norm(q["point"][:2] - n["point"][:2]) > 60 for n in new)]      # seen from its height only
-        self.found = (new + old)[:4] + self.found[-1:]
+        if new:
+            self.found, self.gaze = new, self.found[-1]["point"]
         self.sel = 0
         if not new:
             self.note = "시선 근처에서 물건을 찾지 못했습니다. 물건을 클릭하거나 시선이 닿은 곳을 쓰세요"
@@ -338,8 +359,7 @@ class Confirm:
 
     def _leave(self):
         if self.robot is not None and self.robot.state in ("arrived", "failed"):
-            self.phase, self.t0 = "back", time.time()
-            self.robot.send(cmd="back", clear_z=self.clear)
+            self._send("back", cmd="back", clear_z=self.clear)
             self.robot.d = {}
         else:
             self.over = True
@@ -355,9 +375,18 @@ class Confirm:
         for i, x in enumerate(self.found):
             u, v = map(int, np.clip(self.view.px(x["point"]), -9999, 9999))
             on = i == self.sel
+            if x.get("outline") is not None and isinstance(self.view, PhotoView):      # its outline is the mark; the number stands beside it
+                line = np.array([self.view.seen(*c) for c in x["outline"]])
+                put(img, int(min(line[:, 0].max() + 10, img.shape[1] - 50)), int(max(line[:, 1].min() - 10, 4)), str(i + 1), 36 if on else 26,
+                    (255, 255, 255), edge=COLORS[i])
+                continue
             cv2.circle(img, (u, v), 44 if on else 24, (255, 255, 255), 9 if on else 5, cv2.LINE_AA)
             cv2.circle(img, (u, v), 44 if on else 24, COLORS[i], 5 if on else 2, cv2.LINE_AA)
             put(img, u + (50 if on else 28), v - 16, str(i + 1), 32 if on else 24, (255, 255, 255), edge=COLORS[i])
+        if self.gaze is not None:
+            u, v = map(int, np.clip(self.view.px(self.gaze), -9999, 9999))
+            cv2.drawMarker(img, (u, v), (255, 255, 255), cv2.MARKER_CROSS, 26, 6, cv2.LINE_AA)
+            cv2.drawMarker(img, (u, v), (60, 60, 60), cv2.MARKER_CROSS, 24, 2, cv2.LINE_AA)
         head = np.full((90, img.shape[1], 3), (150, 90, 30), np.uint8)
         if self.phase == "sam":
             put(head, 16, 8, "사진에서 물건을 찾는 중입니다" + ("" if self.sam.ready else "  (SAM 2를 켜는 중)"), 27, (255, 255, 255))
@@ -367,7 +396,7 @@ class Confirm:
             put(head, 16, 52, "스페이스 = 맞음     숫자 = 다른 것     사진 클릭 = 직접 지정     Esc = 취소", 21, (255, 255, 255))
         rows = [f"{i + 1}번  {x['name']}" for i, x in enumerate(self.found)]
         foot = np.full((70, img.shape[1], 3), 255, np.uint8)
-        put(foot, 16, 6, "     ".join(rows), 19, (50, 50, 50))
+        put(foot, 16, 6, "     ".join(rows + (["+  내 시선이 닿은 곳"] if self.gaze is not None else [])), 19, (50, 50, 50))
         src = "로봇 카메라 사진" if isinstance(self.view, PhotoView) else "스캔 사진"
         put(foot, 16, 37, self.note or f"{src}" + (f"     카메라로 잰 위치 (지도와 {q['moved'] / 10:.1f}cm 차이)" if q.get("moved") is not None else ""), 22 if self.note else 18,
             (0, 0, 200) if self.note else (110, 110, 110))

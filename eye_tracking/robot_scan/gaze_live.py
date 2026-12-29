@@ -193,8 +193,36 @@ def hit(o, g, table_z, table_box, wall_x, wall_box, beside=None):
     return best
 
 
+WAIT_S = 30.0                        # an unanswered question before the robot goes disappears after this
 TOO_TALL = 240.0                     # mm: above things higher than this the robot has no view of the table that keeps 10 cm free
 LIVE = Path(os.environ.get("XDG_RUNTIME_DIR") or "/dev/shm") / "eyetrack_live_table.npy"      # written by live_table.py --share
+
+
+def note(text):
+    """A line in the robot's log: what was asked before it goes, and the answer."""
+    print("robot " + text, flush=True)
+    with gc.LOG.with_name("robot_look_log.txt").open("a") as f:
+        f.write(time.strftime("%Y-%m-%d %H:%M:%S  ") + text + "\n")
+
+
+def in_the_way(wait, objs):
+    """Too high right now, or remembered from before and not seen now."""
+    return [x for x in objs if x["height"] > (wait["low"] if x["stale"] else TOO_TALL)]
+
+
+def wait_text(wait, objs, now):
+    """The question before the robot goes: (text, BGR background)."""
+    orange, red = (0, 90, 200), (0, 0, 190)
+    if wait["ask"][0] == "box":
+        return "박스 위로 15cm 넘게 솟은 것이 없나요?   스페이스 = 없음, 보러 가기 (로봇이 움직입니다)   Esc = 취소", orange
+    high = in_the_way(wait, objs)
+    here = [x for x in high if not x["stale"]]
+    if here:
+        return f"테이블 위에 높이 {max(x['height'] for x in here) / 10:.0f}cm인 것이 보입니다 (손이나 팔일 수 있음). 치워 주세요   Esc = 취소", red
+    if high:
+        x = max(high, key=lambda x: x["height"])
+        return f"{x['age_s']:.0f}초 전에 높이 {x['height'] / 10:.0f}cm인 것이 보였습니다. 지금은 비어 있나요?   스페이스 = 비었음, 보러 가기   Esc = 취소", orange
+    return "이제 비어 보입니다.   스페이스 = 보러 가기 (로봇이 움직입니다)   Esc = 취소", orange
 
 
 class LastLook:
@@ -388,6 +416,7 @@ def main():
     test = go.AccuracyTest(T_bw, table_z, dots) if args.test else None
     robot = gc.RobotLook() if (args.robot or args.calibrate) and not args.no_window else None
     sam = gc.gaze_sam.Sam() if robot else None            # finds the things in the photos the robot takes
+    wait, last_go, dropped = None, None, set()            # question before the robot goes; how to go again; ids the user said are gone
     ask, sure, hint, looked = None, None, (0.0, ""), collections.deque()       # looked: (t, eye, Rn, raw yaw, raw pitch, eye dir)
     smooth_on = args.smooth > 0
     t0 = time.time()
@@ -470,12 +499,17 @@ def main():
             continue
         while looked and now - looked[0][0] > 0.7:
             looked.popleft()
+        # a thing the user said is gone stays away until the camera really sees it again; only the log keeps it
+        dropped -= {x["id"] for x in objs if not x["stale"]}
+        objs = [x for x in objs if x["id"] not in dropped]
         if ask:                                           # its own window; the live gaze waits meanwhile
             if not ask.quiet and not ask.over:
                 ask.step(objs, cv2.waitKeyEx(1))
             if ask.over:
                 if ask.refused:
                     hint = (now + 6, ask.refused)         # shown for 10 s
+                    if "too low" in str(robot.d.get("why")) and any(x["stale"] and x["height"] > 60 for x in objs):
+                        wait = dict(t=now, ask=["old"], go=last_go, low=60.0)      # only things not seen now were in the way: ask about them
                 if ask.answer:
                     d = gc.save(ask.answer, ask.surface, ask.sample, session.name, args.user)
                     feed.confirmed({k: d[k] for k in ("t", "surface", "kind", "name", "point", "measured")})
@@ -602,6 +636,8 @@ def main():
                 text, back = "로봇이 원래 자리가 아닙니다.  스페이스 = 원래 자리로 (로봇이 움직입니다)", (0, 0, 190)
             if now - hint[0] < 4:
                 text, back = hint[1], (0, 90, 200)
+            if wait:
+                text, back = wait_text(wait, objs, now)
             if ask:
                 text, back = ask.banner()
         head = np.full((52, top.shape[1], 3), back, np.uint8)
@@ -624,6 +660,26 @@ def main():
         if ask:                                           # every key belongs to the moving robot: stop, cancel, go back
             ask.step(objs, k)
             continue
+        if wait:                                          # a question before the robot goes; nothing moves until space
+            high = in_the_way(wait, objs)
+            if k == 27 or now - wait["t"] > WAIT_S:
+                note(f"answer: not going ({wait['ask'][0]})")
+                wait = None
+            elif k == 32 and now - wait["t"] > 0.7:       # not the key that asked
+                if wait["ask"][0] == "old":
+                    if any(not x["stale"] for x in high):
+                        continue                          # it stands there right now: first take it away
+                    dropped |= {x["id"] for x in high}
+                    objs = [x for x in objs if x["id"] not in dropped]
+                    note(f"answer: nothing there, forgotten: {high}")
+                else:
+                    note("answer: nothing high over the box")
+                wait["ask"].pop(0)
+                wait["t"] = now
+                if not wait["ask"]:
+                    last_go, wait = wait["go"], None
+                    ask = last_go(objs)
+            continue
         if k in (ord("q"), 27):
             break
         if k == 32 and test is None and not (robot and robot.away):     # away: space brings it back first (below)
@@ -642,7 +698,7 @@ def main():
                 sample = dict(eye=mid[1].round(1).tolist(), Rn=np.round(mid[2], 5).ravel().tolist(), yaw=float(yp[0]), pitch=float(yp[1]),
                               gaze_point=np.round(point, 1).tolist(), n=len(looked),
                               head=np.round(mid[6], 4).tolist())           # head turn (rotation vector, webcam frame)
-                box = surface == "box"                    # drawn on the table picture; the robot has no checked view of it yet
+                box = surface == "box"                    # beside the table: drawn on the table picture
                 surface = "table" if box else surface
                 near = gc.places(om, gm, surface, point, objs, [], table_z)   # no stickers: they come from the scan and may be gone
                 size = (int(round(tx1 - tx0)), int(round(ty1 - ty0))) if surface == "table" else (int(round(wy1 - wy0)), int(round(wz1 - wz0)))
@@ -650,17 +706,19 @@ def main():
                 corner = (tx0, ty1) if surface == "table" else (wy1, wz1)
                 if box:
                     near[-1]["name"] = "박스에서 시선이 닿은 곳"
-                tall = max([x["height"] for x in objs], default=0.0)
-                if robot is not None and (box or tall > TOO_TALL):         # say why, ask nothing: an old picture answers nothing
-                    hint = (now + 6, "박스는 로봇이 아직 보러 가지 않습니다. 테이블이나 벽을 보세요" if box else
-                            f"테이블 위에 높이 {tall / 10:.0f}cm인 것이 보여 로봇이 가지 않습니다 (손이나 팔일 수 있음). 치우고 다시 하세요")
-                    stay = "stays: " + ("box" if box else f"{tall:.0f} mm high on the table: {objs}")
-                    print("robot " + stay, flush=True)
-                    with gc.LOG.with_name("robot_look_log.txt").open("a") as f:
-                        f.write(time.strftime("%Y-%m-%d %H:%M:%S  ") + stay + "\n")
-                    continue
-                ask = gc.Confirm(surface, near, sample, lambda q: gc.MapView(src, surface, q["point"], corner), robot,
-                                 table_z + tall + 100, wall_x if surface == "wall" else float(point[2]) if box else table_z, sam=sam)
+                    near = near[-1:]                      # nothing of the table: the robot looks where the gaze hits the box
+                plane = wall_x if surface == "wall" else float(point[2]) if box else table_z
+
+                def go_look(objs, a=(surface, near, sample), pic=(src, surface, corner), plane=plane, to="box" if box else None):
+                    tall = max([x["height"] for x in objs], default=0.0)
+                    return gc.Confirm(*a, lambda q: gc.MapView(pic[0], pic[1], q["point"], pic[2]), robot, table_z + tall + 100, plane, sam=sam, to=to)
+                last_go = go_look
+                first = [] if robot is None else (["old"] if any(x["height"] > TOO_TALL for x in objs) else []) + (["box"] if box else [])
+                if first:                                 # the user looks and answers, then the robot goes and takes a new picture
+                    wait = dict(t=now, ask=first, go=go_look, low=TOO_TALL)
+                    note(f"asks first: {first} {[x for x in objs if x['height'] > TOO_TALL]}")
+                else:
+                    ask = go_look(objs)
         going_home = k == 32 and robot is not None and robot.away and not robot.busy() and test is None
         if going_home:
             mid = np.array([(tx0 + tx1) / 2, (ty0 + ty1) / 2, table_z])
