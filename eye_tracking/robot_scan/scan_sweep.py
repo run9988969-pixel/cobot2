@@ -344,10 +344,11 @@ class Robot:
                     return e
         return None
 
-    def move(self, target, lin, ang, joints=None, jvel=10.0, at_rest=None):
+    def move(self, target, lin, ang, joints=None, jvel=10.0, at_rest=None, watch=None):
         """move_line (or move_joint when joints are given) to target and watch state, force and
         arrival (one call at a time). Either way arrival is judged on the TCP pose. at_rest: called once
-        when it stands still at the target, before the last checks.
+        when it stands still at the target, before the last checks. watch(pose): called in every round while it
+        moves; it raises Stop when it sees a reason to stop.
         While the team's task executor runs, it makes the joint moves for us. It has no command for our line moves
         (its work area is smaller), so those are sent directly and stop as soon as it gets something to do."""
         running = self.executor_free()
@@ -382,6 +383,8 @@ class Robot:
             if change > MAX_PUSH:
                 raise Stop(f"force changed by {change:.0f} N: something was touched")
             here = self.posx()
+            if watch:
+                watch(here)
             busy = self.call(CheckMotion).status != 0
             if running and time.time() - self.telemetry[0] > TELEMETRY_OLD:
                 raise Stop("the task executor does not report its state any more")
