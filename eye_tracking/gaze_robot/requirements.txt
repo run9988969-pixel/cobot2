@@ -1,0 +1,11 @@
+# .venv: 얼굴과 시선 (Python 3.12). 2026-12-29 RTX 4060 Laptop에서 쓰는 버전
+mediapipe==1.5.0
+opencv-python==5.1.0.95
+numpy==2.5.5
+pillow==13.0.0
+torch==2.16.0
+torchvision==0.29.2
+timm==1.0.32
+safetensors==0.8.0
+scipy==1.18.1
+huggingface_hub==2.8.0
