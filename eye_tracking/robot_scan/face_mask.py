@@ -50,14 +50,11 @@ def find_faces(img, detector):
 
 def draw_mask(img, P):
     h, w = img.shape[:2]
-    up = P[10, :2] - P[152, :2]
-    up = up / np.linalg.norm(up)
     c = P[OVAL, :2].mean(0)
     d = P[OVAL, :2] - c
-    high = np.clip(d @ up, 0, None)[:, None] * up          # more room upwards: forehead and hairline
-    ring = c + 1.28 * d + 0.30 * high
+    ring = c + 1.05 * d                     # the face outline itself, with a thin rim
     pts = np.r_[P[:468, :2], ring]
-    z = np.r_[P[:468, 2], np.full(len(ring), P[OVAL, 2].mean() + 0.15 * np.ptp(P[:, 0]))]
+    z = np.r_[P[:468, 2], P[OVAL, 2]]
     lo = np.floor(ring.min(0)).astype(int) - 4
     size = np.ceil(ring.max(0)).astype(int) + 4 - lo
     q = (pts - lo) * S
@@ -97,7 +94,7 @@ def draw_mask(img, P):
     r = max(1, int(np.ptp(P[:, 0]) * S / 170))
     for p in q[:468]:
         cv2.circle(lay, tuple(np.int32(p)), r, (90, 255, 120), -1, cv2.LINE_AA)
-    cv2.polylines(lay, [hull], True, (60, 40, 20), S * 2, cv2.LINE_AA)
+    cv2.polylines(lay, [hull], True, (60, 40, 20), S, cv2.LINE_AA)
     lay = cv2.resize(lay, tuple(int(v) for v in size), interpolation=cv2.INTER_AREA)
     alpha = cv2.resize(alpha, tuple(int(v) for v in size), interpolation=cv2.INTER_AREA) > 0
     x0, y0 = np.maximum(lo, 0)
