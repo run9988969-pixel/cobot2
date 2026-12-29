@@ -258,6 +258,7 @@ class Look:
         raise Stop("no camera picture")
 
     def go(self, joints, pose):
+        self.robot.untouched()                            # still where the way was planned from?
         self.robot.check_ready(0.1)                       # this node has been listening all along
         ss.sound("ready")
         turn = float(np.max(np.abs(np.array(joints) - self.robot.posj())))
@@ -279,6 +280,7 @@ class Look:
             say(state="back")                             # it never left
         elif c["cmd"] == "back":
             joints, clear = self.start
+            self.robot.check_ready(0.1)                   # the arm may have been jogged meanwhile: plan from where it is
             bad = self.way(self.robot.posj(), joints, max(clear, float(c.get("clear_z", 0))))
             if bad:
                 raise Stop("way back: " + bad)
