@@ -55,7 +55,7 @@ class RobotLook:
         env = {k: v for k, v in os.environ.items() if k not in ("PYTHONPATH", "VIRTUAL_ENV", "PYTHONHOME")}
         # own group: Ctrl+C in the terminal ends gaze_live, whose closing pipe then stops the robot in an orderly way
         self.p = subprocess.Popen(["bash", "-c", cmd], stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True, env=env, start_new_session=True)
-        self.state, self.d, self.t, self.away = "starting", {}, time.time(), False      # away: stands somewhere else than at its start
+        self.state, self.d, self.t, self.away = "starting", {}, time.time(), False      # away: went to look and is not at the home pose yet
         threading.Thread(target=self._read, daemon=True).start()
 
     def _read(self):
@@ -201,7 +201,7 @@ class Confirm:
 
     def __init__(self, surface, found, sample, picture, robot, clear_z, plane, home=False, sam=None, to=None):
         """picture(place) -> MapView. robot: RobotLook or None. plane: wall x or table z.
-        home: no question, only bring the robot back to its start. sam: gaze_sam.Sam, finds the things in the robot's photo.
+        home: no question, only bring the robot to its home pose. sam: gaze_sam.Sam, finds the things in the robot's photo.
         to: what the robot is told to look at when that is not the surface of the picture ("box": drawn on the table's picture)."""
         self.sam = sam
         self.surface, self.found, self.sample, self.robot, self.plane = surface, found, sample, robot, plane
@@ -230,15 +230,15 @@ class Confirm:
         """(text, BGR background) for the top line of the live view while quiet."""
         orange, red = (0, 90, 200), (0, 0, 190)
         if self.phase == "stopped":
-            return "로봇을 멈췄습니다" + ("" if self.note == "멈췄습니다" else f": {self.note}") + ".   스페이스 = 원래 자리로 (로봇이 움직입니다)   Esc = 그대로 두기", red
+            return "로봇을 멈췄습니다" + ("" if self.note == "멈췄습니다" else f": {self.note}") + ".   스페이스 = 홈 위치로 (로봇이 움직입니다)   Esc = 그대로 두기", red
         if self.phase == "near":
-            return (("가는 길" if self.trip[0] == "go" else "돌아가는 길") + f" 가까이에 높이 {self.high / 10:.0f}cm인 것이 보였습니다. 치웠거나 없나요?   스페이스 = 없음, 로봇이 움직입니다   Esc = "
+            return (("가는 길" if self.trip[0] == "go" else "홈으로 가는 길") + f" 가까이에 높이 {self.high / 10:.0f}cm인 것이 보였습니다. 치웠거나 없나요?   스페이스 = 없음, 로봇이 움직입니다   Esc = "
                     + ("취소" if self.trip[0] == "go" else "그대로 두기")), orange
         if self.phase == "end":
             return f"{self.note}.   로봇 상태를 확인한 뒤 아무 키나 누르세요", red
         if self.robot.state == "failed":                  # the next step() says why
             return "로봇을 멈추는 중입니다", red
-        where = "보러 갑니다" if self.phase == "go" else "원래 자리로 돌아갑니다"
+        where = "보러 갑니다" if self.phase == "go" else "홈 위치로 갑니다"
         return {"moving": f"로봇이 {where}!   아무 키나 누르면 바로 멈춥니다. 비상정지를 손에 드세요",
                 "settling": "로봇이 도착했습니다. 키를 누르지 말고 잠깐 기다리세요"}.get(
                     self.robot.state, f"곧 로봇이 {where}. 비상정지를 손에 드세요   Esc = 취소"), orange
@@ -281,7 +281,7 @@ class Confirm:
                 elif self.phase == "go":
                     self.over, self.refused = True, f"로봇이 가지 않았습니다: {why}"
                 else:
-                    self.phase, self.note = "end", f"{why}.  로봇이 돌아오지 못했습니다"
+                    self.phase, self.note = "end", f"{why}.  로봇이 홈 위치로 가지 못했습니다"
             elif self.phase == "back" and r.state == "back":
                 self.over = True
         elif self.phase == "sam":                         # the robot stands still, the photo is being separated into things

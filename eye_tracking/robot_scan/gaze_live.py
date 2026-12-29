@@ -633,7 +633,7 @@ def main():
             if sure and now - sure[0] < 5:
                 text, back = f"확정했습니다: {sure[2]['name']}", (40, 130, 40)
             if robot and robot.away:
-                text, back = "로봇이 원래 자리가 아닙니다.  스페이스 = 원래 자리로 (로봇이 움직입니다)", (0, 0, 190)
+                text, back = "로봇이 홈 위치가 아닙니다.  스페이스 = 홈 위치로 (로봇이 움직입니다)", (0, 0, 190)
             if now - hint[0] < 4:
                 text, back = hint[1], (0, 90, 200)
             if wait:
@@ -723,7 +723,7 @@ def main():
         if going_home:
             mid = np.array([(tx0 + tx1) / 2, (ty0 + ty1) / 2, table_z])
             src = cv2.resize(live.get(now), (int(round(tx1 - tx0)), int(round(ty1 - ty0))))
-            ask = gc.Confirm("table", [dict(kind="point", name="원래 자리로 돌아가기", point=mid)], {},
+            ask = gc.Confirm("table", [dict(kind="point", name="홈 위치로 가기", point=mid)], {},
                              lambda q: gc.MapView(src, "table", q["point"], (tx0, ty1)), robot, table_z + 100, table_z, home=True)
         if k == ord("c") and robot is None:
             hint = (now, "시선 보정은 로봇 카메라를 보며 합니다. 닫고 '로봇 움직임'으로 다시 켜세요")

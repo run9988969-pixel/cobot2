@@ -192,7 +192,7 @@ class LensLooks:
         self.robot.send(cmd="lens", name=self.todo[0])
 
     def _leave(self, note=""):
-        """Bring the robot back to where it started, then end."""
+        """Bring the robot to its home pose, then end."""
         if self.robot.away:
             self._to("back", note)
             self.robot.send(cmd="back")
@@ -327,13 +327,13 @@ class LensLooks:
                       else ("로봇을 준비하는 중입니다", "잠깐 기다리세요     Esc = 취소", blue)),
             "go": ("로봇이 움직입니다!" if self.robot.state == "moving" else "안전한 길을 계산하는 중입니다" if self.robot.state == "planning" else "도착했습니다. 잠깐만요",
                    moving if self.robot.state == "moving" else "키를 누르지 말고 기다리세요     Esc = 취소", orange),
-            "back": ("로봇이 원래 자리로 돌아갑니다", moving, orange),
+            "back": ("로봇이 홈 위치로 갑니다", moving, orange),
             "look": ("화면 말고, 로봇 카메라 렌즈를 보면서 스페이스", "소리가 날 때까지 2초쯤 계속 봅니다     Esc = 그만하기", blue),
             "record": ("기록 중! 렌즈를 계속 보세요", "", red),
             "next": (f"스페이스 = 다음 자리로 ({name}).  로봇이 움직입니다", "B = 방금 것 다시 보기     Esc = 그만하기", blue),
             "bad": ("보정하지 못했습니다", "스페이스 = 처음부터 다시 (로봇이 움직입니다)     Esc = 그만하기", red),
             "stopped": ("로봇을 멈췄습니다", "스페이스 = 이어서 하기 (로봇이 움직입니다)     Esc = 그만하기", red),
-            "far": ("로봇이 원래 자리가 아닙니다", "스페이스 = 원래 자리로 (로봇이 움직입니다)     Esc = 그대로 두기", red),
+            "far": ("로봇이 홈 위치가 아닙니다", "스페이스 = 홈 위치로 (로봇이 움직입니다)     Esc = 그대로 두기", red),
             "end": ("시선 보정을 할 수 없습니다" if self.answer is None else "보정은 저장했습니다", "아무 키나 누르세요", red)}[self.phase]
         img[:120] = col
         put(img, 24, 14, a, 38, (255, 255, 255))

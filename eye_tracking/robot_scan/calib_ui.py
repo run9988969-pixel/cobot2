@@ -41,9 +41,9 @@ ITEMS = [("table", "테이블 촬영", "로봇이 테이블을 촬영해 지도�
          ("wall", "벽 촬영", "로봇이 앞쪽 벽을 촬영해 지도를 만듭니다.\n다시 할 때: 로봇이나 벽을 옮김, 벽에 붙인 것이 바뀜"),
          ("webcam", "웹캠 위치", "웹캠이 어디에 있는지 찾습니다. 사람이 웹캠 앞에 서야 합니다.\n다시 할 때: 웹캠을 옮기거나 돌림"),
          ("gaze", "시선 (로봇 카메라 렌즈 보기)", "보는 사람의 눈에 맞춥니다. 로봇이 카메라를 네 곳에서 보여 줍니다.\n다시 할 때: 사람이 바뀜, 웹캠 위치를 다시 보정함")]
-# seconds per block, from the event log of the 2026-12-28 14:07 scan
-BLOCKS = {"table": 53, "wall": 49, "look": 16, "user": 20, "back": 7}
-NEEDS = {"table": ("table", "wall"), "wall": ("wall", "look", "back"), "webcam": ("user", "back")}
+# seconds per block for the one-stroke order of 2026-12-29: computed moves + about 3 s per photo, not yet timed on the robot
+BLOCKS = {"table": 45, "wall": 25, "look": 16, "user": 18, "back": 7}
+NEEDS = {"table": ("table", "wall", "back"), "wall": ("wall", "look", "back"), "webcam": ("user", "back")}
 
 
 def seconds(keys):
@@ -385,7 +385,7 @@ HELP = """
 <li>비상정지를 들고 웹캠 앞 평소 자리에 섭니다. 새 창에서 <b>스페이스</b>를 누르면 로봇이 카메라를 보여 줍니다.</li>
 <li>화면이 아니라 <b>로봇 카메라의 렌즈</b>를 보면서 스페이스를 누르고, <b>소리가 날 때까지</b> 2초쯤 계속 봅니다.</li>
 <li>스페이스를 누르면 다음 자리로 갑니다. 모두 <b>네 곳</b>입니다. 움직이는 동안 아무 키나 누르면 멈춥니다.</li>
-<li>끝나면 로봇이 원래 자리로 돌아가고 저장됩니다. 실시간 보기에서 "맞나요?"에 답한 곳도 보정에 더해져 점점 잘 맞습니다.</li>
+<li>끝나면 로봇이 홈 위치로 가고 저장됩니다. 실시간 보기에서 "맞나요?"에 답한 곳도 보정에 더해져 점점 잘 맞습니다.</li>
 </ol>
 <h3>안 될 때</h3>
 <p>"먼저 꺼 주세요"가 나오면 그 프로그램을 끕니다. 로봇은 자동(Auto) 모드여야 합니다.</p>
@@ -761,7 +761,7 @@ class Window(QtWidgets.QMainWindow):
         if time.time() - self.check_time > CHECK_VALID_S:
             self.say("검사한 지 10분이 지났습니다. 다시 시작하세요.", "bad")
             return
-        self.say("5초 뒤 로봇이 움직입니다. 비상정지를 잡으세요.", "look")
+        self.say("곧 로봇이 움직입니다. 비상정지를 잡으세요.", "look")   # the seconds follow: countdown()
         self.launch("robot", [self.scan_cmd(False)])
 
     def ask_motion(self, gaze=False):
@@ -915,6 +915,10 @@ class Window(QtWidgets.QMainWindow):
             self.say("정지 명령이 실패했습니다. 비상정지를 누르세요!", "bad")
         elif self.stopping:
             return
+        elif re.match(r"moving (HOME )?in \d+ s", t) and self.kind == "robot":
+            self.countdown(int(re.search(r"\d+", t)[0]), "HOME" in t)
+        elif t == "at the home pose" and self.kind == "robot":
+            self.say("시작 자세에 도착했습니다. 촬영할 길을 확인하는 중입니다.\n로봇이 곧 다시 움직입니다.", "look")
         elif "returning to the start pose" in t:
             self.say("로봇이 곧 시작 자세로 스스로 돌아갑니다. 막으려면 정지를 누르세요.", "look")
         elif "LOOK AT THE WEBCAM" in t:
@@ -931,6 +935,19 @@ class Window(QtWidgets.QMainWindow):
         elif "the measured bias is now used" in t:
             self.ok_text = True
             self.say("시선 보정을 저장했습니다.", "good")
+
+    def countdown(self, left, home):
+        """scan_sweep.py prints one line per second; after the last one it moves without another line."""
+        back = bool(self.reason) or self.keys == ["return"]        # after a STOP it goes back to the start pose by itself
+        what = "시작 자세로 돌아갑니다" if back else "시작 자세로 움직입니다" if home else "움직여 촬영을 시작합니다"
+        self.say(f"{left}초 뒤 로봇이 {what}\n비상정지를 잡으세요. 막으려면 정지를 누르세요.", "look")
+        if left == 1:
+            shown = self.banner.text()
+
+            def moving():
+                if self.robot_running() and not self.stopping and self.banner.text() == shown:
+                    self.say("로봇이 움직입니다! 팔 가까이 가지 마세요.", "look")
+            QtCore.QTimer.singleShot(1000, moving)
 
     @staticmethod
     def explain(reason):

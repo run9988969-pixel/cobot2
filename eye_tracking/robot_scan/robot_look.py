@@ -1,11 +1,11 @@
 #!/usr/bin/env python3
-"""Turn the wrist camera to ONE place on the table or the wall, take a picture, go back. Started by gaze_live.py --robot
+"""Turn the wrist camera to ONE place on the table or the wall, take a picture, go to the home pose. Started by gaze_live.py --robot
 as its child: commands come only over stdin (one JSON per line), answers go to stdout, so no other PC can send it moves.
 
     {"cmd": "look", "surface": "wall", "point": [927, 175, 551], "clear_z": 200}   -> moving, then arrived (picture) or failed
     {"cmd": "look", "surface": "box", "point": [600, 550, 95], "clear_z": 350}    -> the same for the drawer box beside the table
     {"cmd": "lens", "name": "left_bottom"}                                       -> moving, then arrived with the lens position
-    {"cmd": "back"}                                                               -> moving, then back
+    {"cmd": "back"}                                                               -> moving to the home pose (REST), then back
 Ctrl+C (SIGINT) stops the robot at once and the program stays ready; stdin closing (gaze_live gone) stops it too and ends.
 
 Checks before every move, the same as scan_sweep.py: tip, flange and camera along the whole way (controller FK) stay above
@@ -51,7 +51,8 @@ WALL_FRONT, WALL_CLEAR, WALL_GAP = 895.0, 150.0, 80.0     # x; tip, flange, came
 SIDE_Y, BOX_X, SIDE_Z, SIDE_FREE = 300.0, 300.0, 350.0, 250.0
 SHOT = Path(os.environ.get("XDG_RUNTIME_DIR", "/tmp")) / "eyetrack_look.jpg"
 SHOT_DEPTH = SHOT.with_name("eyetrack_look_depth.png")     # mm, same pixels as the photo
-START = SHOT.with_name("eyetrack_look_start.json")        # where to go back to, kept while the arm is away (also over a restart)
+START = SHOT.with_name("eyetrack_look_start.json")        # exists while the arm is away from REST (also over a restart)
+REST = ss.HOME                       # where "back" goes after a look, wherever the arm stood before; the grasp command will take its place later
 PATH_STEP = 4.0                      # deg between checked points of the way
 ARM_R, HAND_R = 75.0, 95.0           # half thickness: arm links; gripper with camera (mm)
 WEBCAM_R, GAP = 60.0, 80.0           # webcam with its holder; free space to keep (mm)
@@ -280,15 +281,16 @@ class Look:
         flange[:3, 3] = flange[:3, :3] @ [0, 0, -ss.TCP_LENGTH] + flange[:3, 3]
         self.turned = np.linalg.inv(self.arm.frames(q)[1]) @ flange
         self.seen, self.force = Seen(self.X), False
-        self.start = None                                 # (joints, clear height) to go back to
+        self.start = None                                 # (REST, clear height) while the arm is away
         self.box = False                                  # on the way to, at, or back from the drawer box
-        if START.exists():
-            old = json.loads(START.read_text())
-            if np.max(np.abs(np.array(old["joints"]) - q)) > 1.0:
-                self.start = (old["joints"], old["clear_z"])
-                self.box = old.get("box", False)
-            else:
-                START.unlink()
+        # Not at home when started (a trip was cut off, or another program left the arm there): first home. From elsewhere many
+        # places have no safe view: 2026-12-29 the arm still stood at a lens pose and the box was refused as "tip too low".
+        old = json.loads(START.read_text()) if START.exists() else {}
+        if np.max(np.abs(np.array(REST) - q)) > 1.0:
+            self.start = (REST, old.get("clear_z", 200.0))
+            self.box = old.get("box", False) or bool(max(flange[1, 3], self.robot.posx()[1]) > SIDE_Y)
+        else:
+            START.unlink(missing_ok=True)
         self.last = {}
         self.robot.node.create_subscription(CompressedImage, "/camera/color/image_raw/compressed",
                                             lambda m: self.last.__setitem__("c", m), qos_profile_sensor_data)
@@ -502,7 +504,7 @@ class Look:
             stops = self.plan(c["surface"], c["point"], clear)
             self.told_free([q for q, _ in stops])
             if self.start is None:
-                self.start = (self.robot.posj(), clear)
+                self.start = (REST, clear)
                 START.write_text(json.dumps(dict(joints=list(map(float, self.start[0])), clear_z=clear, box=self.box)))
             for i, (joints, pose) in enumerate(stops):
                 self.go(joints, pose, i == len(stops) - 1)
@@ -514,7 +516,7 @@ class Look:
             self.box = self.box and self.start is not None
             stops = self.route(LENS[c["name"]], clear, seen=False)      # known poses, tried many times; nobody at the keys to ask
             if self.start is None:
-                self.start = (self.robot.posj(), clear)
+                self.start = (REST, clear)
                 START.write_text(json.dumps(dict(joints=list(map(float, self.start[0])), clear_z=clear, box=self.box)))
             for i, joints in enumerate(stops):
                 self.go(joints, self.robot.fkin(joints), i == len(stops) - 1)
@@ -525,7 +527,7 @@ class Look:
             joints, clear = self.start
             self.robot.check_ready(0.1)                   # the arm may have been jogged meanwhile: plan from where it is
             try:
-                # the arm stood at the start before: its own height there may be up to 60 mm under the wanted one, or it could never return
+                # the home pose itself may be up to 60 mm under the wanted height, or it could never return
                 clear = max(clear, float(c.get("clear_z", 0)))
                 clear = max(clear - 60, min(clear, self.robot.fkin(joints)[2] - 1))
                 self.snap()
@@ -564,12 +566,12 @@ def check(look):
 
 
 def check_lens(look):
-    """Plan only: from here to every lens pose, from each to the next, and back."""
+    """Plan only: from here to every lens pose, from each to the next, and to the home pose."""
     now, seen = list(look.robot.posj()), [("here", None)] + list(LENS.items())
-    for (a, qa), (b, qb) in zip(seen, seen[1:] + [("here", None)]):
+    for (a, qa), (b, qb) in zip(seen, seen[1:] + [("home", REST)]):
         look.robot.posj = lambda q=qa or now: list(q)
         try:
-            print(f"lens  {a:12s} -> {b:12s} ok   over {len(look.route(qb or now, 200.0)) - 1} detour")
+            print(f"lens  {a:12s} -> {b:12s} ok   over {len(look.route(qb, 200.0)) - 1} detour")
         except Stop as e:
             print(f"lens  {a:12s} -> {b:12s} NO   {e}")
 

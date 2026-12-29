@@ -88,6 +88,9 @@ JOINT_MARGIN = 15                    # stay this far from limits (deg)
 J5_MIN = 10                          # |J5| below this is the wrist singularity (deg)
 MAX_JOINT_CHANGE = 90                # any joint moving more than this from start = suspicious IK (deg)
 MAX_PUSH = 15                        # tool force change that stops the sweep (N)
+# The box beside the table (+Y): "fill +Y 30" ends at its front edge. From here its whole lid is in the photo, with things
+# up to 5 cm high on it (computed with the 2026-12-29 17:28 scan). Tilt toward +Y (deg), pivot moved by (mm, base frame).
+BOX_TILT, BOX_SHIFT = 45.0, (150.0, 0.0, 100.0)
 HOME = [0.0, 0.0, 90.0, 0.0, 90.0, 0.0]  # joints (deg) the scan poses were chosen from (--home)
 MOVED = 0.5                          # a joint this far from where we left it = somebody else moved the arm (deg)
 LOOP_HZ = 10                         # status checks per second while moving (sequential, one at a time)
@@ -562,38 +565,36 @@ def base_tilt(tilt, heading):
     return Rotation.from_rotvec(np.array([math.sin(h), -math.cos(h), 0.0]) * math.radians(tilt))
 
 
-def quick_steps(args):
-    """A short set chosen from the photos of two full scans (20261228_075521 and _082620): the 12 photo
-    poses below cover 99% of the table and wall cells all 44 poses saw. Rows with photo=False are only
-    transitions (no photo, short hold). (group, label, rotation or joints, photo)"""
-    I = Rotation.identity()
+def quick_steps(args, groups=("table", "fill", "wall", "look", "user")):
+    """The photo poses of the chosen groups in one stroke: every pose once, no stop without a photo, back to the start
+    only at the end (plan() adds that). (group, label, rotation or (rotation, pivot shift) or joints, photo)
+    Poses: chosen from two full scans (20261228_075521 and _082620), they see 99% of what all 44 poses saw, plus "box".
+    Order: the shortest one whose direct ways stay 200 mm above the table, with the user last (2026-12-29). Do not change
+    it by hand: "wall 60 @ +25" <-> "wall 60 @ -25" dips to 143 mm, "wall 60 @ +25" <-> "fill 50 @ +30" to 132 mm."""
     d = 15.0 / math.sqrt(2)
     j2, j3, j5 = args.look_arm
-    steps = [("table", f"diagonal {-d:+.1f}/{d:+.1f}", Rotation.from_euler("xy", [-d, d], degrees=True), True),
-             ("table", "tilt y +15", Rotation.from_euler("y", 15, degrees=True), True),
-             ("table", "back to start", I, False)]
-    fd = args.fill_dir
-    steps += [("fill", "fill 35 @ -30", base_tilt(35, fd - 30), True),
-              ("fill", "fill 35 @ +0", base_tilt(35, fd), True),
-              ("fill", "fill 35 @ +30", base_tilt(35, fd + 30), True),
-              ("fill", "fill 50 @ +30", base_tilt(50, fd + 30), True),
-              ("fill", "back to start", I, False),
-              ("fill", "fill +Y 30", base_tilt(args.fill_plus_y, 90.0), True),
-              ("fill", "back to start", I, False)]
-    wd = args.wall_dir
-    steps += [("wall", "wall 30 @ +25", base_tilt(30, wd + 25), False),
-              ("wall", "wall 45 @ +25", base_tilt(45, wd + 25), False),
-              ("wall", "wall 60 @ +25", base_tilt(60, wd + 25), True),
-              ("wall", "wall 45 @ +0", base_tilt(45, wd), False),     # a direct +25 -> -25 move dips to z 144
-              ("wall", "wall 60 @ -25", base_tilt(60, wd - 25), True),
-              ("wall", "wall 45 @ +0", base_tilt(45, wd), False),
-              ("wall", "wall 30 @ +0", base_tilt(30, wd), False),
-              ("wall", "back to start", I, False)]
-    steps += [("look", "look +20", [20.0, j2, j3, 0.0, j5, 0.0], True),
-              ("look", "look -10", [-10.0, j2, j3, 0.0, j5, 0.0], True)]
+    fd, wd = args.fill_dir, args.wall_dir
+    right = ("wall", "wall 60 @ -25", base_tilt(60, wd - 25), True)
+    left = ("wall", "wall 60 @ +25", base_tilt(60, wd + 25), True)
+    look = [("look", "look +20", [20.0, j2, j3, 0.0, j5, 0.0], True),
+            ("look", "look -10", [-10.0, j2, j3, 0.0, j5, 0.0], True)]
+    if "table" in groups:
+        steps = [right,
+                 ("fill", "fill 50 @ +30", base_tilt(50, fd + 30), True),
+                 ("fill", "fill 35 @ +30", base_tilt(35, fd + 30), True),
+                 ("fill", "fill 35 @ +0", base_tilt(35, fd), True),
+                 ("fill", "fill 35 @ -30", base_tilt(35, fd - 30), True),
+                 ("table", "tilt y +15", Rotation.from_euler("y", 15, degrees=True), True),
+                 ("table", f"diagonal {-d:+.1f}/{d:+.1f}", Rotation.from_euler("xy", [-d, d], degrees=True), True),
+                 ("fill", "fill +Y 30", base_tilt(args.fill_plus_y, 90.0), True),
+                 left,
+                 ("fill", "box", (base_tilt(BOX_TILT, 90.0), BOX_SHIFT), True),
+                 *look]
+    else:                                                # without the table rows: the look rows lie between the two wall rows
+        steps = [right, *look, left]
     if args.user_pose:
-        steps.append(("look", "look user", list(args.user_pose), True))
-    return steps
+        steps.append(("user", "look user", list(args.user_pose), True))
+    return [("look" if g == "user" else g, *rest) for g, *rest in steps if g in groups]
 
 
 def fast_steps(args):
@@ -613,11 +614,11 @@ PARTS = {"table": ("table", "fill", "wall"), "wall": ("wall", "look"), "webcam":
 
 
 def part_steps(args):
-    """The --quick rows of the chosen --parts, each row once, in the usual order."""
+    """The --quick rows of the chosen --parts, each row once."""
     want = {g for p in args.parts for g in PARTS[p]}
     if "webcam" in args.parts and not args.user_pose:
         raise Stop("--parts webcam needs --user-pose")
-    return [s for s in quick_steps(args) if ("user" if s[1] == "look user" else s[0]) in want]
+    return quick_steps(args, want)
 
 
 def plan(robot, args, start=None):
@@ -659,7 +660,8 @@ def plan(robot, args, start=None):
                       for label, rot in wall_rotations(args.wall_tilts, args.wall_yaws, args.wall_dir)]
         if args.look:
             steps += [("look", label, q, True) for label, q in look_joints(args)]
-    if any(g == "look" for g, *_ in steps):
+    stroke = bool(args.parts or args.quick and not args.fast)     # quick_steps(): long ways between the poses, so joint moves
+    if stroke or any(g == "look" for g, *_ in steps):
         steps.append(("look", "back to start", list(j0), False))
     for group, label, rot, take_photo in steps:
         given = None
@@ -669,10 +671,11 @@ def plan(robot, args, start=None):
             T = pose_matrix(robot.fkin(given))
         else:
             # table rows turn in the tool frame, fill/wall rows in the base frame (all about the pivot)
+            rot, shift = rot if isinstance(rot, tuple) else (rot, (0.0, 0.0, 0.0))
             R = T0[:3, :3] @ rot.as_matrix() if group == "table" else rot.as_matrix() @ T0[:3, :3]
             T = np.eye(4)
             T[:3, :3] = R
-            T[:3, 3] = pivot[:3] - R @ pivot_local[:3]
+            T[:3, 3] = pivot[:3] + shift - R @ pivot_local[:3]
         pose = matrix_pose(T)
         pts = points(T)
         bad = []
@@ -702,7 +705,7 @@ def plan(robot, args, start=None):
                     bad.append(f"J{i + 1} changes {q - q0:+.0f} deg")
             if abs(j[4]) < J5_MIN:
                 bad.append(f"J5 {j[4]:.1f} near wrist singularity")
-        joint_move = group == "look" or (group in ("wall", "fill") and not args.wall_line)
+        joint_move = stroke or group == "look" or (group in ("wall", "fill") and not args.wall_line)
         along = list(pts.values())
         if joint_move and j is not None:
             # a joint move follows a curve in space: check points along it with the controller's FK
@@ -886,7 +889,7 @@ def show(p, args):
     print(f"start TCP {np.round(p['start'], 1).tolist()}  pivot {np.round(p['pivot'], 1).tolist()} "
           f"({args.pivot_back:g} mm behind TCP)")
     print(f"camera position for the checks from {p.get('camera_mount')}")
-    print("move: L = move_line (TCP straight), J = move_joint (fill, wall and look rows; avoids the controller's singularity stop);")
+    print("move: L = move_line (TCP straight), J = move_joint (fill, wall, look and all --quick / --parts rows; avoids the controller's singularity stop);")
     print("      low z / max x of J rows include points along the joint path")
     print(f"{'step':22s} m {'tip mm':>7s} {'camera mm':>9s} {'flange mm':>9s} {'low z':>6s} {'max x':>6s}  joints (deg)")
     for r in p["rows"]:
@@ -1029,6 +1032,8 @@ def make_mosaic(session, pictures=True, webcam=True):
         make_pictures(session)
     if webcam:
         find_webcam_pose(session)
+    if pictures:
+        make_scene(session)
 
 
 def make_pictures(session):
@@ -1045,6 +1050,18 @@ def make_pictures(session):
         print(f"  table picture: {session / 'mosaic' / 'table.png'}")
     if (session / "mosaic" / "wall.png").exists():
         print(f"  wall picture:  {session / 'mosaic' / 'wall.png'}")
+
+
+def make_scene(session):
+    """The picture of the workspace for the screen (scene_map.py). For looking only: nothing else depends on it."""
+    py = HERE.parent / ".venv-map" / "bin" / "python"
+    if py.exists() and (session / "mosaic" / "table_raw.png").exists():
+        print("\nmaking the picture for the screen ...")
+        try:
+            r = subprocess.run([str(py), str(HERE / "scene_map.py"), str(session)], capture_output=True, text=True, timeout=120)
+            print("  " + (r.stdout.strip() if r.returncode == 0 else "failed: " + (r.stderr.strip().splitlines() or ["?"])[-1]))
+        except subprocess.TimeoutExpired:
+            print("  failed: took too long")
 
 
 def find_webcam_pose(session):
@@ -1130,7 +1147,7 @@ def main():
                          "keeps the arm away from the user on the -Y side")
     ap.add_argument("--full", action="store_true", help="same as --fill --wall --look")
     ap.add_argument("--quick", action="store_true",
-                    help="short set: 12 photo poses (+2 extra of the user) instead of 44, about the same coverage")
+                    help="short set in one stroke: 13 photo poses (+2 extra of the user) instead of 44, about the same coverage")
     ap.add_argument("--fast", action="store_true",
                     help="per-session check, about 30 s: 2 table/wall poses + the user pose (joint moves)")
     ap.add_argument("--parts", type=lambda v: [p for p in PARTS if p in v.split(",")] if set(v.split(",")) <= set(PARTS)
