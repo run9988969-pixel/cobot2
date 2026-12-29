@@ -21,7 +21,8 @@ LOG = HERE.parent / "results" / "gaze_confirmed.jsonl"
 NEAR = {"table": 90.0, "wall": 300.0}      # a place further than this from the gaze point is not offered (mm); the wall is less exact
 SIZE = 900                                  # picture height on the screen (px)
 COLORS = [(0, 0, 235), (0, 150, 0), (200, 90, 0), (170, 0, 170), (0, 120, 200)]
-WHY = [("differ by", "펜던트의 TCP 길이가 달라졌습니다"), ("robot_description", "로봇 모델 정보를 받지 못했습니다. 브링업을 확인하세요"), ("way there", "가는 길이 안전하지 않습니다"), ("way back", "돌아오는 길이 안전하지 않습니다"), ("no safe view", "로봇이 안전하게 볼 수 있는 자세가 없습니다"),
+WHY = [("moved from outside", "다른 곳(조그 창, HMI, 펜던트)에서 로봇을 움직여서 멈췄습니다"), ("short of the target", "이동 중에 멈췄습니다(조그 창이나 펜던트의 정지)"),
+       ("differ by", "펜던트의 TCP 길이가 달라졌습니다"), ("robot_description", "로봇 모델 정보를 받지 못했습니다. 브링업을 확인하세요"), ("way there", "가는 길이 안전하지 않습니다"), ("way back", "돌아오는 길이 안전하지 않습니다"), ("no safe view", "로봇이 안전하게 볼 수 있는 자세가 없습니다"),
        ("STOP COMMAND FAILED", "정지 명령 실패! 비상정지를 누르세요!"), ("stopped by hand", "멈췄습니다"), ("force changed", "무언가에 닿아 멈췄습니다"),
        ("no camera picture", "카메라 영상이 없습니다"), ("another robot program", "로봇을 직접 움직이는 다른 프로그램이 켜져 있습니다"),
        ("task executor is busy", "HMI(작업 실행기)가 로봇을 쓰는 중입니다. 그 작업이 끝난 뒤 다시 하세요"),

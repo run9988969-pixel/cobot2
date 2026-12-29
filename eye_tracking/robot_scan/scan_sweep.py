@@ -86,11 +86,16 @@ J5_MIN = 10                          # |J5| below this is the wrist singularity 
 MAX_JOINT_CHANGE = 90                # any joint moving more than this from start = suspicious IK (deg)
 MAX_PUSH = 15                        # tool force change that stops the sweep (N)
 HOME = [0.0, 0.0, 90.0, 0.0, 90.0, 0.0]  # joints (deg) the scan poses were chosen from (--home)
+MOVED = 0.5                          # a joint this far from where we left it = somebody else moved the arm (deg)
 LOOP_HZ = 10                         # status checks per second while moving (sequential, one at a time)
 
 
 class Stop(Exception):
     pass
+
+
+class Touched(Stop):
+    """Somebody else moved or stopped the arm (jog window, HMI, pendant): stay where it is, no way back on our own."""
 
 
 # sounds for the person at the webcam: (frequency Hz, seconds) notes, 0 Hz = pause
@@ -151,6 +156,7 @@ class Robot:
                  MoveLine: "motion/move_line", MoveJoint: "motion/move_joint", MoveStop: "motion/move_stop"}
         self.services = {t: self.node.create_client(t, PREFIX + n) for t, n in names.items()}
         self.moving = False
+        self.rest = None            # joints where the arm was left standing
         self.events = None          # file for marker events (set in main)
         self.photos = []            # photo_done markers from scan_record.py
         self.telemetry = None       # (arrival time, newest state of the task executor)
@@ -231,6 +237,22 @@ class Robot:
         state = self.call(GetRobotState).robot_state
         if state != 1:
             raise Stop(f"robot is not standby (state {state})")
+        self.rest = self.posj()
+
+    def untouched(self):
+        """Before every move. The jog window may stay open: it does nothing while the arm moves, but a button pressed
+        while we stand still (photo, countdown) moves the arm, and our way was checked from where we left it."""
+        end = time.time() + 1.5
+        while (state := self.call(GetRobotState).robot_state) != 1:
+            if state != 2 or time.time() > end:
+                raise Touched(f"the arm was moved from outside (state {state})")
+            time.sleep(0.1)
+        if self.call(GetRobotMode).robot_mode != 1:
+            raise Touched("robot is not in autonomous mode (hand guiding was switched on?)")
+        if self.rest is not None:
+            off = float(np.max(np.abs(np.array(self.posj()) - np.array(self.rest))))
+            if off > MOVED:
+                raise Touched(f"the arm was moved from outside ({off:.1f} deg from where it stood)")
 
     def executor_free(self):
         """False: the team's task executor is not running. True: it runs and is free. Stop: we must not move now."""
@@ -329,6 +351,7 @@ class Robot:
         While the team's task executor runs, it makes the joint moves for us. It has no command for our line moves
         (its work area is smaller), so those are sent directly and stop as soon as it gets something to do."""
         running = self.executor_free()
+        self.untouched()
         shared = running and joints is not None
         base_force = self.force()
         start = self.posx()
@@ -382,8 +405,9 @@ class Robot:
                             raise Stop("the task executor did not end the move")
                         self.goal = None
                     self.moving = False
+                    self.rest = self.posj()
                     return
-                raise Stop(f"stopped {left:.0f} mm / {twist:.1f} deg short of the target")
+                raise Touched(f"stopped {left:.0f} mm / {twist:.1f} deg short of the target")
             if time.time() > limit:
                 raise Stop("move took too long")
 
@@ -772,6 +796,12 @@ def go_start(robot, args, session):
     old = json.loads(src.read_text())
     target_j, target = old["start_joints"], old["start"]
     now_j = robot.posj()
+    for _ in range(20):                                  # right after a stop the arm may still be slowing down
+        time.sleep(0.15)
+        before, now_j = now_j, robot.posj()
+        if np.max(np.abs(np.array(now_j) - np.array(before))) < 0.05:
+            break
+    robot.rest = now_j                                   # the way is checked from here
     cam_file = REFINED if REFINED.is_file() else CALIBRATION
     cam = np.load(cam_file, allow_pickle=False) if cam_file.is_file() else None
     local = {"tip": np.array([0, 0, 0, 1.0]), "flange": np.array([0, 0, -args.tcp_length, 1.0])}
@@ -1204,7 +1234,10 @@ def main():
     except Stop as e:
         print(f"\nSTOP: {e}")
         halt(robot)
-        if p is not None and not args.check and not args.no_return:
+        if isinstance(e, Touched):
+            print("somebody else moved or stopped the arm, so it stays where it is. When the way is free: "
+                  "python3 robot_scan/scan_sweep.py --go-start last --check, then without --check")
+        elif p is not None and not args.check and not args.no_return:
             return_after_stop(robot, args, session)
         elif "pointing straight down" in str(e) or p is not None:
             print("to return to the start pose: python3 robot_scan/scan_sweep.py --go-start last --check, then without --check")

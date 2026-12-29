@@ -55,10 +55,12 @@ def clock(sec):
 TEAM = "~/co_op_2_ws/cobot2/install/setup.bash"
 # programs that must not run at the same time: (pattern in the command line, name shown)
 OTHERS = [("scan_sweep.py", "다른 스캔"), ("robot_look.py", "로봇으로 보기"), ("scan_record.py", "스캔 녹화"), ("gaze_live.py", "시선 화면"), ("gaze_collect.py", "학습 자료 모으기"),
-          ("live_table.py", "실시간 테이블"), ("jog_gui", "조그 창"), ("record_poses", "자세 기록"),
-          ("pick_lift", "집기 프로그램")]          # the HMI and its task executor may run: scan_sweep.py shares the robot with them
+          ("live_table.py", "실시간 테이블"), ("record_poses", "자세 기록"),
+          ("pick_lift", "집기 프로그램")]          # the HMI, its task executor and the jog window may run: see executor_free() and untouched() in scan_sweep.py
 # text in "STOP: ..." -> what to do
-HINTS = [("not in autonomous", "티칭펜던트에서 자동(Auto) 모드로 바꾸세요."),
+HINTS = [("moved from outside", "다른 곳(조그 창, HMI, 펜던트)에서 로봇을 움직여서 멈췄습니다. 로봇은 그 자리에 있습니다. 주변을 확인하고 처음부터 다시 하세요."),
+         ("short of the target", "이동 중에 멈췄습니다(조그 창이나 펜던트의 정지). 로봇은 그 자리에 있습니다. 주변을 확인하고 다시 하세요."),
+         ("not in autonomous", "티칭펜던트에서 자동(Auto) 모드로 바꾸세요."),
          ("not standby", "로봇이 대기 상태가 아닙니다. 펜던트의 알람과 서보를 확인하세요."),
          ("active TCP", "티칭펜던트에서 TCP를 GripperDA_v2로 바꾸세요."),
          ("another robot program", "로봇을 직접 움직이는 다른 프로그램을 끄고 다시 하세요."),
@@ -123,7 +125,7 @@ def when(name):
 
 def running_others(robot=True):
     """Names of programs that would fight over the camera or the webcam, and (robot=True) over the robot. The jog
-    window may stay open for the live view: it is needed to turn the camera to the table."""
+    window may stay open: scan_sweep.py stops when the arm was moved from there between two of its moves."""
     found = []
     for d in Path("/proc").iterdir():
         if d.name.isdigit() and int(d.name) != os.getpid():
@@ -309,6 +311,7 @@ HELP = """
 </ol>
 <h3>안 될 때</h3>
 <p>"먼저 꺼 주세요"가 나오면 그 프로그램을 끕니다. 로봇은 자동(Auto) 모드여야 합니다.</p>
+<p>조그 창은 켜 두어도 됩니다. 대신 스캔 중에는 <b>누르지 마세요.</b> 로봇이 움직이면 스캔이 멈춥니다. 스캔을 멈출 때는 이 화면의 <b>정지</b>를 누르세요.</p>
 """
 
 
