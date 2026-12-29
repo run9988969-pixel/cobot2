@@ -61,7 +61,16 @@ import photo  # noqa: E402
 from dsr_msgs2.srv import (CheckMotion, GetCurrentPosj, GetCurrentPosx, GetCurrentSolutionSpace,
                            GetCurrentTcp, GetRobotMode, GetRobotState, GetToolForce, Fkin, Ikin, MoveJoint,
                            MoveLine, MoveStop)
+try:                                 # the team's messages: only needed while their task executor runs
+    from cobot2_msgs.action import ManualMove
+    from cobot2_msgs.msg import ArmTelemetry
+    from rclpy.action import ActionClient
+except ImportError:
+    ManualMove = None
 
+# The team's HMI is only a screen: every move it asks for is made by this node, one at a time (its busy lock).
+EXECUTOR = "cobot2_task_executor"
+TELEMETRY_OLD = 2.0                  # its state (15 Hz) must not be older than this while we move (s)
 PREFIX = "/dsr01/dsr_controller2/"
 HERE = Path(__file__).resolve().parent
 SCANS = HERE.parent / "scans"
@@ -144,6 +153,12 @@ class Robot:
         self.moving = False
         self.events = None          # file for marker events (set in main)
         self.photos = []            # photo_done markers from scan_record.py
+        self.telemetry = None       # (arrival time, newest state of the task executor)
+        self.goal = self.result = None      # our move while the task executor makes it for us
+        if ManualMove is not None:
+            self.node.create_subscription(ArmTelemetry, "/cobot2/telemetry",
+                                          lambda m: setattr(self, "telemetry", (time.time(), m)), 1)
+            self.manual = ActionClient(self.node, ManualMove, "/cobot2/manual_move")
         self.node.create_subscription(String, "/scan_log/marker", self.on_marker, 50)
 
     def call(self, kind, timeout=3.0, **values):
@@ -201,12 +216,13 @@ class Robot:
         while time.time() < end:
             rclpy.spin_once(self.node, timeout_sec=0.05)
         names = self.node.get_node_names()
-        others = {"robot_control_node", "pick_and_place", "pick_lift", "cobot2_task_executor", "cobot2_hmi_console"} & set(names)
+        others = {"robot_control_node", "pick_and_place", "pick_lift"} & set(names)
         double = [n for n in ("dsr_controller2", "controller_manager") if names.count(n) > 1]
         if double:
             raise Stop(f"two robot bringups are running ({', '.join(double)} twice): keep only one")
         if others:
             raise Stop(f"another robot program is running: {', '.join(others)}")
+        self.executor_free()
         tcp = self.call(GetCurrentTcp).info
         if tcp != TCP_NAME:
             raise Stop(f"active TCP is '{tcp}', expected '{TCP_NAME}'")
@@ -215,6 +231,70 @@ class Robot:
         state = self.call(GetRobotState).robot_state
         if state != 1:
             raise Stop(f"robot is not standby (state {state})")
+
+    def executor_free(self):
+        """False: the team's task executor is not running. True: it runs and is free. Stop: we must not move now."""
+        n = self.node.get_node_names().count(EXECUTOR)
+        if n == 0:
+            return False
+        if n > 1:
+            raise Stop("two task executors are running: keep only one")
+        if ManualMove is None:
+            raise Stop("the task executor is running but cobot2_msgs is missing here: "
+                       "source ~/co_op_2_ws/cobot2/install/setup.bash first")
+        asked = time.time()                      # a state from now on; our own last move may just be ending
+        while time.time() < asked + 2.0:
+            rclpy.spin_once(self.node, timeout_sec=0.05)
+            if self.telemetry and self.telemetry[0] > asked and not self.telemetry[1].busy:
+                break
+        if not self.telemetry or self.telemetry[0] <= asked:
+            raise Stop("the task executor does not report its state (/cobot2/telemetry)")
+        m = self.telemetry[1]
+        if m.busy:
+            raise Stop(f"the task executor is busy ({m.active_task_id})")
+        if m.holding_object:
+            raise Stop("the task executor holds an object in the gripper")
+        if m.environment != "real":
+            raise Stop(f"the task executor is not for the real robot ({m.environment})")
+        return True
+
+    def executor_busy(self):
+        return bool(self.telemetry and self.telemetry[1].busy and time.time() - self.telemetry[0] < TELEMETRY_OLD)
+
+    def wait(self, future, seconds):
+        end = time.time() + seconds
+        while not future.done() and time.time() < end:
+            rclpy.spin_once(self.node, timeout_sec=0.02)
+        return future.done()
+
+    def send_shared(self, joints, jvel):
+        """Let the task executor make the joint move: it is busy meanwhile, so the HMI can not start another one."""
+        if not self.manual.wait_for_server(timeout_sec=2.0):
+            self.moving = False
+            raise Stop("the task executor does not take moves (/cobot2/manual_move)")
+        self.result = None
+        self.goal = self.manual.send_goal_async(ManualMove.Goal(
+            command_type="move_joints", target_joints_deg=[float(v) for v in joints],
+            joint_speed_deg_s=float(jvel), force_guard=True))
+        if not self.wait(self.goal, 3.0):
+            raise Stop("the task executor did not answer")
+        if not self.goal.result().accepted:
+            self.goal, self.moving = None, False         # not our motion: nothing of ours to stop
+            raise Stop("the task executor is busy (it refused the move)")
+        self.result = self.goal.result().get_result_async()
+
+    def shared_ok(self):
+        """Has the task executor finished our move? Stop when it failed or was stopped from the HMI."""
+        if not self.result.done():
+            return False
+        r = self.result.result().result
+        if not r.success:
+            self.goal = None                             # it has ended there
+            if r.error_code == "BUSY":
+                self.moving = False
+                raise Stop("the task executor is busy (another move came first)")
+            raise Stop(f"the task executor ended the move: {r.error_code} {r.message}")
+        return True
 
     def snapshot(self, folder, after_ns, extra, timeout=5.0):
         """Fallback photo when no recorder runs (--no-record). Normally scan_record.py takes the photos."""
@@ -245,7 +325,11 @@ class Robot:
     def move(self, target, lin, ang, joints=None, jvel=10.0, at_rest=None):
         """move_line (or move_joint when joints are given) to target and watch state, force and
         arrival (one call at a time). Either way arrival is judged on the TCP pose. at_rest: called once
-        when it stands still at the target, before the last checks."""
+        when it stands still at the target, before the last checks.
+        While the team's task executor runs, it makes the joint moves for us. It has no command for our line moves
+        (its work area is smaller), so those are sent directly and stop as soon as it gets something to do."""
+        running = self.executor_free()
+        shared = running and joints is not None
         base_force = self.force()
         start = self.posx()
         far, turn = pose_gap(start, target)
@@ -258,10 +342,14 @@ class Robot:
         else:
             swing = float(np.max(np.abs(np.array(joints) - np.array(self.posj()))))
             limit = time.time() + swing / jvel * 2 + 15
-            self.call(MoveJoint, pos=[float(v) for v in joints], vel=float(jvel), acc=float(jvel),
-                      time=0.0, radius=0.0, mode=0, blend_type=0, sync_type=1)
+            if shared:
+                limit += 5
+                self.send_shared(joints, jvel)
+            else:
+                self.call(MoveJoint, pos=[float(v) for v in joints], vel=float(jvel), acc=float(jvel),
+                          time=0.0, radius=0.0, mode=0, blend_type=0, sync_type=1)
         begin = quiet = time.time()
-        last = start
+        last, started = start, not shared
         while True:
             time.sleep(1.0 / LOOP_HZ)
             state = self.call(GetRobotState).robot_state
@@ -272,6 +360,14 @@ class Robot:
                 raise Stop(f"force changed by {change:.0f} N: something was touched")
             here = self.posx()
             busy = self.call(CheckMotion).status != 0
+            if running and time.time() - self.telemetry[0] > TELEMETRY_OLD:
+                raise Stop("the task executor does not report its state any more")
+            if shared:                                   # it reads the robot first, so the motion starts a little later
+                started = self.shared_ok() or started or busy or max(pose_gap(here, start)) > 0.2
+                if not started and time.time() - begin < 4:
+                    quiet = time.time()
+            elif self.executor_busy():
+                raise Stop(f"the task executor is busy ({self.telemetry[1].active_task_id}): it started during our move")
             if busy or max(pose_gap(here, last)) > 0.2:
                 quiet, last = time.time(), here
             elif at_rest and time.time() - begin > 1.2 and max(pose_gap(here, target)) < 1:
@@ -280,6 +376,11 @@ class Robot:
             elif time.time() - quiet > 0.7 and time.time() - begin > 1.2:
                 left, twist = pose_gap(here, target)
                 if left < 2 and twist < 1:
+                    if shared:
+                        self.wait(self.result, 3.0)
+                        if not self.shared_ok():
+                            raise Stop("the task executor did not end the move")
+                        self.goal = None
                     self.moving = False
                     return
                 raise Stop(f"stopped {left:.0f} mm / {twist:.1f} deg short of the target")
@@ -287,8 +388,47 @@ class Robot:
                 raise Stop("move took too long")
 
     def stop(self):
+        if self.goal is not None:
+            self.stop_shared()
         self.call(MoveStop, stop_mode=2)
+        # A button on the HMI during our direct move: its own move may come out just after our stop. Two people want
+        # different things then, so everything stops: repeat until the executor has given up as well.
+        end = time.time() + 4.0
+        while self.executor_busy():
+            if time.time() > end:
+                raise Stop("the task executor did not confirm the stop")
+            self.call(MoveStop, stop_mode=2)
+            for _ in range(4):
+                rclpy.spin_once(self.node, timeout_sec=0.05)
         self.moving = False
+
+    def stop_shared(self):
+        """Stop the move the task executor makes for us. One stop command is not enough: it may arrive just before the
+        executor sends its move. So cancel there and repeat the stop until the executor says that the move has ended."""
+        end, cancelled = time.time() + 4.0, False
+        while time.time() < end:
+            try:
+                self.call(MoveStop, timeout=1.0, stop_mode=2)
+            except Stop:
+                pass                                     # again below; the last one, in stop(), must work
+            if self.goal.done():
+                handle = self.goal.result()
+                if not handle.accepted:
+                    self.goal = None
+                    return
+                self.result = self.result or handle.get_result_async()
+                if not cancelled:
+                    handle.cancel_goal_async()
+                    cancelled = True
+                if self.wait(self.result, 0.2):
+                    self.goal = None
+                    return
+            else:
+                self.wait(self.goal, 0.2)
+        if not self.telemetry or time.time() - self.telemetry[0] > TELEMETRY_OLD:
+            self.goal = None                             # it is gone, nothing can follow: the direct stop is enough
+            return
+        raise Stop("the task executor did not confirm the stop")
 
 
 def sweep_rotations(tilt, spin):

@@ -23,7 +23,14 @@ SIZE = 900                                  # picture height on the screen (px)
 COLORS = [(0, 0, 235), (0, 150, 0), (200, 90, 0), (170, 0, 170), (0, 120, 200)]
 WHY = [("differ by", "펜던트의 TCP 길이가 달라졌습니다"), ("robot_description", "로봇 모델 정보를 받지 못했습니다. 브링업을 확인하세요"), ("way there", "가는 길이 안전하지 않습니다"), ("way back", "돌아오는 길이 안전하지 않습니다"), ("no safe view", "로봇이 안전하게 볼 수 있는 자세가 없습니다"),
        ("STOP COMMAND FAILED", "정지 명령 실패! 비상정지를 누르세요!"), ("stopped by hand", "멈췄습니다"), ("force changed", "무언가에 닿아 멈췄습니다"),
-       ("no camera picture", "카메라 영상이 없습니다"), ("another robot program", "다른 로봇 프로그램(HMI 등)이 켜져 있습니다"),
+       ("no camera picture", "카메라 영상이 없습니다"), ("another robot program", "로봇을 직접 움직이는 다른 프로그램이 켜져 있습니다"),
+       ("task executor is busy", "HMI(작업 실행기)가 로봇을 쓰는 중입니다. 그 작업이 끝난 뒤 다시 하세요"),
+       ("holds an object", "그리퍼가 물건을 잡고 있습니다. 물건을 내려놓은 뒤 다시 하세요"),
+       ("ended the move", "작업 실행기가 이동을 끝냈습니다(HMI 정지 또는 오류)"),
+       ("did not confirm the stop", "정지를 확인하지 못했습니다. 비상정지를 누르세요!"),
+       ("cobot2_msgs is missing", "팀 메시지(cobot2_msgs)를 찾지 못했습니다. ~/co_op_2_ws/cobot2를 빌드하세요"),
+       ("two task executors", "작업 실행기가 두 개 켜져 있습니다. 하나만 남기세요"),
+       ("task executor", "작업 실행기가 응답하지 않습니다. HMI 쪽을 다시 켜거나 모두 끄세요"),
        ("not in autonomous", "펜던트를 자동(Auto) 모드로 바꾸세요"), ("not standby", "로봇이 대기 상태가 아닙니다. 펜던트를 확인하세요"),
        ("active TCP", "펜던트의 TCP를 GripperDA_v2로 바꾸세요"), ("service missing", "로봇 브링업이 꺼져 있습니다"), ("did not answer", "로봇이 응답하지 않습니다")]
 
@@ -37,6 +44,8 @@ class RobotLook:
 
     def __init__(self):
         cmd = ("source /opt/ros/jazzy/setup.bash && source ~/cobot2_ws/install/setup.bash && "
+               # the team's messages, to share the robot with their task executor (HMI)
+               "{ [ ! -f ~/co_op_2_ws/cobot2/install/setup.bash ] || source ~/co_op_2_ws/cobot2/install/setup.bash; } && "
                f"exec /usr/bin/python3 {HERE / 'robot_look.py'}")
         env = {k: v for k, v in os.environ.items() if k not in ("PYTHONPATH", "VIRTUAL_ENV", "PYTHONHOME")}
         # own group: Ctrl+C in the terminal ends gaze_live, whose closing pipe then stops the robot in an orderly way

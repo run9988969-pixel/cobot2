@@ -52,15 +52,23 @@ def clock(sec):
     return (f"{sec // 60}분 " if sec >= 60 else "") + (f"{sec % 60}초" if sec % 60 else "")
 
 
+TEAM = "~/co_op_2_ws/cobot2/install/setup.bash"
 # programs that must not run at the same time: (pattern in the command line, name shown)
 OTHERS = [("scan_sweep.py", "다른 스캔"), ("robot_look.py", "로봇으로 보기"), ("scan_record.py", "스캔 녹화"), ("gaze_live.py", "시선 화면"), ("gaze_collect.py", "학습 자료 모으기"),
           ("live_table.py", "실시간 테이블"), ("jog_gui", "조그 창"), ("record_poses", "자세 기록"),
-          ("cobot2_hmi", "HMI"), ("task_executor", "작업 실행기"), ("pick_lift", "집기 프로그램")]
+          ("pick_lift", "집기 프로그램")]          # the HMI and its task executor may run: scan_sweep.py shares the robot with them
 # text in "STOP: ..." -> what to do
 HINTS = [("not in autonomous", "티칭펜던트에서 자동(Auto) 모드로 바꾸세요."),
          ("not standby", "로봇이 대기 상태가 아닙니다. 펜던트의 알람과 서보를 확인하세요."),
          ("active TCP", "티칭펜던트에서 TCP를 GripperDA_v2로 바꾸세요."),
-         ("another robot program", "다른 로봇 프로그램(HMI 등)을 끄고 다시 하세요."),
+         ("another robot program", "로봇을 직접 움직이는 다른 프로그램을 끄고 다시 하세요."),
+         ("task executor is busy", "HMI(작업 실행기)가 로봇을 쓰는 중입니다. 그 작업이 끝난 뒤 다시 하세요."),
+         ("holds an object", "그리퍼가 물건을 잡고 있습니다. 물건을 내려놓은 뒤 다시 하세요."),
+         ("ended the move", "작업 실행기가 이동을 끝냈습니다(HMI 정지 또는 오류)."),
+         ("did not confirm the stop", "정지를 확인하지 못했습니다. 비상정지를 누르세요!"),
+         ("cobot2_msgs is missing", "팀 메시지(cobot2_msgs)를 찾지 못했습니다. ~/co_op_2_ws/cobot2를 빌드하세요."),
+         ("two task executors", "작업 실행기가 두 개 켜져 있습니다. 하나만 남기세요."),
+         ("task executor", "작업 실행기가 응답하지 않습니다. HMI 쪽을 다시 켜거나 모두 끄세요."),
          ("two robot bringups", "브링업이 두 개 켜져 있습니다. 하나만 남기세요."),
          ("service missing", "로봇 브링업이 켜져 있는지, 같은 ROS 설정(도메인 4)인지 확인하세요."),
          ("did not answer", "로봇이 응답하지 않습니다. 브링업과 네트워크를 확인하세요."),
@@ -562,7 +570,9 @@ class Window(QtWidgets.QMainWindow):
         ws = read_json(HERE / "workspace.json") or {}
         wall = ["--wall-x", f"{ws['wall_x_mm']:g}"] if ws.get("wall_x_mm") else []
         what = ["--go-start", "last"] if self.keys == ["return"] else ["--home", "--parts", ",".join(self.robot_keys())]
-        return ["/usr/bin/python3", self.args.scan_script, *what, *wall] + (["--check"] if check else ["--countdown", "5"])
+        # bash adds the team's messages (to share the robot with the HMI's task executor) and becomes the program itself
+        team = f'f={TEAM}; [ ! -f "$f" ] || source "$f"; exec "$@"'
+        return ["/usr/bin/bash", "-c", team, "bash", "/usr/bin/python3", self.args.scan_script, *what, *wall] + (["--check"] if check else ["--countdown", "5"])
 
     def start(self):
         if self.busy() or not self.picked():
