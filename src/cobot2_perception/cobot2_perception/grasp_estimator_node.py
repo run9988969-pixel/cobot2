@@ -32,6 +32,7 @@ from scipy.spatial.transform import Rotation
 
 from typing import Any
 
+from .grasp_6dof_selector import Grasp6DConfig, Grasp6DSelection
 from .grasp_geometry import (
     backproject_pixel_to_base,
     compute_drag_grasp_base,
@@ -110,7 +111,12 @@ class GraspEstimatorNode(Node):
         self.declare_parameter("self_filter_mode", "urdf_mesh")  # urdf_mesh (canonical) | z_slice (legacy baseline)
         self.declare_parameter("self_filter_padding_m", 0.008)
         self.declare_parameter("depth_edge_jump_m", 0.014)  # >0: 3D depth-edge cut (canonical), <=0: legacy 2D cc
-        self.declare_parameter("grasp_algorithm", "local_antipodal")  # local_antipodal (canonical) | pca_2d (legacy)
+        self.declare_parameter(
+            "grasp_algorithm",
+            "local_antipodal",
+        )  # local_antipodal | local_antipodal_6dof(_world|_hybrid) | pca_2d
+        self.declare_parameter("grasp_6dof_sampling_mode", "")  # ""(별칭 자동) | camera_cone | world_z_cone | hybrid
+        self.declare_parameter("grasp_6dof_max_approach_z", -0.08)  # 수평/벽면 버튼 시 0.0~1.0 완화
         self.declare_parameter("publish_self_filter_debug", True)
         self.declare_parameter("rgb_topic", "/camera/color/image_raw")
         self.declare_parameter("depth_topic", "/camera/aligned_depth_to_color/image_raw")
@@ -135,6 +141,8 @@ class GraspEstimatorNode(Node):
         self.self_filter_padding_m = float(self.get_parameter("self_filter_padding_m").value)
         self.depth_edge_jump_m = float(self.get_parameter("depth_edge_jump_m").value)
         self.grasp_algorithm = str(self.get_parameter("grasp_algorithm").value).strip().lower()
+        self.grasp_6dof_sampling_mode = str(self.get_parameter("grasp_6dof_sampling_mode").value).strip().lower()
+        self.grasp_6dof_max_approach_z = max(-1.0, min(1.0, float(self.get_parameter("grasp_6dof_max_approach_z").value)))
         self.publish_sf_debug = bool(self.get_parameter("publish_self_filter_debug").value)
         self.use_compressed = bool(self.get_parameter("use_compressed").value)
         self.add_on_set_parameters_callback(self._on_params)
@@ -295,12 +303,50 @@ class GraspEstimatorNode(Node):
                 self.depth_edge_jump_m = max(0.0, min(0.10, float(p.value)))
             elif p.name == "grasp_algorithm":
                 val = str(p.value).strip().lower()
-                if val not in ("local_antipodal", "pca_2d"):
-                    return SetParametersResult(successful=False, reason="grasp_algorithm must be local_antipodal or pca_2d")
+                allowed = (
+                    "local_antipodal",
+                    "local_antipodal_6dof",
+                    "local_antipodal_6dof_world",
+                    "local_antipodal_6dof_hybrid",
+                    "pca_2d",
+                )
+                if val not in allowed:
+                    return SetParametersResult(
+                        successful=False,
+                        reason=f"grasp_algorithm must be one of {allowed}",
+                    )
                 self.grasp_algorithm = val
+            elif p.name == "grasp_6dof_sampling_mode":
+                val = str(p.value).strip().lower()
+                if val not in ("", "camera_cone", "world_z_cone", "hybrid"):
+                    return SetParametersResult(
+                        successful=False,
+                        reason="grasp_6dof_sampling_mode must be '', camera_cone, world_z_cone, or hybrid",
+                    )
+                self.grasp_6dof_sampling_mode = val
+            elif p.name == "grasp_6dof_max_approach_z":
+                self.grasp_6dof_max_approach_z = max(-1.0, min(1.0, float(p.value)))
             elif p.name == "publish_self_filter_debug":
                 self.publish_sf_debug = bool(p.value)
         return SetParametersResult(successful=True)
+
+    def _build_cfg_6d(self) -> Optional[Grasp6DConfig]:
+        """`grasp_algorithm`이 6-DoF 옵트인 모드일 때 Dynamic Parameter 기반 `Grasp6DConfig`를 구성합니다."""
+        alg = (self.grasp_algorithm or "").strip().lower()
+        if not alg.startswith("local_antipodal_6dof"):
+            return None
+        if self.grasp_6dof_sampling_mode in ("camera_cone", "world_z_cone", "hybrid"):
+            mode = self.grasp_6dof_sampling_mode
+        elif alg.endswith("_world"):
+            mode = "world_z_cone"
+        elif alg.endswith("_hybrid"):
+            mode = "hybrid"
+        else:
+            mode = "camera_cone"
+        return Grasp6DConfig(
+            sampling_mode=mode,
+            max_world_approach_z=float(self.grasp_6dof_max_approach_z),
+        )
 
     def _lookup_rg2_link_transforms(self, stamp=None) -> Dict[str, np.ndarray]:
         tfs: Dict[str, np.ndarray] = {}
@@ -704,6 +750,7 @@ class GraspEstimatorNode(Node):
             self._publish_target(est, role=role)
             return est
 
+        cfg_6d = self._build_cfg_6d()
         est = estimate_grasp_from_rgbd_click(
             dm, u, v, intr, T_base_cam,
             floor_z_m=self.floor_z_m,
@@ -716,6 +763,7 @@ class GraspEstimatorNode(Node):
             pin_click_center=bool(pin_click_center),
             depth_edge_jump_m=self.depth_edge_jump_m,
             grasp_algorithm=self.grasp_algorithm,
+            config_6d=cfg_6d,
         )
         self._publish_target(est, role=role)
         return est
@@ -1055,6 +1103,8 @@ class GraspEstimatorNode(Node):
         score_pct = round(float(res.score) * 100.0, 1) if res.score > 0.0 else 85.0
         self._publish_seg_overlay(rgb_msg, res.mask, u=int(u), v=int(v), label=est_label, cam_frame=cam_frame)
         all_roi_base = self._backproject_roi_around_mask(depth_msg, info_msg, res.mask, T_base_cam)
+        cam_pos_base = tuple(float(v) for v in np.asarray(T_base_cam, dtype=np.float64)[:3, 3])
+        sel6d_holder: List[Grasp6DSelection] = []
         est = estimate_grasp_from_cloud_base(
             pts_base,
             floor_z_m=self.floor_z_m,
@@ -1067,7 +1117,16 @@ class GraspEstimatorNode(Node):
             override_quat_xyzw=override_quat_xyzw,
             grasp_algorithm=self.grasp_algorithm,
             pin_click_center=bool(pin_click_center),
+            camera_pos_base=cam_pos_base,
+            config_6d=self._build_cfg_6d(),
+            selection_6d_out=sel6d_holder,
         )
+        if sel6d_holder:
+            s6 = sel6d_holder[0]
+            self.get_logger().info(
+                f"[6-DoF {s6.sampling_mode}] passed={s6.passed_count}/{s6.total_evaluated} "
+                f"needs_nbv={s6.needs_nbv} {s6.nbv_reason}".strip()
+            )
         self._publish_target(est, role=role)
         return est
 
@@ -1197,6 +1256,8 @@ class GraspEstimatorNode(Node):
             link_transforms_base=link_tfs if active_sf is not None else None,
             self_filter_padding_m=self.self_filter_padding_m,
             collect_diagnostics=self.publish_sf_debug,
+            grasp_algorithm=self.grasp_algorithm,
+            config_6d=self._build_cfg_6d(),
         )
         self._publish_self_filter_debug(outcome.diagnostics, link_tfs)
         response.success = bool(outcome.success)

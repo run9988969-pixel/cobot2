@@ -285,22 +285,45 @@ def _skill_press(executor: TaskExecutor, command: TaskCommand, ctx: _RunContext)
     spot = _resolve_target_spot_mm(executor, command.target, cur_pose)
 
     bounds = ctx.constraints.workspace_bounds or executor.zone_config.bounds
-    x, y = float(spot[0]), float(spot[1])
-    # 버튼 상면 Z = spot[2] (없으면 floor_z + height_mm)
-    z_top = max(float(spot[2]), float(executor.zone_config.floor_z_mm) + float(command.target.height_mm))
     press_depth_mm = 12.0
-    z_press = max(z_top - press_depth_mm, bounds.min_z_mm)
-    z_above = min(z_top + float(ctx.constraints.approach_clearance_mm), bounds.max_z_mm)
+    clearance = float(ctx.constraints.approach_clearance_mm)
+    x, y = float(spot[0]), float(spot[1])
+    # 6-DoF 쿼터니언이 주어지면 접근축(`+Z_tool`)을 따라 벽면·경사면 버튼도 동일 경로로 누릅니다.
+    if command.target.quat_xyzw is not None and len(command.target.quat_xyzw) == 4:
+        quat = [float(v) for v in command.target.quat_xyzw]
+        R_press = Rotation.from_quat(quat).as_matrix()
+        appr = R_press[:, 2]
+        ori = grasp_quat_to_doosan_zyz(quat, cur_pose[3:6], symmetric_jaw=False)
+        is_topdown = abs(float(appr[2])) >= 0.98
+        z_surface = (
+            max(float(spot[2]), float(executor.zone_config.floor_z_mm) + float(command.target.height_mm))
+            if is_topdown
+            else float(spot[2])
+        )
+        p_surf = np.array([x, y, z_surface], dtype=np.float64)
+        p_above = p_surf - clearance * appr
+        p_press = p_surf + press_depth_mm * appr
+        p_above[2] = float(np.clip(p_above[2], bounds.min_z_mm, bounds.max_z_mm))
+        if is_topdown:
+            p_press[2] = max(float(p_press[2]), bounds.min_z_mm)
+        above_pose = [float(p_above[0]), float(p_above[1]), float(p_above[2])] + ori
+        press_pose = [float(p_press[0]), float(p_press[1]), float(p_press[2])] + ori
+        force_spec = "z" if is_topdown else "norm"
+        z_top = z_surface
+    else:
+        z_top = max(float(spot[2]), float(executor.zone_config.floor_z_mm) + float(command.target.height_mm))
+        z_press = max(z_top - press_depth_mm, bounds.min_z_mm)
+        z_above = min(z_top + clearance, bounds.max_z_mm)
+        ori = [float(cur_pose[3]), 180.0, float(cur_pose[5])]
+        above_pose = [x, y, z_above] + ori
+        press_pose = [x, y, z_press] + ori
+        force_spec = "z"
 
-    if not bounds.contains_xyz(x, y, z_press):
+    if not bounds.contains_xyz(press_pose[0], press_pose[1], press_pose[2]):
         raise TaskExecutionError(
             "OUT_OF_WORKSPACE",
-            f"PRESS 대상 좌표가 작업 영역 밖입니다: X={x:.1f}, Y={y:.1f}, Z={z_press:.1f}",
+            f"PRESS 대상 좌표가 작업 영역 밖입니다: X={press_pose[0]:.1f}, Y={press_pose[1]:.1f}, Z={press_pose[2]:.1f}",
         )
-
-    ori = [float(cur_pose[3]), 180.0, float(cur_pose[5])]
-    above_pose = [x, y, z_above] + ori
-    press_pose = [x, y, z_press] + ori
     c_move = ctx.constraints.copy_with(keep_level=False)
 
     # 1) 빈손으로 그리퍼 닫아 누르기 자세 준비 (`expect_object=False`!)
@@ -333,12 +356,12 @@ def _skill_press(executor: TaskExecutor, command: TaskCommand, ctx: _RunContext)
         )
     )
 
-    # 3) 저속 하강 누르기 (`ReachPose` OR `ForceExceed("z", touch_force_n)`)
+    # 3) 저속 접근 누르기 (`ReachPose` OR `ForceExceed(force_spec, touch_force_n)`)
     executor._emit_event(ctx, TaskPhase.DELIVER, "press_down")
     press_out = executor.execute_arm_step(
         ArmStep(
             generator=TargetPose(press_pose, vel_mm_s=ctx.constraints.descend_speed_mm_s),
-            termination=AnyOf(ReachPose(), ForceExceed("z", ctx.constraints.touch_force_n)),
+            termination=AnyOf(ReachPose(), ForceExceed(force_spec, ctx.constraints.touch_force_n)),
             constraints=c_move,
             label="press_descend",
         ),

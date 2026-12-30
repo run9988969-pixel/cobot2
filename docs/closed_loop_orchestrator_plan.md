@@ -312,3 +312,20 @@
   4. **패키지·디렉터리 구조**: 통과 — `src/cobot2_perception/cobot2_perception/`, `tests/test_phase2_6dof.py`, `runs/phase2_6dof_verify/`(미추적).
   5. **신규 기술 부채 (`Zero-New-Debt`)**: `0`건.
 - **검증 근거**: `runs/phase2_6dof_verify/{after_6dof.json, *_6dof_overlay.png, *_3d_rg2_pose.png}`.
+
+### Phase 2 (Step 2-B) — 6-DoF 노드·재관측·제어 플래너 연동 및 벽면 `PRESS` 일반화 (`2026-12-30`)
+- **구현 내용**:
+  - `cobot2_perception/grasp_estimator_node.py`: `grasp_algorithm`(`local_antipodal_6dof*` 허용), `grasp_6dof_sampling_mode`, `grasp_6dof_max_approach_z`(기본 `-0.08`) Dynamic Parameter 추가 및 클릭/`remote_seg`/`RefineGrasp` 경로에 `camera_pos_base`·`config_6d` 연결.
+  - `cobot2_perception/grasp_refine.py`: 기울어진 6-DoF 타깃 재관측 시 `pca_2d` 대신 `local_antipodal_6dof` 유지(전체 충돌 시 `TARGET_LOST` 안전 반환).
+  - `cobot2_control/planners.py`: `compute_pick_plan()`에서 박스 위 `target.grasp_z_mm` 이중 합산 제거(절대 `base_link` Z 계약 정합) 및 `apply_keep_level_pose()`에서 측면 6-DoF 파지 시 `ry=180°` 강제 대신 기울기 보존 + 월드 Z 회전 적용.
+  - `cobot2_control/skills.py`: `_skill_press` 6-DoF `quat_xyzw` 접근축 웨이포인트 및 `ForceExceed("norm", ...)` 종료 조건 일반화(기존 수직 경로 호환 유지).
+- **검증 결과** (`ROS_DOMAIN_ID=99`, `LOCALHOST` 격리):
+  - `colcon build --symlink-install --packages-select cobot2_perception cobot2_control` 통과.
+  - `pytest tests/test_phase2b_integration.py -v`: **`5 passed in 6.47s`** (`runs/phase2b_verify/summary.json`).
+  - 회귀 suite(`test_phase2_6dof`, `test_phase1_infra`, `test_segment_action`, `test_pick_guards`, `test_wave1_tasks -k "not test_ros2_combined_mock_e2e_and_mcap_roundtrip"`): **`46 passed`** *(기등록 `test_robot_tasks` 누락 1건 제외)*.
+- **5대 항목 점검 결과**:
+  1. **계층 분리**: 통과 — 인식(`cobot2_perception`)은 6-DoF 추정·`needs_nbv` 로그, 제어(`cobot2_control`)는 계획·실행만 담당.
+  2. **프로세스·제어권 경계**: 통과 — 로봇 이동은 `cobot2_control` 단일 유지.
+  3. **표준 인터페이스 계약**: 통과 — 기존 `GraspTarget`(`quat_xyzw`, `grasp_z_mm`) 및 Dynamic Parameters 사용, 신규 JSON 토픽 없음.
+  4. **패키지·디렉터리 구조**: 통과 — 변경은 표준 ROS 2 패키지(`cobot2_perception`, `cobot2_control`), `tests/test_phase2b_integration.py`, 미추적 `runs/phase2b_verify/`.
+  5. **신규 기술 부채 (`Zero-New-Debt`)**: `0`건.

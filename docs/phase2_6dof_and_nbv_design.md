@@ -1,7 +1,7 @@
 # Phase 2~4 설계 및 검증 문서 — 6-DoF 다중 후보 파지 · NBV 능동 인식 · BT/RL 확장
 
-- **기준 브랜치 / 커밋**: `main` / `feat/robot-tasks` (`d304d4e` 기반 Step 2-A 구현 반영)
-- **적용 대상**: `cobot2_perception` *(Step 2-A 완료)*, `cobot2_control` · `cobot2_orchestrator` *(Step 2-B ~ Phase 4)*
+- **기준 브랜치 / 커밋**: `feat/robot-tasks` (`bc643dd` 기반 Step 2-B 노드·제어 연동 반영)
+- **적용 대상**: `cobot2_perception` · `cobot2_control` *(Step 2-A/2-B 완료)*, `cobot2_orchestrator` *(Phase 3~4)*
 - **단위·좌표 규약**: REP-103 SI (`m`, `rad`, `base_link` 기준; 문서 표기상 `mm`/`°` 병기)
 
 ---
@@ -154,9 +154,18 @@ flowchart LR
   - 정량 요약: `runs/phase2_6dof_verify/after_6dof.json`, `runs/phase2_6dof_verify/before_4dof.json`
   - 실기 4건 개별 오버레이 & 3D 7-링크 STL 포즈 PNG: `runs/phase2_6dof_verify/{01_banana_on_box, 02_marker_on_floor, 03_orange_on_floor_handover, 04_hammer_next_to_driver}_{6dof_overlay, 3d_rg2_pose}.png`
   - 합성 경계 2건 3D 7-링크 STL 포즈 PNG: `runs/phase2_6dof_verify/05_flat_bar_3d_rg2_pose.png`, `runs/phase2_6dof_verify/06_overhang_shelf_camera_cone_3d.png`
-- **다음 단계 (Step 2-B)**:
-  - `grasp_estimator_node.py`: Dynamic Parameter(`grasp_algorithm` 내 `local_antipodal_6dof*` 허용, `remote_seg` 경로 `camera_pos_base` 전달, `max_world_approach_z` 파라미터화)
-  - `grasp_refine.py`: 기울어진 6-DoF 타깃(`is_tilted_6dof`)에서 `pca_2d` 대신 `local_antipodal_6dof` 유지
-  - `planners.py`: 받침대 위 `target.grasp_z_mm` 절대 Z 계약 정합 및 `keep_level` 재설계(`ry=180°` 고정 대신 파지 직후 물체 상향축/현재 자세 유지로 전환해 측면 파지 용기 전도 방지)
-  - `PRESS` 6-DoF 일반화(선택): 인식 계층에서 버튼/벽면 점군의 국소 평면 법선(`-normal`) 기반 자세를 발행하고, `_skill_press`는 고정 `"z"` 대신 `-approach_axis` / `ForceExceed("norm", ...)` 종료 조건으로 전환
-  - 작업 영역 정책: `zones.yaml`(Gazebo)과 `zones_real.yaml`(실기) 모두 X/Y·상한 Z를 M0609 물리 반경(`±850 mm`, `max_z=850 mm`)으로 완화하고 바닥 충돌 하한(`min_z_mm`)만 유지
+## 7. Step 2-B 노드·제어 연동 완료 요약 (`2026-12-30`)
+
+- **인식 노드 및 근접 재관측 연동**:
+  - `grasp_estimator_node.py`: Dynamic Parameter `grasp_algorithm`(`local_antipodal | local_antipodal_6dof(_world|_hybrid) | pca_2d`), `grasp_6dof_sampling_mode`, `grasp_6dof_max_approach_z`(기본 `-0.08`, 수평/벽면 작업 시 `0.0~1.0` 완화) 추가; 클릭·`remote_seg`·`RefineGrasp` 경로에 `camera_pos_base` 및 `config_6d` 전달; `needs_nbv` 진단 로그 출력.
+  - `grasp_refine.py`: 기울어진 6-DoF 타깃 재관측 시 `pca_2d` 강등 대신 `local_antipodal_6dof` 유지(전체 충돌 시 `TARGET_LOST` 안전 반환).
+- **제어 플래너 및 스킬 정합**:
+  - `planners.py` (`compute_pick_plan`): `target.grasp_z_mm`를 `base_link` 절대 Z 계약으로 정합해 박스 위(`support_z_mm > floor_z`) 이중 합산 버그 제거(`support_z_mm + floor_gap_mm` 하한 보장).
+  - `planners.py` (`apply_keep_level_pose`): 수직/근수직 파지(`|R_cur[2,2]| >= 0.85`)는 기존 `ry=180°` 유지를 보존하고, 측면 6-DoF 파지(`|R_cur[2,2]| < 0.85`)는 `ry=180°` 강제 대신 현재 기울기를 유지한 채 월드 Z축으로만 회전해 용기 전도를 방지.
+  - `skills.py` (`_skill_press`): 6-DoF `quat_xyzw` 제공 시 접근축(`+Z_tool`) 기준 사전 후퇴·진입 웨이포인트 및 방향 비의존 `ForceExceed("norm", touch_force_n)` 종료 적용 (`quat_xyzw=None` 수직 경로 호환 유지).
+  - 작업 영역 정책: `zones.yaml`(Gazebo)과 `zones_real.yaml`(실기) 모두 X/Y·상한 Z를 M0609 물리 반경(`±850 mm`, `max_z=850 mm`)으로 완화하고 바닥 충돌 하한(`min_z_mm`)만 유지.
+- **검증 근거**:
+  - `colcon build --symlink-install --packages-select cobot2_perception cobot2_control` 통과.
+  - `tests/test_phase2b_integration.py`: **`5 passed in 6.47s`** (`runs/phase2b_verify/summary.json`: 측면 컵 `HANDOVER` 수평 유지 `R[2,2]=0.0`, 벽면 버튼 `PRESS` `press_above X=380.0 mm` / `ForceExceed(norm=10.00N>=6.00N)`, 3회차 무오염 완료).
+  - 회귀 suite(`test_phase2_6dof`, `test_phase1_infra`, `test_segment_action`, `test_pick_guards`, `test_wave1_tasks -k "not test_ros2_combined_mock_e2e_and_mcap_roundtrip"`): 직전 전체 실행 기준 **`46 passed`** *(기등록 `test_robot_tasks` 누락 1건 제외)*.
+- **다음 단계 (Phase 2 실기/Gazebo 연동 및 Step 2-C)**: 벽면 버튼 점군 국소 평면 법선(`-normal`) 추정기 추가(인식 계층), Gazebo/실기 6-DoF 동적 파라미터 실환경 검증, 이후 Phase 3 Behavior Tree 기반 NBV·`PUSH_SLIDE` 복구 루프 구현.

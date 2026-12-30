@@ -86,12 +86,20 @@ def apply_keep_level_pose(
     cur_pose: Sequence[float],
     delivery_yaw_offset_deg: float = 0.0,
 ) -> List[float]:
-    """`keep_level=True`일 때 툴 Z축이 베이스 수직 아래(`ry=180 deg`)를 유지하도록 클램프.
+    """`keep_level=True`일 때 파지된 물체의 상향축이 기울어지지 않도록 자세를 유지합니다.
 
-    불변식: 두산 ZYZ 오일러 `[rx, ry, rz]`에서 `ry=180.0`이면 회전 행렬의 `(2,2)` 성분이
-    `cos(180°)=-1`이 되어 툴이 기울지 않고 수직 아래를 향합니다.
+    불변식:
+      - 수직/근수직 파지(`|R_cur[2, 2]| >= 0.85`): 툴 Z축을 수직 아래(`ry=180.0°`)로 고정하고 Z 회전만 허용.
+      - 측면/기울어진 6-DoF 파지(`|R_cur[2, 2]| < 0.85`): `ry=180°`로 강제하면 컵 등 용기가 90° 눕혀지므로,
+        현재 자세(`R_cur`)의 기울기를 보존한 채 베이스 Z축 둘레(`delivery_yaw_offset_deg`)로만 회전.
     """
     out = [float(v) for v in target_pose[:6]]
+    R_cur = Rotation.from_euler("ZYZ", [float(v) for v in cur_pose[3:6]], degrees=True).as_matrix()
+    if abs(float(R_cur[2, 2])) < 0.85:
+        R_keep = Rotation.from_euler("z", float(delivery_yaw_offset_deg), degrees=True).as_matrix() @ R_cur
+        zyz = Rotation.from_matrix(R_keep).as_euler("ZYZ", degrees=True)
+        out[3], out[4], out[5] = float(zyz[0]), float(zyz[1]), float(zyz[2])
+        return out
     out[3] = float(cur_pose[3])
     out[4] = 180.0
     out[5] = float(cur_pose[5]) + float(delivery_yaw_offset_deg)
@@ -187,21 +195,22 @@ def compute_pick_plan(
         if constraints.grip_depth_mm is not None
         else float(zone_config.grip_depth_mm)
     )
+    bounds = constraints.workspace_bounds or zone_config.bounds
+    x, y = float(spot[0]), float(spot[1])
+    # 박스·받침대 위 물체(`spot[2] - height > floor_z`)의 충돌을 막기 위해 지지면 기준 높이를 반영
+    support_z_mm = max(floor_z, float(spot[2]) - height)
     if target.grasp_z_mm is not None:
-        tip_above_table = max(float(target.grasp_z_mm) - floor_z, zone_config.floor_gap_mm)
+        # `target.grasp_z_mm`는 base_link 절대 Z 계약 (지지면 + floor_gap_mm 이상 보장, 이중 합산 방지)
+        grip_z = max(float(target.grasp_z_mm), support_z_mm + zone_config.floor_gap_mm, bounds.min_z_mm)
+        tip_above_table = max(grip_z - support_z_mm, zone_config.floor_gap_mm)
     else:
         tip_above_table = max(height - eff_grip_depth, zone_config.floor_gap_mm)
+        grip_z = max(support_z_mm + tip_above_table, bounds.min_z_mm)
     if side_mm > tip_above_table - 3.0 and side_mm > 5.0:
         raise TaskExecutionError(
             "OBSTACLE_BLOCKED",
             f"손가락 진입 경로에 인접 장애물이 감지되었습니다 (side_mm={side_mm:.1f} mm).",
         )
-
-    bounds = constraints.workspace_bounds or zone_config.bounds
-    x, y = float(spot[0]), float(spot[1])
-    # 박스·받침대 위 물체(`spot[2] - height > floor_z`)의 충돌을 막기 위해 지지면 기준 높이를 반영
-    support_z_mm = max(floor_z, float(spot[2]) - height)
-    grip_z = max(support_z_mm + tip_above_table, bounds.min_z_mm)
 
     # 실행 시점 다양화(Jitter / DART 복구 궤적): 사후 노이즈 대신 실제 실행 웨이포인트에 적용
     clearance = float(constraints.approach_clearance_mm)

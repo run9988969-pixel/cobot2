@@ -4,10 +4,11 @@ from __future__ import annotations
 
 import math
 import time
-from typing import Dict, Optional, Tuple
+from typing import Dict, Optional, Sequence, Tuple
 
 import numpy as np
 
+from .grasp_6dof_selector import Grasp6DConfig
 from .grasp_geometry import (
     compute_minimal_open_width_m,
     estimate_grasp_from_cloud_base,
@@ -34,6 +35,8 @@ def refine_grasp_from_close_rgbd(
     link_transforms_base: Optional[Dict[str, np.ndarray]] = None,
     self_filter_padding_m: float = 0.008,
     collect_diagnostics: bool = False,
+    grasp_algorithm: Optional[str] = None,
+    config_6d: Optional[Grasp6DConfig] = None,
 ) -> RefineOutcome:
     """2-Step Closed-Loop (`Pre-grasp Look-again`): re-center grasp and measure corridor clearance up close.
 
@@ -162,6 +165,12 @@ def refine_grasp_from_close_rgbd(
     is_manual = str(initial.source).startswith("manual")
     init_yaw_deg = initial.yaw_deg
     is_tilted_6dof = abs(float(initial.approach_axis[2])) < 0.98
+    eff_alg = (grasp_algorithm or "").strip().lower()
+    if not eff_alg:
+        eff_alg = "local_antipodal_6dof" if is_tilted_6dof else "local_antipodal"
+    elif is_tilted_6dof and eff_alg == "local_antipodal":
+        eff_alg = "local_antipodal_6dof"
+    cam_pos_base = tuple(float(x) for x in np.asarray(T_base_cam, dtype=np.float64)[:3, 3])
     est = estimate_grasp_from_cloud_base(
         pts_obj,
         floor_z_m=floor_z_m,
@@ -173,8 +182,10 @@ def refine_grasp_from_close_rgbd(
         override_width_m=initial.width_m if is_manual else None,
         override_grasp_z_m=initial.grasp_z_override_m,
         approach_distance_m=initial.approach_distance_m,
-        grasp_algorithm="pca_2d" if is_tilted_6dof else "local_antipodal",
+        grasp_algorithm=eff_alg,
         click_xy_m=(float(init_pos[0]), float(init_pos[1])),
+        camera_pos_base=cam_pos_base,
+        config_6d=config_6d,
     )
     t_pca_ms = (time.perf_counter() - t_pca0) * 1000.0
     if not est.grasp_ok:
@@ -182,8 +193,7 @@ def refine_grasp_from_close_rgbd(
             success=False, error_code="TARGET_LOST", message=est.reason, diagnostics=_make_diag(t_pca_ms)
         )
 
-    init_appr = initial.approach_axis
-    if abs(float(init_appr[2])) < 0.98:
+    if eff_alg == "pca_2d" and is_tilted_6dof:
         est.quat_xyzw = initial.quat_xyzw
 
     est.recommended_force_n = initial.recommended_force_n
@@ -253,6 +263,9 @@ def refine_grasp_from_points_base(
     link_transforms_base: Optional[Dict[str, np.ndarray]] = None,
     self_filter_padding_m: float = 0.008,
     collect_diagnostics: bool = True,
+    camera_pos_base: Optional[Sequence[float]] = None,
+    grasp_algorithm: Optional[str] = None,
+    config_6d: Optional[Grasp6DConfig] = None,
 ) -> RefineOutcome:
     """Pure 3D pointcloud refinement entry point (supports arbitrary 6-DoF side/tilted benchmarks & multi-view clouds)."""
     t_total0 = time.perf_counter()
@@ -287,6 +300,11 @@ def refine_grasp_from_points_base(
 
     t_pca0 = time.perf_counter()
     is_tilted_6dof = abs(float(initial.approach_axis[2])) < 0.98
+    eff_alg = (grasp_algorithm or "").strip().lower()
+    if not eff_alg:
+        eff_alg = "local_antipodal_6dof" if is_tilted_6dof else "local_antipodal"
+    elif is_tilted_6dof and eff_alg == "local_antipodal":
+        eff_alg = "local_antipodal_6dof"
     est = estimate_grasp_from_cloud_base(
         pts_obj,
         floor_z_m=floor_z_m,
@@ -295,8 +313,10 @@ def refine_grasp_from_points_base(
         score=max(initial.score, 90.0),
         all_roi_base=neighbor_pts,
         approach_distance_m=initial.approach_distance_m,
-        grasp_algorithm="pca_2d" if is_tilted_6dof else "local_antipodal",
+        grasp_algorithm=eff_alg,
         click_xy_m=(float(init_pos[0]), float(init_pos[1])),
+        camera_pos_base=camera_pos_base,
+        config_6d=config_6d,
     )
     t_pca_ms = (time.perf_counter() - t_pca0) * 1000.0
 
