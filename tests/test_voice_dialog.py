@@ -684,6 +684,45 @@ def test_talk_command_goes_out_only_after_yes_and_return(talk):
     assert np.allclose(t.back.joints, t.gaze.robot.plan.wait, atol=0.5) and SAY["sent"] in t.said
 
 
+@pytest.mark.parametrize("together", [True, False])
+def test_talk_goes_through_the_team_orchestrator(talk, together):
+    """말 → 시선 확정 → task_orchestrator_node → 집는 자세 계산(가짜) → 작업 실행기까지. 늘 카메라 화소로 재게 한다."""
+    from cobot2_msgs.msg import GraspTarget, OrchestratorState
+    from cobot2_msgs.srv import EstimateGrasp
+    from cobot2_orchestrator.task_orchestrator_node import TaskOrchestratorNode
+    from rclpy.callback_groups import ReentrantCallbackGroup
+    t, asked, states = talk, [], []
+
+    def estimate(req, res):
+        asked.append((req.mode, req.u, req.v))
+        res.success, res.target = True, GraspTarget(grasp_ok=True, name="x", width_m=0.04, height_m=0.05)
+        res.target.header.frame_id = res.target.grasp_pose.header.frame_id = "base_link"
+        p = res.target.grasp_pose.pose
+        p.position.x, p.position.z, p.orientation.x, p.orientation.w = 0.45, 0.1, 1.0, 0.0
+        return res
+    n = t.world["node"]
+    n.create_service(EstimateGrasp, "/cobot2/estimate_grasp", estimate, callback_group=ReentrantCallbackGroup())
+    n.create_subscription(OrchestratorState, "/cobot2/orchestrator_state", lambda m: states.append((m.last_action, m.message)), 50)
+    team = TaskOrchestratorNode()
+    t.world["executor"].add_node(team)
+    try:
+        t.wait(lambda: states)
+        t.say("로키, 이거 옮겨줘" if together else "로키")
+        t.wait(lambda: t.stages[-1][0] == "ask")
+        t.wait(lambda: any(ASK in s for s in t.said))
+        assert not asked
+        t.say("맞아")
+        if not together:
+            t.wait(lambda: SAY["what"] in t.said)
+            t.say("이거 옮겨줘")
+        t.wait(lambda: ("PLACE_AT", "SUCCEEDED") in states, 20.0)
+        assert [mode for mode, *_ in asked] == ["click"] and asked[0][1] > 0
+    finally:
+        team.shutdown_worker()
+        t.world["executor"].remove_node(team)
+        team.destroy_node()
+
+
 def test_talk_stop_then_only_home(talk):
     t = talk
     t.world["pace"] = 0.05

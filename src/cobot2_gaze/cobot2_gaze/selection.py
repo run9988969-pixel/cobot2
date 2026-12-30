@@ -32,12 +32,15 @@ class Selection:
     def confirm(self, point, label):
         """point: base_link 기준 mm"""
         self.place = self.node.get_clock().now().nanoseconds, tuple(point), label
-        self.pub.publish(self._message("gaze_confirmed"))
+        self.pub.publish(self._seen("gaze_confirmed"))                 # 화소도 함께: 받는 쪽은 첫 알림만 보고 폭과 방향을 잰다
 
     def tick(self):
         if self.place is None or self.node.get_clock().now().nanoseconds - self.place[0] > KEEP_S * 1e9:
             return
-        m = self._message("gaze_pixel")
+        self.pub.publish(self._seen("gaze_pixel"))
+
+    def _seen(self, source):
+        m = self._message(source)
         try:
             K, info = self.camera.intrinsics(), self.camera.info
             T, m.arm_moving = self.camera.pose(stamp_ns(info))
@@ -48,4 +51,4 @@ class Selection:
                 m.u, m.v = (int(max(-2**31, min(2**31 - 1, round(x)))) for x in (u, v))
         except NoPicture as e:
             m.problem = str(e)
-        self.pub.publish(m)
+        return m
