@@ -18,6 +18,8 @@ class WristPhoto:
         far = self.depth[::4, ::4]
         good = (far > OWN_HAND) & (far < FARTHEST)
         self.cloud = self.to_base(columns[good], rows[good], far[good])
+        jump = cv2.morphologyEx(self.depth.astype(np.float32), cv2.MORPH_GRADIENT, np.ones((9, 9)))[::4, ::4]
+        self.solid = self.cloud[jump[good] < 40]         # 길을 검사할 때 쓸 점들. 물건 가장자리의 가짜 깊이는 뺀다
 
     @property
     def surface(self) -> str:
@@ -72,6 +74,29 @@ class WristPhoto:
         return None
 
 
+    def guess(self, eye, way):
+        """본 곳이 사진 밖일 때: 보이는 가장 넓은 면을 늘려서 만나는 곳을 어림한다. 알 수 없으면 None."""
+        if len(self.cloud) < 500:
+            return None
+        random = np.random.default_rng(0)
+        some = self.cloud[random.choice(len(self.cloud), min(3000, len(self.cloud)), replace=False)]
+        best, count = None, 0
+        for _ in range(150):
+            a, b, c = some[random.choice(len(some), 3, replace=False)]
+            flat = np.cross(b - a, c - a)
+            if np.linalg.norm(flat) < 100:
+                continue
+            flat = flat / np.linalg.norm(flat)
+            on = int((np.abs((some - a) @ flat) < 8).sum())
+            if on > count:
+                best, count = (a, flat), on
+        if best is None or abs(way @ best[1]) < 0.1:
+            return None
+        far = (best[0] - eye) @ best[1] / (way @ best[1])
+        spot = eye + way * far
+        return spot if far > 200 and np.linalg.norm(spot - np.median(self.cloud, axis=0)) < 600 else None
+
+
 class UprightView:
     """사진을 사람이 보기 좋은 방향으로 돌린 화면."""
 
@@ -92,6 +117,11 @@ class UprightView:
         """사진의 화소 → 화면의 위치"""
         a, b = {0: (u, v), 1: (v, self.W - 1 - u), 2: (self.W - 1 - u, self.H - 1 - v), 3: (self.H - 1 - v, u)}[self.turn]
         return a * self.k + self.pad, b * self.k
+
+    def way(self, to):
+        """화면의 방향(up, right, down, left) → 사진에서의 같은 방향"""
+        names = ["up", "right", "down", "left"]
+        return names[(names.index(to) + self.turn) % 4]
 
     def raw(self, a, b):
         """화면의 위치 → 사진의 화소"""

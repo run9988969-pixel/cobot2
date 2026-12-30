@@ -92,8 +92,15 @@ class DataStore:
 
     def log_confirmed(self, **d):
         """확정한 곳을 숫자로만 남긴다."""
+        self._log("gaze_confirmed.jsonl", d)
+
+    def log_lens(self, **d):
+        """렌즈를 본 기록. 맞지 않은 보정도 이유를 알 수 있게 남긴다."""
+        self._log("gaze_zero_looks.jsonl", d)
+
+    def _log(self, name, d):
         self.results.mkdir(exist_ok=True)
-        with (self.results / "gaze_confirmed.jsonl").open("a") as f:
+        with (self.results / name).open("a") as f:
             f.write(json.dumps(dict(t=round(time.time(), 2), **d), ensure_ascii=False) + "\n")
 
     @staticmethod
@@ -101,6 +108,22 @@ class DataStore:
         part = path.with_suffix(".tmp")
         part.write_text(text)
         part.replace(path)
+
+    # --------------------------------------------- 로봇 카메라가 본 것 ---
+    def seen(self, name) -> dict:
+        """전에 본 점들 {자세 이름: (n, 3)}. name: around(길 검사), surfaces(어느 쪽을 봤는지)"""
+        f = self.setting(name + ".npz")
+        if not f.exists():
+            return {}
+        with np.load(f) as s:
+            return {k: s[k] for k in s.files}
+
+    def save_seen(self, name, clouds):
+        f = self.setting(name + ".npz")
+        f = f if f.exists() else self.root / f.name
+        part = f.with_name(name + "_part.npz")           # 쓰는 도중에 꺼져도 예전 파일이 남는다
+        np.savez_compressed(part, **clouds)
+        part.replace(f)
 
     # ------------------------------------------------------------ 스캔 ---
     def scans(self):

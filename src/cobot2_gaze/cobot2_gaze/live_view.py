@@ -80,8 +80,8 @@ class LiveView:
             return tv, self.table_px(p)
         return (wv, self.wall_px(p)) if kind == "wall" and wv is not None else (None, None)
 
-    def draw(self, *, text, trail, spot, objects, target, was, sure, webcam, info):
-        """trail: 지난 점들 [(종류, 위치)], spot: 지금 점, was: 방금 본 (벽, 물체), sure: 확정한 (종류, 위치)"""
+    def draw(self, *, text, trail, spot, objects, target, was, sure, webcam, info, keys):
+        """trail: 지난 점들 [(종류, 위치)], spot: 지금 점, was: 방금 본 (벽, 물체), sure: 확정한 (종류, 위치), keys: 키 설명"""
         tv, wv = self.table.copy(), None if self.wall is None else self.wall.copy()
         for kind, p in trail:
             img, at = self._at(tv, wv, kind, p)
@@ -121,7 +121,7 @@ class LiveView:
             bar[5:185, 5:325] = webcam
         legend(bar, 345, 14, [((0, 0, 255), "빨간 원 = 보고 있는 곳, 빨간 상자 = 보고 있는 물체"), (VIOLET, "보라 원 = 방금 본 곳 (15초)")], 19)
         legend(bar, 345, 48, [((0, 200, 0), "지금 보이는 물체"), ((140, 140, 140), "가려졌거나 가장자리에 있는 물체")], 19)
-        put(bar, 345, 100, "스페이스 = 로봇 카메라 사진에서 본 물건 고르기 (로봇은 움직이지 않습니다)     Q = 닫기", 19, (60, 60, 60))
+        put(bar, 345, 100, keys, 19, (60, 60, 60))
         put(bar, 345, 148, info, 15, (130, 130, 130))
         head = np.full((52, top.shape[1], 3), text[1], np.uint8)
         put(head, 14, 9, text[0], 23, (255, 255, 255))

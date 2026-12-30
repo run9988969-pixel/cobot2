@@ -15,13 +15,19 @@ YELLOW, ORANGE = (0, 220, 255), (90, 200, 255)
 HEAD = 90                   # 사진 위 글자 칸의 높이
 WAIT = 0.7                  # 질문이 뜬 뒤 이만큼은 확정 키를 받지 않는다 (질문을 연 스페이스가 답이 되지 않게)
 FAR_DEG = 10.0              # 가장 가까운 물건도 시선에서 이보다 멀면 알려 준다
+CUT_TRIES = 2               # 잘린 물건을 다시 찍어 보는 횟수
 ESC, ENTER, SPACE = 27, (10, 13), 32
 
 
 class Question:
-    """phase: finding (SAM 2를 기다림), ask. over면 끝났고 answer가 고른 것(없으면 None)이다."""
+    """phase: finding (SAM 2를 기다림), ask, cut (잘린 물건을 다시 찍을지). over면 끝났고 answer가 고른 것(없으면 None)이다.
 
-    def __init__(self, photo, eye, way, sample, now):
+    movable이면 로봇이 카메라를 옮길 수 있다. 옮기고 싶을 때 request에 할 일을 적는다.
+    """
+
+    def __init__(self, photo, eye, way, sample, now, *, movable=False, whole=None, tries=0):
+        """whole: 잘려서 다시 찍은 물건, tries: 다시 찍은 횟수"""
+        self.movable, self.whole, self.tries, self.request = movable, whole, tries, None
         self.photo, self.sample, self.t0 = photo, sample, now
         self.view, self.hit = UprightView(photo), photo.hit(eye, way)
         self.surface = photo.surface
@@ -34,11 +40,28 @@ class Question:
         if isinstance(things, str):
             self.note = things + ". 물건을 직접 클릭하세요"
             return
+        if self.whole is not None:                      # 앞에서 본 자리를 덮는 조각이 같은 물건이다
+            at = tuple(map(float, self.photo.pixel(self.whole["point"])))
+            same = [x for x in things if cv2.pointPolygonTest(np.array(x["outline"], np.int32), at, False) >= 0]
+            things = [min(same, key=lambda x: x["size"])] if same else things
         self.found = [dict(x, kind="thing", name=f"물건 {x['size'] / 10:.0f}cm") for x in things[:MOST]]
+        if self.whole is not None:
+            self.note = "다시 찍었습니다. 이 물건이 맞나요?" if same else "다시 찍은 사진에서 같은 물건을 찾지 못했습니다. 번호나 클릭으로 고르세요"
+            return
         if not self.found:
             self.note = "이 사진에서 물건을 찾지 못했습니다. 물건을 클릭하세요"
         elif self.found[0]["off"] > FAR_DEG:
             self.note = "본 곳 가까이에는 물건이 없습니다. 맞는 번호를 누르거나 클릭하세요"
+
+    def resume(self, note, now, whole=False):
+        """카메라를 더 옮길 수 없었다. 같은 사진으로 이어서 묻는다."""
+        self.phase, self.t0, self.note = "ask", now, note
+        self.tries = CUT_TRIES if whole else self.tries
+
+    def move(self, side):
+        """화면의 방향(up, right, down, left)으로 카메라를 옮겨 달라고 하기"""
+        if self.movable and self.phase == "ask":
+            self.request = dict(cmd="jog", to=self.view.way(side))
 
     def click(self, x, y):
         y -= HEAD
@@ -53,7 +76,13 @@ class Question:
         self.sel, self.note = len(self.found) - 1, ""
 
     def key(self, key, now):
-        if key in (ESC, ord("n"), ord("N"), ord("q")):
+        if self.phase == "cut":
+            if key == SPACE and now - self.t0 > WAIT:
+                self.tries += 1
+                self.request = dict(cmd="whole", thing=self.found[self.sel])
+            elif key in (ESC, ord("n"), ord("N")):
+                self.phase, self.t0 = "ask", now
+        elif key in (ESC, ord("n"), ord("N"), ord("q")):
             self.over = True
         elif self.phase != "ask" or not self.found:
             return
@@ -61,7 +90,9 @@ class Question:
             self.sel, self.note = key - ord("1"), ""
         elif key in (*ENTER, SPACE, ord("y"), ord("Y")) and now - self.t0 > WAIT:
             q = self.found[self.sel]
-            if q["cut"]:              # 보이는 부분의 가운데는 물건의 가운데가 아니다
+            if q["cut"] and self.movable and self.tries < CUT_TRIES:
+                self.phase, self.t0 = "cut", now
+            elif q["cut"]:            # 보이는 부분의 가운데는 물건의 가운데가 아니다
                 self.note = "화면 끝에서 잘려 위치를 보낼 수 없습니다. 로봇을 조금 옮긴 뒤 다시 하세요"
             else:
                 self.answer, self.over = q, True
@@ -105,10 +136,12 @@ class Question:
             cv2.drawMarker(img, (u, v), mark[1], cv2.MARKER_CROSS, 44, 2, cv2.LINE_AA)
         if self.phase == "finding":
             text = "물건을 나누는 중 (약 3초)", "이제 눈을 움직여도 됩니다     Esc = 취소"
+        elif self.phase == "cut":
+            text = "이 물건은 화면 끝에서 잘렸습니다.   스페이스 = 카메라를 옮겨 다시 찍기 (로봇이 움직입니다)", "Esc = 다른 물건 고르기"
         else:
             name = "클릭한 곳" if chosen and chosen["kind"] == "point" else f"{self.sel + 1}번"
             text = self.note or (f"{name}, 이거 맞나요?   Y 또는 스페이스 = 맞음" if chosen else "실제로 본 물건을 클릭하세요"), \
-                "숫자 = 그 번호   클릭 = 직접 고르기   N 또는 Esc = 없음"
+                "숫자 = 그 번호   클릭 = 직접 고르기   " + ("방향키 = 카메라 옮기기 (로봇이 움직입니다)   " if self.movable else "") + "N 또는 Esc = 없음"
         head = np.full((HEAD, img.shape[1], 3), 20, np.uint8)
         for i, t in enumerate(text):
             put(head, 12, 5 + 40 * i, t, 26, ORANGE)

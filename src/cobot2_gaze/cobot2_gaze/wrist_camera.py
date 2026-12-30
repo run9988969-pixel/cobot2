@@ -18,11 +18,17 @@ BASE, TOOL = "base_link", "tool0"
 STILL_NS = 300_000_000          # 사진을 찍기 전 이만큼 팔이 멈춰 있어야 한다
 LATE_NS = 200_000_000           # 로봇 위치가 사진보다 이만큼 늦으면 끊긴 것으로 본다
 STOPPED_S = 1.0
+WHY = [("no camera", "로봇 카메라가 꺼져 있습니다"), ("camera", "로봇 카메라 영상이 멈췄습니다"),
+       ("robot pose", "로봇 위치를 받지 못하고 있습니다. 브링업을 확인하세요"), ("arm is moving", "로봇이 움직이는 중입니다. 멈춘 뒤 다시 하세요")]
 DEPTHS = 5                      # 깊이는 잡음이 많아 여러 장의 중간값을 쓴다
 
 
 class NoPicture(RuntimeError):
     """지금은 사진을 쓸 수 없다. 글은 이유."""
+
+
+def in_words(why):
+    return next((k for w, k in WHY if w in why), why)
 
 
 def stamp_ns(msg) -> int:
@@ -82,6 +88,16 @@ class WristCamera:
         D = np.linalg.inv(A) @ B
         turn = np.degrees(np.arccos(np.clip((np.trace(D[:3, :3]) - 1) / 2, -1, 1)))
         return A @ self.mount, bool(np.linalg.norm(D[:3, 3]) > 1.0 or turn > 0.15)
+
+    def tool0(self):
+        """지금 손목(tool0)의 위치 4x4"""
+        try:
+            newest = self.buffer.get_latest_common_time(BASE, TOOL).nanoseconds
+            if self.node.get_clock().now().nanoseconds - newest > LATE_NS + 300_000_000:
+                raise NoPicture("robot pose stopped")
+            return self._tool0(newest)
+        except tf2_ros.TransformException as e:
+            raise NoPicture(f"no robot pose: {str(e)[:90]}") from e
 
     def intrinsics(self):
         return np.array(self.fresh(self.info, "info").k).reshape(3, 3)

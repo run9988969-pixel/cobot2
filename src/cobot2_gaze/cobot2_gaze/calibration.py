@@ -21,6 +21,7 @@ from .gaze_geometry import angle, vec
 SOFT = 100.0             # how carefully the stretch is used (larger = weaker)
 ENOUGH = 8               # real places needed before a stretch is tried
 LENS = 0.1               # weight of a lens look while the shift is unknown (a real place: 1)
+LENS_ODD = 3.0           # one lens look this far off the others: looked somewhere else (deg)
 LEARN_MAX = 6.0          # a confirmed place further off than this is not used: probably looked elsewhere (deg)
 SHIFT_LEAST = 6          # confirmed places needed to work out the shift of a new person
 KEEP = 40                # newest confirmed places that are used
@@ -118,6 +119,12 @@ class Zero:
 
     def refit(self):
         self.model, self.errors = fit(self.ways, self.truth, self.lens, self.shift)
+
+    def odd(self):
+        """Number of the lens look that does not fit the others, or None."""
+        i = [k for k, at in enumerate(self.lens) if at]
+        e = left_out(np.array(self.ways)[i], np.array(self.truth)[i], np.ones(len(i)), False)
+        return i[int(np.argmax(e))] if max(e) > LENS_ODD else None
 
     def learn(self, sample, point):
         """A confirmed place: sample = the logged look (gaze_live.py). Returns its error before learning (deg) and whether it is used."""

@@ -24,7 +24,9 @@ from cobot2_gaze.thing_finder import things
 from cobot2_gaze.wrist_photo import UprightView, WristPhoto
 
 SRC = Path(__file__).resolve().parents[1] / "src/cobot2_gaze/cobot2_gaze"
-PURE = ("calibration", "data_store", "gaze_geometry", "gaze_model", "korean_text", "live_view", "question", "table_map", "thing_finder", "wrist_photo")
+PURE = ("arm_model", "beep", "calibration", "data_store", "gaze_geometry", "gaze_model", "korean_text", "lens_looks", "live_view", "look_flow", "look_plan",
+        "question", "table_map", "thing_finder", "wrist_photo")
+ONLY = dict(subprocess="beep", ManualMove="arm_mover", emergency_stop="arm_mover")      # 이 말은 이 파일에만 있어야 한다: 소리 재생, 로봇 이동과 정지
 W, H, F = 640, 480, 400.0
 K = np.array([[F, 0, W / 2], [0, F, H / 2], [0, 0, 1]])
 CAMERA = np.array([[1, 0, 0, 500.0], [0, -1, 0, 0.0], [0, 0, -1, 500.0], [0, 0, 0, 1]])      # 테이블 위 500 mm에서 아래를 본다
@@ -54,8 +56,10 @@ def toward(point):
 def test_layers_and_no_shortcuts():
     for f in SRC.glob("*.py"):
         text = f.read_text(encoding="utf-8")
-        for bad in ("/dev/shm", "subprocess", "/home/", ".venv", "std_msgs", "sys.path", "ManualMove", "ExecuteTask", "dsr_msgs2"):
+        for bad in ("/dev/shm", "/home/", ".venv", "std_msgs", "sys.path", "ExecuteTask", "dsr_msgs2", "dsr01", "onrobot"):
             assert bad not in text, f"{f.name}: {bad}"
+        for word, owner in ONLY.items():
+            assert word not in text or f.stem == owner, f"{f.name}: {word}"
         if f.stem in PURE:
             names = [n.name for x in ast.walk(ast.parse(text)) if isinstance(x, ast.Import) for n in x.names]
             names += [x.module or "" for x in ast.walk(ast.parse(text)) if isinstance(x, ast.ImportFrom)]
@@ -387,7 +391,7 @@ def test_live_window_keys(live, monkeypatch):
         if gaze.question is None:
             return 32 if len(gaze.looks) > 10 else -1
         return ord("y") if gaze.question.phase == "ask" and time.time() - gaze.question.t0 > 0.8 else -1
-    monkeypatch.setattr(cv2, "waitKey", key)
+    monkeypatch.setattr(cv2, "waitKeyEx", key)
     gaze_node.run_window(gaze)
     assert set(shown) == {"gaze", "question"} and world["images"] == 1
     assert until(lambda: [m for m in world["got"] if m.source == "gaze_confirmed"])

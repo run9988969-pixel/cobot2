@@ -90,6 +90,7 @@ flowchart LR
 | `ButtonEvent.msg` | `/sim/button_event` | `cobot2_sim` → 모니터/테스트 | `name`, `pressed`, `displacement_m` |
 
 - **`GazeSelection` 발행 규칙 (`gaze_node`)**: 사용자가 확정한 순간 `source="gaze_confirmed"`로 한 번, 그 뒤 `60 s` 동안 손목 카메라 화면에서의 위치를 `source="gaze_pixel"`로 초당 5번 보냅니다. 확정하지 않은 시선은 보내지 않습니다.
+- **`gaze_node`의 로봇 이동 (`move_robot:=true`)**: `/cobot2/manual_move`의 `move_joints`(`force_guard=true`)만 요청하고, 정지는 `/cobot2/emergency_stop`과 Goal 취소를 이동이 끝날 때까지 되풀이합니다. 실행기가 `busy`이거나 물건을 잡고 있으면 요청하지 않습니다. 확정 결과는 기다리는 자세로 돌아온 뒤에 발행하고, 사용자가 돌아오는 이동을 멈췄으면 발행하지 않습니다.
 - **표준 메시지 토픽 `/cobot2/table_view/compressed`** (`sensor_msgs/CompressedImage`, `table_scene_node` → `gaze_node`): 위에서 본 테이블 사진. PNG `bgra8`이며 네 번째 채널은 최신 정도(`0` 본 적 없음, `128` 예전 모습, `255` 지금 모습)입니다. 화면 표시용이라 구독자가 있을 때만 보냅니다.
 - **동시 실행 금지**: 정식 노드와 기존 외부 시선 프로그램(+`gaze_scene_adapter_node`)을 함께 켜면 같은 토픽에 둘이 발행하므로 하나만 켭니다.
 
