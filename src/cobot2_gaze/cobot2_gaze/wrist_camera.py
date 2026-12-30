@@ -107,6 +107,11 @@ class WristCamera:
         color = self.fresh(self.color, "picture")
         return decode(color), self.pose(stamp_ns(color))[0]
 
+    def depth_now(self):
+        """(가장 새 깊이, K, 그때 카메라의 위치). 팔이 움직이는 동안 길을 살필 때 쓴다."""
+        last = self.fresh(self.depths[-1] if self.depths else None, "depth")
+        return decode_depth(last), self.intrinsics(), self.pose(stamp_ns(last))[0]
+
     def photo(self) -> WristPhoto:
         """팔이 멈춘 지금 자리의 사진."""
         color, last = self.fresh(self.color, "picture"), self.fresh(self.depths[-1] if self.depths else None, "depth")

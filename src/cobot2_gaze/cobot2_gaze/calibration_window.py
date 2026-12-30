@@ -33,7 +33,7 @@ GOAL = RunScan.Goal
 # 로봇이나 웹캠을 함께 쓸 수 없는 프로그램 {노드: 이름}. 뒤의 셋은 이 패키지로 옮기기 전의 프로그램
 OTHERS = dict(gaze_node="시선 화면", gaze_live="예전 시선 화면", scan_sweep="예전 스캔", live_table="예전 실시간 테이블")
 LOST_S = 3
-HOME = "home"
+HOME, GAPS = "home", "gaps"
 COLORS = dict(info=("#e8f0fe", "#174ea6"), good=("#e3f5e8", "#17663a"), bad=("#fde7e9", "#9c1c26"), look=("#ffd43b", "#1d2330"))
 Box = QtWidgets.QMessageBox
 
@@ -319,8 +319,9 @@ class Window(QtWidgets.QMainWindow):
         row = QtWidgets.QHBoxLayout()
         self.live_btn, self.collect_btn = self.button("실시간 보기", self.live, "flat"), self.button("학습 자료 모으기", self.collect, "flat")
         self.where_btn, self.back_btn = self.button("웹캠 위치 확인", self.confirm_webcam, "flat"), self.button("시작 자세로 복귀", self.go_back, "flat")
+        self.gaps_btn = self.button("빈 곳 더 찍기", self.fill_gaps, "flat")
         self.log_btn = self.button("기록 보기", lambda: self.show_log(self.log.isHidden()), "flat")
-        for b in (self.live_btn, self.collect_btn, self.where_btn):
+        for b in (self.live_btn, self.collect_btn, self.gaps_btn, self.where_btn):
             row.addWidget(b)
         row.addStretch(1)
         for b in (self.back_btn, self.log_btn):
@@ -479,7 +480,7 @@ class Window(QtWidgets.QMainWindow):
 
     def buttons(self, _=False):
         idle, keys = not self.busy(), self.picked()
-        for w in (*self.box.values(), self.all_btn, self.who, self.glasses, self.live_btn, self.collect_btn, self.where_btn, self.back_btn):
+        for w in (*self.box.values(), self.all_btn, self.who, self.glasses, self.live_btn, self.collect_btn, self.gaps_btn, self.where_btn, self.back_btn):
             w.setEnabled(idle)
         self.all_btn.setText("전체 해제" if len(keys) == len(ITEMS) else "전체 선택")
         self.go_btn.setEnabled(idle and bool(keys))
@@ -534,7 +535,7 @@ class Window(QtWidgets.QMainWindow):
         return bool(names)
 
     def robot_keys(self):
-        return [k for k in self.keys if k not in ("gaze", HOME)]
+        return [k for k in self.keys if k not in ("gaze", HOME, GAPS)]
 
     def start(self):
         if self.busy() or not self.picked() or "gaze" in self.picked() and not self.who_ready():
@@ -553,6 +554,13 @@ class Window(QtWidgets.QMainWindow):
             self.say("곧 로봇이 움직입니다. 비상정지를 잡으세요.", "look")
             self.ask("robot", GOAL.HOME)
 
+    def fill_gaps(self):
+        """방금 한 스캔에서 못 본 곳을 로봇이 스스로 찾아가 찍는다. 스캔처럼 먼저 계산만 해 본다."""
+        if not self.busy():
+            self.keys = [GAPS]
+            self.log.clear()
+            self.start_check()
+
     def start_check(self):
         if self.blocked():
             return
@@ -565,7 +573,10 @@ class Window(QtWidgets.QMainWindow):
             self.say(problem, "bad")
             return
         self.say("1단계: 안전 검사 중입니다. 로봇은 움직이지 않습니다.")
-        self.ask("check", GOAL.CHECK, parts=self.robot_keys())
+        if self.keys == [GAPS]:
+            self.ask("check", GOAL.CHECK_GAPS)
+        else:
+            self.ask("check", GOAL.CHECK, parts=self.robot_keys())
 
     def start_robot(self):
         """같은 선택의 안전 검사를 통과했을 때만 온다."""
@@ -578,7 +589,10 @@ class Window(QtWidgets.QMainWindow):
         else:
             self.say("곧 로봇이 움직입니다. 비상정지를 잡으세요.", "look")
             self.face_failed = False
-            self.ask("robot", GOAL.SCAN, parts=self.robot_keys())
+            if self.keys == [GAPS]:
+                self.ask("robot", GOAL.GAPS)
+            else:
+                self.ask("robot", GOAL.SCAN, parts=self.robot_keys())
 
     def ask_motion(self, gaze=False):
         keys = ["gaze"] if gaze else self.robot_keys()
@@ -588,6 +602,10 @@ class Window(QtWidgets.QMainWindow):
         elif "webcam" in keys:
             items.append("웹캠 앞에 사람이 서 있음")
         what = " + ".join(n for k, n, _ in ITEMS if k in keys) + f"  ·  로봇 약 {clock(self.seconds(keys))}" if keys else "시작 자세로 복귀"
+        if self.keys == [GAPS]:
+            room = self.plan.scan["gaps"]
+            what = f"빈 곳 더 찍기  ·  많아야 {room['photos']}장, {room['minutes']}분쯤"
+            items += ["로봇이 갈 곳을 스스로 정함을 알고 있음", "스캔한 뒤로 물건과 웹캠을 옮기지 않았음", "끝날 때까지 로봇을 지켜봄"]
         title = "길은 움직이기 직전마다 검사합니다" if gaze or not keys else "안전 검사를 통과했습니다"
         return MotionDialog(self, title, what, items).exec_() == QtWidgets.QDialog.Accepted
 
@@ -686,6 +704,8 @@ class Window(QtWidgets.QMainWindow):
             self.say("로봇이 움직입니다! 팔 가까이 가지 마세요.", "look")
         elif f.stage == "HOMED":
             self.say("시작 자세에 도착했습니다. 로봇이 곧 다시 움직입니다.", "look")
+        elif f.stage in ("MOVING", "PHOTO") and f.word == "gap":
+            self.say(f"못 본 곳을 찾아가 찍고 있습니다 ({f.step}번째). 팔 가까이 가지 마세요.", "look")
         elif f.stage == "MOVING":
             left = f.total - f.step
             if not user:
@@ -744,6 +764,8 @@ class Window(QtWidgets.QMainWindow):
                 self.say(f"끝까지 하지 못했습니다: {r.message}" + ("\n로봇은 그 자리에 있습니다. 주변을 확인하세요." if r.away else ""), "bad")
             elif self.keys == [HOME]:
                 self.say("시작 자세로 돌아왔습니다.", "good")
+            elif self.keys == [GAPS]:
+                self.say(f"{r.message}\n시작 자세로 돌아왔습니다.", "good")
             else:
                 self.session, self.face_failed, after = r.session, r.face_failed, self.after_scan
         elif kind == "cables":

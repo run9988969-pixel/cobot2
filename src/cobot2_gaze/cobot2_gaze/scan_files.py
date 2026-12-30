@@ -33,8 +33,8 @@ class Snap:
         return (cv2.imread(str(f)), json.loads((self.folder / "webcam.json").read_text())) if f.exists() else None
 
 
-def new_session(scans) -> Path:
-    folder = Path(scans) / (time.strftime("%Y%m%d_%H%M%S") + "_sweep")
+def new_session(scans, kind="sweep") -> Path:
+    folder = Path(scans) / (time.strftime("%Y%m%d_%H%M%S") + "_" + kind)
     folder.mkdir(parents=True)
     return folder
 

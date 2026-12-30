@@ -34,6 +34,19 @@ ros2 launch cobot2_gaze calibration.launch.py data_dir:=<시선 자료 폴더> p
 - 지나갈 자세, 속도, 막을 곳은 `config/scan.yaml`에 있습니다. 새 물건과 사람은 피하지 못합니다.
 - 음성 노드가 켜져 있으면 "헬로 로키"로 '실시간 보기'를 켤 수 있습니다. 로봇을 움직일지는 화면에서 고릅니다.
 
+### 빈 곳 더 찍기
+스캔에서 못 본 곳을 로봇이 스스로 찾아가 찍습니다. 20분 안에 한 스캔이 있어야 하고, 시작 자세에서 시작합니다. 창의 '빈 곳 더 찍기'를 누르거나 아래처럼 시킵니다.
+
+```bash
+ros2 action send_goal /cobot2/run_scan cobot2_msgs/action/RunScan "{job: 5}" --feedback   # 계산만, 로봇 안 움직임
+ros2 action send_goal /cobot2/run_scan cobot2_msgs/action/RunScan "{job: 6}" --feedback   # 로봇이 움직임
+```
+
+- 깊이 사진으로 빈 것을 확인한 곳으로만 지나갑니다. 본 적 없는 곳은 막힌 곳으로 봅니다.
+- 한 장 찍을 때마다 새로 본 것을 더해 다음 자리를 다시 정합니다. 가는 길에 새 물건이 보이면 멈추고, 찍고, 길을 다시 찾습니다.
+- 카메라가 보지 않는 쪽에서 들어오는 사람은 알아채지 못합니다. **비상정지를 손에 들고 지켜봅니다.**
+- 사진은 새 폴더(`<시각>_gaps`)에 저장하고, 원래 스캔은 바꾸지 않습니다. 장수, 시간, 지킬 간격은 `config/scan.yaml`의 `gaps`에 있습니다.
+
 ## 실행
 ```bash
 source scripts/ros_env.sh local 4     # 여러 PC면 unicast

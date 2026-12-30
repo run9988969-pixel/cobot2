@@ -25,6 +25,7 @@ from sensor_msgs.msg import CompressedImage
 from .arm_mover import ArmMover, Stopped
 from .beep import beep
 from .data_store import DataStore, read_json
+from .gap_run import GapRun
 from .look_plan import Refused
 from .scan_plan import load_scan, ScanPlan
 from .scan_run import Failed, ScanRun
@@ -107,7 +108,8 @@ class ScanNode(Node):
 
         webcam = None
         places = self.store.webcam_places()
-        scan = ScanRun(ScanPlan(load_scan(self.config), places[0] if places else None), self.mover, self.camera, self.store, tell, stop, self.sound, self._show)
+        make = GapRun if g.job in (g.CHECK_GAPS, g.GAPS) else ScanRun
+        scan = make(ScanPlan(load_scan(self.config), places[0] if places else None), self.mover, self.camera, self.store, tell, stop, self.sound, self._show)
         try:
             parts = list(g.parts)
             if g.job in (g.CHECK, g.SCAN):
@@ -121,6 +123,15 @@ class ScanNode(Node):
                     done.message = scan.compute(parts, self.find, log)
             elif g.job == g.HOME:
                 scan.home()
+            elif g.job == g.CHECK_GAPS:
+                tell("CHECK")
+                scan.check()
+                done.message = f"지금 아는 곳 {scan.known[0]:.0%}. 더 찍을 곳이 있습니다"
+            elif g.job == g.GAPS:
+                tell("CHECK")
+                session, done.message = scan.run()
+                done.session = session.name
+                done.message = f"{done.message} {scan.picture()}".strip()
             elif g.job == g.WEBCAM:
                 done.session, done.message = g.session, scan.webcam_again(g.session, tuple(int(v) for v in g.webcam_pixel), self.finder(), log)
             elif g.job == g.CABLES:
@@ -142,7 +153,7 @@ class ScanNode(Node):
         if scan.session is not None:
             done.session = scan.session.name
         done.face_failed = scan.face_failed
-        done.away = g.job in (g.SCAN, g.HOME) and not done.success and scan.away()
+        done.away = g.job in (g.SCAN, g.HOME, g.GAPS) and not done.success and scan.away()
         log(f"스캔 끝 | 일 {g.job} {list(g.parts)} | {done.error_code or '성공'} {done.message}")
         if done.success:
             handle.succeed()

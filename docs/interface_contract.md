@@ -121,7 +121,7 @@ flowchart LR
 | `ExecuteTask.action` | `/cobot2/execute_task` | `task_executor_node` | 7개 태스크(`HANDOVER`, `PLACE_AT`, `PLACE_ON_OBJECT`, `TIDY`, `RETURN_LOOKOUT`, `PRESS`, `PUSH_SLIDE`) 실행 |
 | `ManualMove.action` | `/cobot2/manual_move` | `task_executor_node` | `jog`, `move_pose`, `move_above_point`, `move_joints`, `jog_joint`, `move_gripper`, `lookout` 수동 제어 |
 | `SegmentAll.action` | `/cobot2/segment_all` | `segment_action_server_node` | 스냅샷 한 장의 물체 후보 마스크 전체 반환 (시선 대상 선택용, 거르기·순위는 요청자 책임) |
-| `RunScan.action` | `/cobot2/run_scan` | `scan_node`(`cobot2_gaze`) | 테이블·벽·웹캠 위치 스캔 (`job`: `CHECK`, `SCAN`, `HOME`, `WEBCAM`, `CABLES`). 이동은 `ManualMove`로만 함. 취소하거나 부른 쪽이 사라지면 그 자리에 멈추고, 스스로 다시 움직이지 않음 |
+| `RunScan.action` | `/cobot2/run_scan` | `scan_node`(`cobot2_gaze`) | 테이블·벽·웹캠 위치 스캔 (`job`: `CHECK`, `SCAN`, `HOME`, `WEBCAM`, `CABLES`, 못 본 곳 더 찍기 `CHECK_GAPS`·`GAPS`). 이동은 `ManualMove`로만 함. 취소하거나 부른 쪽이 사라지면 그 자리에 멈추고, 스스로 다시 움직이지 않음 |
 | `SegmentAtPixel.action` | `/cobot2/segment_at_pixel` | `segment_action_server_node` | 단발성 원격 세그멘테이션 (스냅샷 우선, Goal ID 1:1 정합, `Cancel`·단계별 `Feedback` 지원) |
 
 ### 3.4 `SegmentAtPixel.action` 계약 설계 근거 (스냅샷 우선)
