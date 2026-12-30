@@ -143,6 +143,12 @@ class HmiRosBridge:
         self.srv_set_params = self.node.create_client(
             SetParameters, "/cobot2_task_executor/set_parameters", callback_group=self.cb
         )
+        self.srv_get_est_params = self.node.create_client(
+            GetParameters, "/cobot2_grasp_estimator/get_parameters", callback_group=self.cb
+        )
+        self.srv_set_est_params = self.node.create_client(
+            SetParameters, "/cobot2_grasp_estimator/set_parameters", callback_group=self.cb
+        )
         self.srv_estop = self.node.create_client(Trigger, "/cobot2/emergency_stop", callback_group=self.cb)
         self.srv_confirm = self.node.create_client(Trigger, "/cobot2/confirm_handover", callback_group=self.cb)
         self.srv_recover_place = self.node.create_client(Trigger, "/cobot2/recover_place_down", callback_group=self.cb)
@@ -286,6 +292,12 @@ class HmiRosBridge:
             "holding_object": bool(msg.holding_object),
             "environment": str(msg.environment),
             "tcp_pose_mm": [round(float(v), 2) for v in msg.tcp_pose_doosan_mm_deg],
+            "tcp_quat_xyzw": [
+                float(msg.tcp_pose.orientation.x),
+                float(msg.tcp_pose.orientation.y),
+                float(msg.tcp_pose.orientation.z),
+                float(msg.tcp_pose.orientation.w),
+            ],
             "joints_deg": [round(float(v), 2) for v in msg.joint_positions_deg],
             "force_n": [
                 round(float(msg.external_wrench.force.x), 2),
@@ -380,6 +392,35 @@ class HmiRosBridge:
                 res = fut.result()
                 if not res.success:
                     self.log("WARN", f"EstimateGrasp: {res.message}")
+
+        threading.Thread(target=_worker, daemon=True).start()
+
+    def send_surface_press_click(
+        self,
+        u: int,
+        v: int,
+        *,
+        slot: str = "primary",
+        label: str = "button",
+    ) -> None:
+        """Estimate wall/slanted button press target via RANSAC+PCA surface normal (`mode=surface_press`)."""
+        def _worker():
+            if not self.srv_estimate.wait_for_service(timeout_sec=1.5):
+                self.log("ERROR", "/cobot2/estimate_grasp 서비스가 응답하지 않습니다.")
+                return
+            req = self._EstimateGrasp.Request()
+            req.mode = "surface_press"
+            req.role = slot
+            req.label = label or "button"
+            req.u = int(u)
+            req.v = int(v)
+            fut = self.srv_estimate.call_async(req)
+            t0 = time.monotonic()
+            while not fut.done() and time.monotonic() - t0 < 5.0:
+                time.sleep(0.02)
+            if fut.done() and fut.result() is not None:
+                res = fut.result()
+                self.log("PERCEPT" if res.success else "WARN", f"SurfacePress: {res.message}")
 
         threading.Thread(target=_worker, daemon=True).start()
 
@@ -776,6 +817,87 @@ class HmiRosBridge:
             if fut.done() and fut.result() is not None:
                 ok = all(r.successful for r in fut.result().results)
                 self.log("OK" if ok else "ERROR", f"ROS 2 Dynamic Parameters 적용 {'완료' if ok else '일부 실패'}: {applied}")
+
+        threading.Thread(target=_worker, daemon=True).start()
+
+    def send_estimator_config(
+        self,
+        *,
+        grasp_algorithm: Optional[str] = None,
+        sampling_mode: Optional[str] = None,
+        max_approach_z: Optional[float] = None,
+    ) -> None:
+        """Apply live 6-DoF perception Dynamic Parameters to `/cobot2_grasp_estimator`."""
+        def _worker():
+            if not self.srv_set_est_params.wait_for_service(timeout_sec=1.5):
+                self.log("ERROR", "/cobot2_grasp_estimator/set_parameters 서비스가 응답하지 않습니다.")
+                return
+            params = []
+            applied: Dict[str, Any] = {}
+            if grasp_algorithm is not None:
+                p = self._RosParam()
+                p.name = "grasp_algorithm"
+                p.value = self._ParamValue(type=self._ParamType.PARAMETER_STRING, string_value=str(grasp_algorithm))
+                params.append(p)
+                applied["grasp_algorithm"] = str(grasp_algorithm)
+            if sampling_mode is not None:
+                p = self._RosParam()
+                p.name = "grasp_6dof_sampling_mode"
+                p.value = self._ParamValue(type=self._ParamType.PARAMETER_STRING, string_value=str(sampling_mode))
+                params.append(p)
+                applied["grasp_6dof_sampling_mode"] = str(sampling_mode)
+            if max_approach_z is not None:
+                p = self._RosParam()
+                p.name = "grasp_6dof_max_approach_z"
+                p.value = self._ParamValue(type=self._ParamType.PARAMETER_DOUBLE, double_value=float(max_approach_z))
+                params.append(p)
+                applied["grasp_6dof_max_approach_z"] = float(max_approach_z)
+            if not params:
+                return
+            req = self._SetParameters.Request(parameters=params)
+            fut = self.srv_set_est_params.call_async(req)
+            t0 = time.monotonic()
+            while not fut.done() and time.monotonic() - t0 < 3.0:
+                time.sleep(0.02)
+            if fut.done() and fut.result() is not None:
+                ok = all(r.successful for r in fut.result().results)
+                self.log("OK" if ok else "ERROR", f"인식 파라미터 적용 {'완료' if ok else '실패'}: {applied}")
+
+        threading.Thread(target=_worker, daemon=True).start()
+
+    def fetch_estimator_config(
+        self,
+        callback: Callable[[Optional[Dict[str, Any]]], None],
+        *,
+        timeout_sec: float = 2.0,
+    ) -> None:
+        """Query live 6-DoF perception Dynamic Parameters from `/cobot2_grasp_estimator/get_parameters`."""
+        names = ["grasp_algorithm", "grasp_6dof_sampling_mode", "grasp_6dof_max_approach_z"]
+
+        def _worker():
+            if not self.srv_get_est_params.wait_for_service(timeout_sec=timeout_sec):
+                callback(None)
+                return
+            req = self._GetParameters.Request(names=names)
+            fut = self.srv_get_est_params.call_async(req)
+            t0 = time.monotonic()
+            while not fut.done() and time.monotonic() - t0 < timeout_sec:
+                time.sleep(0.02)
+            if not fut.done() or fut.result() is None:
+                callback(None)
+                return
+            vals = fut.result().values
+            if len(vals) < 3:
+                callback(None)
+                return
+            out: Dict[str, Any] = {}
+            if vals[0].type == self._ParamType.PARAMETER_STRING:
+                out["grasp_algorithm"] = str(vals[0].string_value)
+            if vals[1].type == self._ParamType.PARAMETER_STRING:
+                out["grasp_6dof_sampling_mode"] = str(vals[1].string_value)
+            if vals[2].type == self._ParamType.PARAMETER_DOUBLE:
+                out["grasp_6dof_max_approach_z"] = float(vals[2].double_value)
+            callback(out)
 
         threading.Thread(target=_worker, daemon=True).start()
 

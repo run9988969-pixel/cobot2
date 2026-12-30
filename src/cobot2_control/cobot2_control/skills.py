@@ -2,8 +2,9 @@
 
 from __future__ import annotations
 
+import math
 import time
-from typing import List, Sequence
+from typing import List, Optional, Sequence
 
 import numpy as np
 from scipy.spatial.transform import Rotation
@@ -288,27 +289,53 @@ def _skill_press(executor: TaskExecutor, command: TaskCommand, ctx: _RunContext)
     press_depth_mm = 12.0
     clearance = float(ctx.constraints.approach_clearance_mm)
     x, y = float(spot[0]), float(spot[1])
+    is_topdown_press = True
+    pre_pose: Optional[List[float]] = None
     # 6-DoF 쿼터니언이 주어지면 접근축(`+Z_tool`)을 따라 벽면·경사면 버튼도 동일 경로로 누릅니다.
     if command.target.quat_xyzw is not None and len(command.target.quat_xyzw) == 4:
         quat = [float(v) for v in command.target.quat_xyzw]
         R_press = Rotation.from_quat(quat).as_matrix()
-        appr = R_press[:, 2]
-        ori = grasp_quat_to_doosan_zyz(quat, cur_pose[3:6], symmetric_jaw=False)
-        is_topdown = abs(float(appr[2])) >= 0.98
+        appr = np.asarray(R_press[:, 2], dtype=np.float64)
+        appr /= max(float(np.linalg.norm(appr)), 1e-12)
+        is_topdown_press = abs(float(appr[2])) >= 0.98
+        is_topdown_press = abs(float(appr[2])) >= 0.98
+        if is_topdown_press:
+            ori = grasp_quat_to_doosan_zyz(quat, cur_pose[3:6], symmetric_jaw=False)
+        else:
+            # 비수직 버튼 누르기는 접근축(+Z_tool)만 정렬하면 되므로 현재 손목 자세에서
+            # 최소 회전(Rodrigues)으로 정렬해 불필요한 J4/J6 비틀림·벽면 충돌을 방지합니다.
+            R_cur = pose_matrix(cur_pose)[:3, :3]
+            z_cur = R_cur[:, 2]
+            cross_v = np.cross(z_cur, appr)
+            sin_a = float(np.linalg.norm(cross_v))
+            cos_a = float(np.clip(np.dot(z_cur, appr), -1.0, 1.0))
+            if sin_a < 1e-6:
+                R_min = R_cur if cos_a > 0.0 else (Rotation.from_rotvec(math.pi * R_cur[:, 0]).as_matrix() @ R_cur)
+            else:
+                axis = cross_v / sin_a
+                angle = math.atan2(sin_a, cos_a)
+                R_min = Rotation.from_rotvec(axis * angle).as_matrix() @ R_cur
+            ori = grasp_quat_to_doosan_zyz(
+                Rotation.from_matrix(R_min).as_quat().tolist(),
+                cur_pose[3:6],
+                symmetric_jaw=False,
+            )
         z_surface = (
             max(float(spot[2]), float(executor.zone_config.floor_z_mm) + float(command.target.height_mm))
-            if is_topdown
+            if is_topdown_press
             else float(spot[2])
         )
         p_surf = np.array([x, y, z_surface], dtype=np.float64)
         p_above = p_surf - clearance * appr
         p_press = p_surf + press_depth_mm * appr
         p_above[2] = float(np.clip(p_above[2], bounds.min_z_mm, bounds.max_z_mm))
-        if is_topdown:
+        if is_topdown_press:
             p_press[2] = max(float(p_press[2]), bounds.min_z_mm)
+        else:
+            pre_pose = [float(p_above[0]), float(p_above[1]), float(p_above[2])] + ori
         above_pose = [float(p_above[0]), float(p_above[1]), float(p_above[2])] + ori
         press_pose = [float(p_press[0]), float(p_press[1]), float(p_press[2])] + ori
-        force_spec = "z" if is_topdown else "norm"
+        force_spec = "z" if is_topdown_press else "norm"
         z_top = z_surface
     else:
         z_top = max(float(spot[2]), float(executor.zone_config.floor_z_mm) + float(command.target.height_mm))
@@ -341,20 +368,72 @@ def _skill_press(executor: TaskExecutor, command: TaskCommand, ctx: _RunContext)
         )
     )
 
-    # 2) 버튼 상공 접근
+    # 2) 버튼 사전 정렬(비수직 시 MoveJ — ikin이 현재 TCP 기준으로 일치할 때만 사용) 및 접근
     executor._emit_event(ctx, TaskPhase.APPROACH, "press_approach", {"spot_mm": [x, y, z_top]})
-    ctx.step_history.append(
-        executor.execute_arm_step(
-            ArmStep(
-                generator=TargetPose(above_pose, vel_mm_s=ctx.constraints.travel_speed_mm_s),
-                termination=ReachPose(),
-                constraints=c_move,
-                label="press_above",
-            ),
-            cancel_event=ctx.cancel_event,
-            recorder=ctx.recorder,
+    moved_above_by_movej = False
+    if not is_topdown_press and pre_pose is not None:
+        solve_ik = getattr(executor.arm, "solve_ik_deg", None)
+        if callable(solve_ik):
+            try:
+                ref_j = executor.arm.get_joints()
+            except Exception:
+                ref_j = None
+            ik_j, ik_msg = solve_ik(
+                pre_pose,
+                ref_joints_deg=ref_j,
+                sol_space_candidates=tuple(range(8)),
+            )
+            # DRCF 버전에 따라 /motion/ikin이 활성 TCP 대신 플랜지(Z=0) 기준 해를 반환할 수 있으므로
+            # get_pose/fkin 일관성 검증으로 222 mm 오프셋 돌진을 차단합니다.
+            if ik_j is not None:
+                use_movej = True
+                verify_fk = getattr(executor.arm, "forward_kinematics_mm", None)
+                if callable(verify_fk):
+                    fk_pose = verify_fk(ik_j)
+                    if fk_pose is not None:
+                        err_mm = math.dist(fk_pose[:3], pre_pose[:3])
+                        if err_mm > 35.0:
+                            use_movej = False
+                            executor._emit_event(
+                                ctx,
+                                TaskPhase.APPROACH,
+                                "press_pre_align_skip_ikin_tcp_mismatch",
+                                {"err_mm": round(err_mm, 1), "ik": ik_msg},
+                            )
+                if use_movej:
+                    executor._emit_event(
+                        ctx,
+                        TaskPhase.APPROACH,
+                        "press_pre_align_movej",
+                        {"ik": ik_msg, "ik_j": [round(float(v), 1) for v in ik_j]},
+                    )
+                    ctx.step_history.append(
+                        executor.execute_arm_step(
+                            ArmStep(
+                                generator=TargetJoints(ik_j, vel_deg_s=ctx.constraints.joint_speed_deg_s),
+                                termination=ReachPose(),
+                                constraints=c_move,
+                                label="press_pre_align",
+                            ),
+                            cancel_event=ctx.cancel_event,
+                            recorder=ctx.recorder,
+                        )
+                    )
+                    moved_above_by_movej = True
+
+    if not moved_above_by_movej:
+        ctx.step_history.append(
+            executor.execute_arm_step(
+                ArmStep(
+                    generator=TargetPose(above_pose, vel_mm_s=ctx.constraints.travel_speed_mm_s),
+                    termination=ReachPose(),
+                    constraints=c_move,
+                    label="press_above",
+                ),
+                cancel_event=ctx.cancel_event,
+                recorder=ctx.recorder,
+            )
         )
-    )
 
     # 3) 저속 접근 누르기 (`ReachPose` OR `ForceExceed(force_spec, touch_force_n)`)
     executor._emit_event(ctx, TaskPhase.DELIVER, "press_down")

@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import tkinter as tk
 from tkinter import ttk
-from typing import Dict, List, Optional, Set, Tuple
+from typing import Any, Dict, List, Optional, Set, Tuple
 
 from cobot2_control.robot_tasks import load_zone_config
 from .ros_bridge import HmiRosBridge, RuntimeParamUpdate
@@ -122,6 +122,47 @@ class TaskAndConfigPanel(ttk.Frame):
             var.trace_add("write", lambda *_args, k=key: self._mark_dirty(k))
         self.after(300, lambda: self._sync_from_server(silent=True))
 
+        rf = ttk.LabelFrame(self, text="인식 · 6-DoF 파라미터 (/cobot2_grasp_estimator)", padding=6)
+        rf_p = rf
+        rf_p.pack(fill="x", pady=(0, 6))
+        self.var_grasp_algo = tk.StringVar(value="local_antipodal")
+        self.var_sampling_mode = tk.StringVar(value="")
+        self.var_max_appr_z = tk.DoubleVar(value=-0.08)
+
+        ep_r1 = ttk.Frame(rf_p)
+        ep_r1.pack(fill="x", pady=(0, 2))
+        ttk.Label(ep_r1, text="알고리즘:").pack(side="left")
+        ttk.Combobox(
+            ep_r1,
+            textvariable=self.var_grasp_algo,
+            values=(
+                "local_antipodal",
+                "local_antipodal_6dof",
+                "local_antipodal_6dof_world",
+                "local_antipodal_6dof_hybrid",
+                "pca_2d",
+            ),
+            state="readonly",
+            width=26,
+        ).pack(side="left", padx=(4, 8))
+        ttk.Label(ep_r1, text="샘플링:").pack(side="left")
+        ttk.Combobox(
+            ep_r1,
+            textvariable=self.var_sampling_mode,
+            values=("", "camera_cone", "world_z_cone", "hybrid"),
+            state="readonly",
+            width=12,
+        ).pack(side="left", padx=4)
+
+        ep_r2 = ttk.Frame(rf_p)
+        ep_r2.pack(fill="x")
+        ttk.Label(ep_r2, text="max_approach_z:").pack(side="left")
+        ttk.Spinbox(ep_r2, from_=-1.0, to=1.0, increment=0.1, width=6, textvariable=self.var_max_appr_z).pack(side="left", padx=4)
+        ttk.Button(ep_r2, text="수평허용(1.0)", width=11, command=lambda: self._apply_estimator_cfg(max_approach_z=1.0)).pack(side="left", padx=2)
+        ttk.Button(ep_r2, text="적용", width=6, command=self._apply_estimator_cfg).pack(side="right", padx=2)
+        ttk.Button(ep_r2, text="동기화", width=7, command=lambda: self._sync_estimator_from_server(silent=False)).pack(side="right", padx=2)
+        self.after(500, lambda: self._sync_estimator_from_server(silent=True))
+
         rf = ttk.LabelFrame(self, text="핸드오버 확인 · Fail-Hold 복구 (Trigger Services)", padding=6)
         rf.pack(fill="x")
         r_row = ttk.Frame(rf)
@@ -197,6 +238,42 @@ class TaskAndConfigPanel(ttk.Frame):
                 pass
 
         self.bridge.fetch_runtime_config(_on_fetched, timeout_sec=1.5 if silent else 2.5)
+
+    def _apply_estimator_cfg(self, *, max_approach_z: Optional[float] = None) -> None:
+        if max_approach_z is not None:
+            self.var_max_appr_z.set(float(max_approach_z))
+        try:
+            maz = float(self.var_max_appr_z.get())
+        except Exception:
+            maz = -0.08
+        self.bridge.send_estimator_config(
+            grasp_algorithm=self.var_grasp_algo.get(),
+            sampling_mode=self.var_sampling_mode.get(),
+            max_approach_z=maz,
+        )
+
+    def _sync_estimator_from_server(self, *, silent: bool = False) -> None:
+        def _on_fetched(cfg: Optional[Dict[str, Any]]) -> None:
+            try:
+                self.after(0, lambda c=cfg: self._apply_fetched_est_cfg(c, silent=silent))
+            except Exception:
+                pass
+
+        self.bridge.fetch_estimator_config(_on_fetched, timeout_sec=1.5 if silent else 2.5)
+
+    def _apply_fetched_est_cfg(self, cfg: Optional[Dict[str, Any]], *, silent: bool = False) -> None:
+        if not cfg:
+            if not silent:
+                self.bridge.log("WARN", "/cobot2_grasp_estimator/get_parameters 응답 없음.")
+            return
+        if "grasp_algorithm" in cfg:
+            self.var_grasp_algo.set(str(cfg["grasp_algorithm"]))
+        if "grasp_6dof_sampling_mode" in cfg:
+            self.var_sampling_mode.set(str(cfg["grasp_6dof_sampling_mode"]))
+        if "grasp_6dof_max_approach_z" in cfg:
+            self.var_max_appr_z.set(round(float(cfg["grasp_6dof_max_approach_z"]), 2))
+        if not silent:
+            self.bridge.log("INFO", f"인식 파라미터 동기화 완료: {cfg}")
 
     def _apply_fetched_params(self, upd: Optional[RuntimeParamUpdate], *, silent: bool = False) -> None:
         if upd is None:

@@ -36,8 +36,10 @@ class CameraGraspPanel(ttk.LabelFrame):
         self._drag_line_id: Optional[int] = None
         self._last_synced_target_stamp: float = 0.0
 
-        # 6-DoF orientation state (tilt 0=수직하향, 90=수평측면; azimuth 0=+X전방, +90=+Y좌측)
-        self.tilt_deg_var = tk.DoubleVar(value=0.0)
+        # 6-DoF orientation state:
+        #   elevation_deg: 90=수직 하향(-Z), 0=수평 정면 (내부 tilt_deg = 90 - elevation_deg)
+        #   azimuth_deg:   0=+X 전방, +90=+Y 좌측, -90=-Y 우측
+        self.elevation_deg_var = tk.DoubleVar(value=90.0)
         self.azimuth_deg_var = tk.DoubleVar(value=0.0)
         self.ent_yaw = tk.DoubleVar(value=0.0)  # 손목 회전(Roll / 수직 시 Yaw)
         self.use_6dof_dial = tk.BooleanVar(value=False)
@@ -57,6 +59,7 @@ class CameraGraspPanel(ttk.LabelFrame):
         ttk.Label(bar2, text="좌클릭:").pack(side="left")
         self.click_mode = tk.StringVar(value="pick")
         ttk.Radiobutton(bar2, text="파지점(드래그=축)", value="pick", variable=self.click_mode).pack(side="left", padx=2)
+        ttk.Radiobutton(bar2, text="버튼 법선(PRESS)", value="surface_press", variable=self.click_mode).pack(side="left", padx=2)
         ttk.Radiobutton(bar2, text="2차/목표지점", value="dest", variable=self.click_mode).pack(side="left", padx=2)
         ttk.Radiobutton(bar2, text="클릭 상공 이동", value="move_above", variable=self.click_mode).pack(side="left", padx=2)
         self.pin_center_var = tk.BooleanVar(value=False)
@@ -97,36 +100,52 @@ class CameraGraspPanel(ttk.LabelFrame):
         )
         self.lbl_secondary.pack(fill="x", pady=(0, 3))
 
-        # ----- 6-DoF 접근 각도 반구 다이얼 & 측면 집기높이(Zg) 시각 위젯 -----
-        viz6 = ttk.LabelFrame(self, text="6-DoF 접근 각도 반구 다이얼 & 측면 집기높이(Zg) 직관 설정 (조작 즉시 오버레이 반영)", padding=4)
+        # ----- 6-DoF 접근 각도(방위각·고도각·롤) & 측면 집기높이(Zg) 시각 위젯 -----
+        viz6 = ttk.LabelFrame(self, text="6-DoF 접근 각도 (방위각 · 고도각 · 시선일치) & 측면 집기높이(Zg)", padding=4)
         viz6.pack(fill="x", pady=(0, 3))
 
-        # 좌: 반구 나침반 다이얼 (중심=수직 0°, 외곽=측면 90°, 방향=접근 방위각)
-        dial_box = ttk.Frame(viz6)
-        dial_box.pack(side="left", padx=(0, 6))
-        self.dial_canvas = tk.Canvas(dial_box, width=104, height=104, bg="#12161f", highlightthickness=1, highlightbackground="#3b4252")
-        self.dial_canvas.pack(side="left")
-        self.dial_canvas.bind("<ButtonPress-1>", self._on_dial_mouse)
-        self.dial_canvas.bind("<B1-Motion>", self._on_dial_mouse)
+        ang_ctrl = ttk.Frame(viz6)
+        ang_ctrl.pack(side="left", padx=(0, 8), fill="x", expand=True)
 
-        dial_ctrl = ttk.Frame(dial_box)
-        dial_ctrl.pack(side="left", padx=(5, 0))
-        ttk.Checkbutton(dial_ctrl, text="클릭 시 이 6-DoF 각도 유지", variable=self.use_6dof_dial).pack(anchor="w")
-        self.lbl_6dof = ttk.Label(dial_ctrl, text="기울기 0° | 방향 0° | 회전 0°", font=("Monospace", 8, "bold"))
-        self.lbl_6dof.pack(anchor="w", pady=(1, 2))
-        p_row = ttk.Frame(dial_ctrl)
-        p_row.pack(anchor="w", pady=(0, 2))
-        ttk.Button(p_row, text="수직 0°", width=6, command=lambda: self._set_6dof_preset(0.0, 0.0)).pack(side="left", padx=1)
-        ttk.Button(p_row, text="사선 35°", width=7, command=lambda: self._set_6dof_preset(35.0, 0.0)).pack(side="left", padx=1)
-        ttk.Button(p_row, text="측면 85°", width=7, command=lambda: self._set_6dof_preset(85.0, 0.0)).pack(side="left", padx=1)
+        top_a = ttk.Frame(ang_ctrl)
+        top_a.pack(fill="x")
+        ttk.Checkbutton(top_a, text="클릭 시 이 6-DoF 각도 고정", variable=self.use_6dof_dial).pack(side="left")
+        self.lbl_6dof = ttk.Label(top_a, text="방위 +0° | 고도 90° | 회전 +0°", font=("Monospace", 8, "bold"))
+        self.lbl_6dof.pack(side="right")
 
-        roll_row = ttk.Frame(dial_ctrl)
-        roll_row.pack(fill="x")
-        ttk.Label(roll_row, text="손가락회전°:").pack(side="left")
+        p_row = ttk.Frame(ang_ctrl)
+        p_row.pack(fill="x", pady=(2, 2))
+        ttk.Button(p_row, text="수직 아래", width=8, command=lambda: self._set_6dof_preset(0.0, 0.0)).pack(side="left", padx=1)
+        ttk.Button(p_row, text="사선 45°", width=8, command=lambda: self._set_6dof_preset(45.0, 0.0)).pack(side="left", padx=1)
+        ttk.Button(p_row, text="정면 수평", width=8, command=lambda: self._set_6dof_preset(90.0, 0.0)).pack(side="left", padx=1)
+        ttk.Button(p_row, text="현재 시선 일치", width=12, command=self._align_6dof_to_current_view).pack(side="left", padx=(4, 1))
+
+        az_row = ttk.Frame(ang_ctrl)
+        az_row.pack(fill="x")
+        ttk.Label(az_row, text="방위(좌+/우-):", width=11).pack(side="left")
         ttk.Scale(
-            roll_row, from_=-90.0, to=90.0, variable=self.ent_yaw, orient="horizontal", length=110,
+            az_row, from_=-180.0, to=180.0, variable=self.azimuth_deg_var, orient="horizontal", length=140,
             command=lambda _v: self._on_live_6dof_widget_changed(),
-        ).pack(side="left", padx=2)
+        ).pack(side="left", fill="x", expand=True, padx=2)
+        ttk.Spinbox(az_row, from_=-180, to=180, increment=5, width=5, textvariable=self.azimuth_deg_var, command=self._on_live_6dof_widget_changed).pack(side="left")
+
+        el_row = ttk.Frame(ang_ctrl)
+        el_row.pack(fill="x")
+        ttk.Label(el_row, text="고도(수평0/하90):", width=11).pack(side="left")
+        ttk.Scale(
+            el_row, from_=0.0, to=90.0, variable=self.elevation_deg_var, orient="horizontal", length=140,
+            command=lambda _v: self._on_live_6dof_widget_changed(),
+        ).pack(side="left", fill="x", expand=True, padx=2)
+        ttk.Spinbox(el_row, from_=0, to=90, increment=5, width=5, textvariable=self.elevation_deg_var, command=self._on_live_6dof_widget_changed).pack(side="left")
+
+        roll_row = ttk.Frame(ang_ctrl)
+        roll_row.pack(fill="x")
+        ttk.Label(roll_row, text="손가락회전°:", width=11).pack(side="left")
+        ttk.Scale(
+            roll_row, from_=-90.0, to=90.0, variable=self.ent_yaw, orient="horizontal", length=140,
+            command=lambda _v: self._on_live_6dof_widget_changed(),
+        ).pack(side="left", fill="x", expand=True, padx=2)
+        ttk.Spinbox(roll_row, from_=-90, to=90, increment=5, width=5, textvariable=self.ent_yaw, command=self._on_live_6dof_widget_changed).pack(side="left")
 
         # 우: 물체 측면 집기높이(Zg) 시각 막대 + 슬라이더
         z_box = ttk.Frame(viz6)
@@ -227,34 +246,37 @@ class CameraGraspPanel(ttk.LabelFrame):
         rv = int(round(cy_c * float(self._raw_h) / float(self.CANVAS_H)))
         return max(0, min(self._raw_w - 1, ru)), max(0, min(self._raw_h - 1, rv))
 
-    # ----- 6-DoF Hemisphere Dial & Side-Profile Zg Bar -----
+    # ----- 6-DoF Azimuth/Elevation & Side-Profile Zg Bar -----
+
+    def _current_tilt_deg(self) -> float:
+        return max(0.0, min(90.0, 90.0 - float(self.elevation_deg_var.get())))
 
     def _current_6dof_quat(self) -> Tuple[float, float, float, float]:
         return build_6dof_grasp_quat(
-            float(self.tilt_deg_var.get()),
+            self._current_tilt_deg(),
             float(self.azimuth_deg_var.get()),
             float(self.ent_yaw.get()),
         )
 
     def _set_6dof_preset(self, tilt_deg: float, azimuth_deg: float) -> None:
-        self.tilt_deg_var.set(round(float(tilt_deg), 1))
+        self.elevation_deg_var.set(round(max(0.0, min(90.0, 90.0 - float(tilt_deg))), 1))
         self.azimuth_deg_var.set(round(float(azimuth_deg), 1))
         self.use_6dof_dial.set(tilt_deg > 0.5)
         self._on_live_6dof_widget_changed()
 
-    def _on_dial_mouse(self, ev) -> None:
-        cx, cy, rad = 52.0, 52.0, 42.0
-        # 화면 위쪽 = +X(로봇 전방), 왼쪽 = +Y(로봇 좌측)
-        dx = float(ev.x) - cx
-        dy = float(ev.y) - cy
-        r = min(rad, math.hypot(dx, dy))
-        tilt = round((r / rad) * 90.0, 1)
-        # 위(-dy) -> +X (azimuth 0), 좌(-dx) -> +Y (azimuth +90), 우(+dx) -> -Y (azimuth -90)
-        az = round(math.degrees(math.atan2(-dx, -dy)), 1) if r >= 2.0 else 0.0
-        self.tilt_deg_var.set(tilt)
-        self.azimuth_deg_var.set(az)
-        self.use_6dof_dial.set(True)
+    def _align_6dof_to_current_view(self) -> None:
+        with self.bridge.lock:
+            q = self.bridge.latest_telemetry.get("tcp_quat_xyzw")
+        if not q or len(q) != 4 or sum(v * v for v in q) < 1e-6:
+            self.bridge.log("WARN", "현재 TCP 자세 텔레메트리가 없어 시선 일치를 수행할 수 없습니다.")
+            return
+        tilt, az, roll = decompose_6dof_grasp_quat(q)
+        self.elevation_deg_var.set(round(max(0.0, min(90.0, 90.0 - tilt)), 1))
+        self.azimuth_deg_var.set(round(az, 1))
+        self.ent_yaw.set(round(roll, 1))
+        self.use_6dof_dial.set(tilt > 0.5)
         self._on_live_6dof_widget_changed()
+        self.bridge.log("INFO", f"현재 시선 일치 적용: 방위 {az:+.1f}°, 고도 {90.0 - tilt:.1f}°, 회전 {roll:+.1f}°")
 
     def _on_zbar_mouse(self, ev) -> None:
         top_y, bot_y = 16.0, 90.0
@@ -301,30 +323,10 @@ class CameraGraspPanel(ttk.LabelFrame):
             self.bridge.send_manual_target(updated, slot="primary")
 
     def _redraw_6dof_widgets(self) -> None:
-        # 1) Hemisphere dial
-        dc = self.dial_canvas
-        dc.delete("all")
-        cx, cy, rad = 52.0, 52.0, 42.0
-        for frac, col in ((1.0, "#495057"), (0.66, "#2b303b"), (0.33, "#2b303b")):
-            rr = rad * frac
-            dc.create_oval(cx - rr, cy - rr, cx + rr, cy + rr, outline=col, width=1)
-        dc.create_line(cx, cy - rad, cx, cy + rad, fill="#2b303b")
-        dc.create_line(cx - rad, cy, cx + rad, cy, fill="#2b303b")
-        dc.create_text(cx, 5, text="앞(+X)", fill="#868e96", font=("Sans", 7))
-        dc.create_text(cx, 99, text="뒤(-X)", fill="#868e96", font=("Sans", 7))
-        dc.create_text(10, cy, text="좌", fill="#868e96", font=("Sans", 7))
-        dc.create_text(94, cy, text="우", fill="#868e96", font=("Sans", 7))
-
-        tilt = float(self.tilt_deg_var.get())
+        el = float(self.elevation_deg_var.get())
         az = float(self.azimuth_deg_var.get())
         roll = float(self.ent_yaw.get())
-        r_px = (min(90.0, max(0.0, tilt)) / 90.0) * rad
-        ar = math.radians(az)
-        px = cx - r_px * math.sin(ar)
-        py = cy - r_px * math.cos(ar)
-        dc.create_line(cx, cy, px, py, fill="#f06595", width=2)
-        dc.create_oval(px - 4, py - 4, px + 4, py + 4, fill="#ffd43b", outline="#000")
-        self.lbl_6dof.configure(text=f"기울기 {tilt:.0f}° | 방향 {az:+.0f}° | 회전 {roll:+.0f}°")
+        self.lbl_6dof.configure(text=f"방위 {az:+.0f}° | 고도 {el:.0f}° | 회전 {roll:+.0f}°")
 
         # 2) Side-profile Zg bar
         zc = self.z_canvas
@@ -394,6 +396,11 @@ class CameraGraspPanel(ttk.LabelFrame):
 
         if mode == "dest":
             self._set_secondary_point(u1, v1, label=label if label != "object" else "place_spot")
+            return
+
+        if mode == "surface_press":
+            self.bridge.send_surface_press_click(u1, v1, slot="primary", label=label if label != "object" else "button")
+            self.bridge.log("PERCEPT", f"버튼 법선(PRESS) 요청: raw=({u1},{v1}) label='{label}'")
             return
 
         if mode == "move_above":
@@ -498,7 +505,7 @@ class CameraGraspPanel(ttk.LabelFrame):
         self.ent_h.set(round(t.height_mm, 1))
         if t.quat_xyzw and len(t.quat_xyzw) == 4:
             tilt, az, roll = decompose_6dof_grasp_quat(t.quat_xyzw)
-            self.tilt_deg_var.set(tilt)
+            self.elevation_deg_var.set(round(max(0.0, min(90.0, 90.0 - tilt)), 1))
             self.azimuth_deg_var.set(az)
             self.ent_yaw.set(roll)
         else:
@@ -537,7 +544,7 @@ class CameraGraspPanel(ttk.LabelFrame):
             self.bridge.send_manual_target(gt, slot="primary")
             self.bridge.log(
                 "PERCEPT",
-                f"수동 6-DoF 주 타깃 적용: {gt.name} base={gt.base_mm} 기울기={self.tilt_deg_var.get():.0f}° 방향={self.azimuth_deg_var.get():.0f}° 회전={gt.angle_deg:.0f}°",
+                f"수동 6-DoF 주 타깃 적용: {gt.name} base={gt.base_mm} 방위={self.azimuth_deg_var.get():.0f}° 고도={self.elevation_deg_var.get():.0f}° 회전={gt.angle_deg:.0f}°",
             )
 
     def _apply_manual_secondary(self) -> None:
@@ -585,7 +592,7 @@ class CameraGraspPanel(ttk.LabelFrame):
             b1_txt = f"[{t1.base_mm[0]:.1f}, {t1.base_mm[1]:.1f}, {t1.base_mm[2]:.1f}]" if t1.base_mm else "None"
             self.lbl_primary.configure(
                 text=f"주 타깃 [{t1.source}] {t1.name} | ok={t1.grasp_ok} | "
-                f"base={b1_txt}{zg_txt} | W={t1.width_mm:.1f} H={t1.height_mm:.1f} 기울기={self.tilt_deg_var.get():.0f}° 회전={t1.angle_deg:+.1f}°"
+                f"base={b1_txt}{zg_txt} | W={t1.width_mm:.1f} H={t1.height_mm:.1f} 고도={self.elevation_deg_var.get():.0f}° 방위={self.azimuth_deg_var.get():+.0f}° 회전={t1.angle_deg:+.1f}°"
             )
         else:
             self.lbl_primary.configure(text="주 타깃: 없음 (관찰자세 이동 후 물체 클릭/드래그 또는 6-DoF 다이얼 지정)")

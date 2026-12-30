@@ -614,6 +614,54 @@ class M0609Arm:
         self._note_fallback("check_motion")
         return int(self._call_service("check_motion", timeout=timeout).status)
 
+    def solve_ik_deg(
+        self,
+        pose_mm_deg: Sequence[float],
+        *,
+        ref: int = 0,
+        sol_space_candidates: Sequence[int] = (2, 0),
+        ref_joints_deg: Optional[Sequence[float]] = None,
+        timeout: float = 1.0,
+    ) -> Tuple[Optional[List[float]], str]:
+        """`/dsr01/dsr_controller2/motion/ikin`으로 목표 포즈의 관절 해(deg)를 구합니다.
+
+        복수 해공간 후보가 성공하면 현재 관절(`ref_joints_deg`)과 총 변위가 가장 작은 해를 선택합니다.
+        """
+        client = self._clients.get("ikin")
+        if client is None:
+            return None, "ikin_unavailable"
+        try:
+            if not client.wait_for_service(timeout_sec=min(0.5, float(timeout))):
+                return None, "ikin_unavailable"
+            pos = [float(v) for v in pose_mm_deg[:6]]
+            cur_j = list(ref_joints_deg) if ref_joints_deg is not None else None
+            best_j: Optional[List[float]] = None
+            best_ss = -1
+            best_cost = float("inf")
+            for ss in sol_space_candidates:
+                res = self._call_service(
+                    "ikin",
+                    timeout=float(timeout),
+                    pos=pos,
+                    sol_space=int(ss),
+                    ref=int(ref),
+                )
+                if not bool(res.success):
+                    continue
+                cand = [float(v) for v in list(res.conv_posj)[:6]]
+                if cur_j is None or len(cur_j) < 6:
+                    return cand, f"reachable(sol_space={int(ss)})"
+                cost = sum(abs(cand[i] - float(cur_j[i])) for i in range(6))
+                if cost < best_cost:
+                    best_cost = cost
+                    best_j = cand
+                    best_ss = int(ss)
+            if best_j is not None:
+                return best_j, f"reachable(sol_space={best_ss})"
+            return None, f"ikin_failed(sol_spaces={list(sol_space_candidates)})"
+        except Exception as exc:
+            return None, f"ikin_error:{type(exc).__name__}"
+
     def check_pose_reachable(
         self,
         pose_mm_deg: Sequence[float],
@@ -627,26 +675,15 @@ class M0609Arm:
         서비스/메시지가 없는 환경에서는 동작을 막지 않고 `(True, "ikin_unavailable")`로 반환하며,
         DRCF가 후보 해공간에서 모두 `success=False`를 반환할 때만 `(False, "ikin_failed")`로 차단합니다.
         """
-        client = self._clients.get("ikin")
-        if client is None:
-            return True, "ikin_unavailable"
-        try:
-            if not client.wait_for_service(timeout_sec=min(0.5, float(timeout))):
-                return True, "ikin_unavailable"
-            pos = [float(v) for v in pose_mm_deg[:6]]
-            for ss in sol_space_candidates:
-                res = self._call_service(
-                    "ikin",
-                    timeout=float(timeout),
-                    pos=pos,
-                    sol_space=int(ss),
-                    ref=int(ref),
-                )
-                if bool(res.success):
-                    return True, f"reachable(sol_space={int(ss)})"
-            return False, f"ikin_failed(sol_spaces={list(sol_space_candidates)})"
-        except Exception as exc:
-            return True, f"ikin_error:{type(exc).__name__}"
+        joints, reason = self.solve_ik_deg(
+            pose_mm_deg,
+            ref=ref,
+            sol_space_candidates=sol_space_candidates,
+            timeout=timeout,
+        )
+        if joints is not None or reason in ("ikin_unavailable",) or reason.startswith("ikin_error:"):
+            return True, reason
+        return False, reason
 
     def is_motion_busy(self) -> bool:
         """현재 로봇이 이동 중인지 확인합니다 (`/rt_topic/robot_state==MOVING`·`actual_tcp_velocity` 우선, 미수신 시 폴백)."""
