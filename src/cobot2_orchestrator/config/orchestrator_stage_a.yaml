@@ -1,0 +1,49 @@
+# Stage A Orchestrator & Boundary Adapter Configuration
+# All physical dimensions use REP-103 SI units (meters, radians, seconds).
+
+voice_gateway_node:
+  ros__parameters:
+    bridge_legacy_keyword_topic: true
+    legacy_keyword_topic: "/voice/keyword"
+    text_input_topic: "/voice/text_input"
+    events_topic: "/voice/events"
+    # 선택적 마이크 캡처·Whisper STT (기본 비활성 — 필요 시 런타임 오버라이드)
+    enable_mic: false
+    mic_sample_rate_hz: 16000
+    mic_rms_threshold: 0.015
+    mic_end_silence_s: 0.70
+    mic_min_speech_s: 0.35
+    mic_max_utterance_s: 8.0
+    mic_device: ""
+    stt_backend: "openai_whisper"
+    stt_model: "whisper-1"
+    stt_language: "ko"
+    stt_api_key_env: "OPENAI_API_KEY"
+    enable_llm_fallback: false
+    llm_model: "gpt-4o-mini"
+    # 시선 대화 ("로키" → "이 물체가 맞나요?" → "맞아"). voice_dialog.launch.py로 켠다
+    gaze_dialog: false
+    gaze_request_topic: "/cobot2/gaze_request"
+    gaze_status_topic: "/cobot2/gaze_status"
+    mic_near_peak: 4500          # 주변 소리에 반응하면 높이고, 내 말을 못 들으면 낮춘다
+
+gaze_scene_adapter_node:
+  ros__parameters:
+    table_objects_topic: "/table/objects"
+    gaze_confirmed_topic: "/gaze/confirmed"
+    gaze_confirmed_pixel_topic: "/gaze/confirmed_pixel"
+    gaze_transient_local: false
+    scene_out_topic: "/cobot2/scene_state"
+    gaze_out_topic: "/cobot2/gaze_selection"
+
+task_orchestrator_node:
+  ros__parameters:
+    enable_closed_loop_refine: false
+    max_grasp_missed_retries: 1
+    max_gaze_age_s: 30.0
+    max_scene_age_s: 15.0
+    auto_return_lookout: true
+    default_destination_zone: "place_default"
+    default_release_mode: "hybrid"
+    grasp_service_timeout_s: 8.0
+    task_timeout_s: 60.0

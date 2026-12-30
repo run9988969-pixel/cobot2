@@ -1,0 +1,352 @@
+<!doctype html>
+<html lang="ko">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>4-DoF 파지·제어 파이프라인 원리 해설 리포트 (Step 1~4 + 6-DoF·RL 확장 설계)</title>
+  <style>
+    :root {
+      --bg: #f6f8fa;
+      --surface: #ffffff;
+      --ink: #1f2328;
+      --muted: #59636e;
+      --line: #d1d9e0;
+      --accent: #0969da;
+      --soft: #eef5fc;
+      --ok-bg: #dafbe1;
+      --ok-fg: #116329;
+      --warn-bg: #fff8c5;
+      --warn-fg: #7d4e00;
+      --mono: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+      --sans: -apple-system, BlinkMacSystemFont, "Segoe UI", "Noto Sans KR", Helvetica, Arial, sans-serif;
+    }
+    * { box-sizing: border-box; }
+    body { margin: 0; background: var(--bg); color: var(--ink); font-family: var(--sans); line-height: 1.62; }
+    .wrap { max-width: 1480px; margin: 0 auto; padding: 28px 28px 72px; }
+    header {
+      background: linear-gradient(135deg, #0b192c 0%, #1b3a57 100%);
+      color: #f0f6fc;
+      border-radius: 14px;
+      padding: 28px 34px;
+      margin-bottom: 22px;
+      box-shadow: 0 8px 24px rgba(11, 25, 44, 0.14);
+    }
+    header h1 { margin: 0 0 8px; font-size: 1.75rem; letter-spacing: -0.02em; }
+    header p { margin: 0; color: #c9d6e3; font-size: 0.98rem; }
+    .chips { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 14px; }
+    .chip {
+      font-family: var(--mono); font-size: 0.78rem; padding: 4px 10px; border-radius: 999px;
+      background: rgba(255,255,255,0.12); border: 1px solid rgba(255,255,255,0.22); color: #fff;
+    }
+    nav.toc { display: flex; flex-wrap: wrap; gap: 8px; margin-bottom: 20px; }
+    nav.toc a {
+      text-decoration: none; font-size: 0.88rem; font-weight: 600; color: var(--accent);
+      background: var(--surface); border: 1px solid var(--line); padding: 7px 14px; border-radius: 8px;
+    }
+    nav.toc a:hover { background: var(--soft); }
+    .card {
+      background: var(--surface); border: 1px solid var(--line); border-radius: 12px;
+      padding: 24px 28px; margin-bottom: 22px; box-shadow: 0 1px 3px rgba(31,35,40,0.04);
+    }
+    h2 {
+      margin: 0 0 12px; font-size: 1.28rem; padding-bottom: 8px;
+      border-bottom: 1px solid var(--line); letter-spacing: -0.01em;
+    }
+    h3 { margin: 20px 0 8px; font-size: 1.05rem; color: #1b3a57; }
+    .formula {
+      font-family: var(--mono); font-size: 0.87rem; background: #f3f6f9;
+      border-left: 3px solid var(--accent); padding: 10px 14px; border-radius: 6px; margin: 10px 0; overflow-x: auto;
+    }
+    .note {
+      background: var(--soft); border: 1px solid #c6def7; border-radius: 8px;
+      padding: 11px 15px; font-size: 0.92rem; margin: 12px 0;
+    }
+    .warn-box {
+      background: var(--warn-bg); border: 1px solid #ead179; color: var(--warn-fg);
+      border-radius: 8px; padding: 11px 15px; font-size: 0.92rem; margin: 12px 0;
+    }
+    .src-tag {
+      display: inline-block; font-family: var(--mono); font-size: 0.72rem; font-weight: 600;
+      padding: 2px 8px; border-radius: 999px; background: var(--ok-bg); color: var(--ok-fg); margin-left: 6px; vertical-align: middle;
+    }
+    .src-tag.sim { background: #e7f5ff; color: #1864ab; }
+    table { width: 100%; border-collapse: collapse; font-size: 0.9rem; margin: 10px 0; }
+    th, td { padding: 8px 11px; border-bottom: 1px solid var(--line); text-align: left; vertical-align: top; }
+    th { background: #f3f6f9; color: var(--muted); font-weight: 600; white-space: nowrap; }
+    td.num, th.num { text-align: right; font-variant-numeric: tabular-nums; white-space: nowrap; }
+    code { font-family: var(--mono); font-size: 0.84em; background: #eff1f3; padding: 1px 5px; border-radius: 5px; }
+    .pair {
+      display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 16px; margin: 14px 0; align-items: stretch;
+    }
+    .triple {
+      display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 14px; margin: 14px 0; align-items: stretch;
+    }
+    .trio-step3 {
+      display: grid; grid-template-columns: 1fr 1.05fr 1.15fr; gap: 14px; margin: 14px 0 22px; align-items: stretch;
+    }
+    figure {
+      margin: 0; border: 1px solid var(--line); border-radius: 10px; overflow: hidden;
+      background: #ffffff; display: flex; flex-direction: column;
+    }
+    figure img { display: block; width: 100%; height: auto; background: #ffffff; margin: auto 0; }
+    figcaption {
+      font-size: 0.82rem; color: var(--muted); padding: 8px 12px; border-top: 1px solid var(--line); background: #f8fafc; margin-top: auto;
+    }
+    .svg-box { overflow-x: auto; padding: 8px 0; }
+    .guide-grid {
+      display: grid; grid-template-columns: repeat(auto-fit, minmax(260px, 1fr)); gap: 10px; margin: 12px 0;
+    }
+    .guide-item {
+      background: #f8fafc; border: 1px solid var(--line); border-radius: 8px; padding: 10px 12px; font-size: 0.88rem;
+    }
+    .sync-btn {
+      font-family: var(--sans); font-size: 0.82rem; font-weight: 600; color: #fff;
+      background: var(--accent); border: none; border-radius: 7px; padding: 5px 12px; cursor: pointer;
+    }
+    .sync-btn:hover { background: #0550ae; }
+    .row-head { display: flex; align-items: center; justify-content: space-between; gap: 12px; margin: 16px 0 6px; flex-wrap: wrap; }
+    .row-head h4 { margin: 0; font-size: 0.96rem; color: #1f2328; }
+    footer { text-align: center; font-size: 0.84rem; color: var(--muted); margin-top: 28px; }
+    @media (max-width: 1020px) {
+      .trio-step3, .triple { grid-template-columns: 1fr; }
+    }
+    @media (max-width: 820px) {
+      .wrap { padding: 16px 14px 48px; }
+      .pair { grid-template-columns: 1fr; }
+    }
+  </style>
+</head>
+<body>
+<div class="wrap">
+  <header>
+    <h1>4-DoF 파지·제어 파이프라인 원리 해설 리포트</h1>
+    <p>객체 분할(<code>SegmentAtPixel</code>) → 로컬 지지면 추정 → 국소 대향 파지점 선정 → 5-웨이포인트 안전 실행까지의 계산 원리, 실기 데이터 시각화 및 6-DoF·DL/RL 확장 설계</p>
+    <div class="chips">
+      <span class="chip">branch: feat/robot-tasks @ 6fa564b</span>
+      <span class="chip">HW: Doosan M0609 + OnRobot RG2 + D435i</span>
+      <span class="chip">Real Bags: baseline_before_6dof (01..04)</span>
+      <span class="chip">ROS 2 Jazzy / REP-103 SI</span>
+    </div>
+  </header>
+
+  <nav class="toc">
+    <a href="#arch">0. 노드 역할 분리</a>
+    <a href="#step1">Step 1. 분할·역투영 (회전 3D GIF)</a>
+    <a href="#step2">Step 2. 로컬 지지면 추정 (링↔히스토그램)</a>
+    <a href="#step3">Step 3. 파지점·Yaw 탐색 (실물 RGB↔DT↔점수)</a>
+    <a href="#step4">Step 4. 5-웨이포인트 계획 vs 실기 3D GIF</a>
+    <a href="#step5">Step 5. 6-DoF · 확률적 RL/DL 확장</a>
+  </nav>
+
+  <!-- 0. Architecture -->
+  <section id="arch" class="card">
+    <h2>0. 노드 역할 분리 아키텍처 (인식 vs 파지 추정 vs 제어 vs HMI)</h2>
+    <p>동일한 <code>cobot2_perception</code> 패키지 안에 있더라도 실행 프로세스와 책임은 네 계층으로 분리되어 있습니다. <code>SegmentAtPixel.action</code>이 반환하는 <strong>대상 물체 3D 점군(<code>target_cloud</code>)은 HMI가 아니라 <code>cobot2_grasp_estimator</code>(파지 추정 노드)가 수신</strong>해 처리합니다.</p>
+    <div class="svg-box">
+      <svg viewBox="0 0 1180 175" width="100%" height="auto" role="img" aria-label="노드 역할 분리 다이어그램">
+        <defs>
+          <marker id="arr" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+            <path d="M 0 1 L 10 5 L 0 9 z" fill="#1b3a57"/>
+          </marker>
+        </defs>
+        <rect x="10" y="36" width="190" height="96" rx="10" fill="#eef5fc" stroke="#0969da" stroke-width="2"/>
+        <text x="105" y="66" text-anchor="middle" font-size="13.5" font-weight="700" fill="#0b192c">cobot2_hmi</text>
+        <text x="105" y="88" text-anchor="middle" font-size="11.5" fill="#495057">화면 표시 / 클릭 입력</text>
+        <text x="105" y="108" text-anchor="middle" font-size="10.5" fill="#59636e">(점군 미수신)</text>
+
+        <rect x="285" y="36" width="245" height="96" rx="10" fill="#e6fcf5" stroke="#0ca678" stroke-width="2"/>
+        <text x="407" y="66" text-anchor="middle" font-size="13.5" font-weight="700" fill="#0b192c">cobot2_grasp_estimator</text>
+        <text x="407" y="88" text-anchor="middle" font-size="11.5" fill="#087f5b">파지점 추정 노드</text>
+        <text x="407" y="108" text-anchor="middle" font-size="10.5" fill="#495057">지지면 Z + local_antipodal</text>
+
+        <rect x="615" y="14" width="250" height="72" rx="10" fill="#fff4e6" stroke="#fd7e14" stroke-width="2"/>
+        <text x="740" y="42" text-anchor="middle" font-size="13" font-weight="700" fill="#0b192c">segment_action_server_node</text>
+        <text x="740" y="62" text-anchor="middle" font-size="11.5" fill="#d9480f">객체 인식·분할 서버 (SAM 2)</text>
+
+        <rect x="615" y="104" width="250" height="62" rx="10" fill="#f3f0ff" stroke="#7048e8" stroke-width="2"/>
+        <text x="740" y="131" text-anchor="middle" font-size="13" font-weight="700" fill="#0b192c">cobot2_task_executor</text>
+        <text x="740" y="150" text-anchor="middle" font-size="11.5" fill="#5f3dc4">웨이포인트 계획·IK·실행</text>
+
+        <rect x="950" y="104" width="215" height="62" rx="10" fill="#f1f3f5" stroke="#495057" stroke-width="2"/>
+        <text x="1057" y="131" text-anchor="middle" font-size="13" font-weight="700" fill="#0b192c">M0609 / RG2 Driver</text>
+        <text x="1057" y="150" text-anchor="middle" font-size="11.5" fill="#495057">dsr_controller2 / onrobot</text>
+
+        <line x1="200" y1="68" x2="283" y2="68" stroke="#1b3a57" stroke-width="1.8" marker-end="url(#arr)"/>
+        <text x="241" y="60" text-anchor="middle" font-size="10" fill="#1b3a57">EstimateGrasp(u,v)</text>
+        <line x1="285" y1="102" x2="202" y2="102" stroke="#1b3a57" stroke-width="1.5" stroke-dasharray="4,3" marker-end="url(#arr)"/>
+        <text x="241" y="118" text-anchor="middle" font-size="10" fill="#59636e">GraspTarget (표시용)</text>
+
+        <line x1="530" y1="44" x2="613" y2="44" stroke="#1b3a57" stroke-width="1.8" marker-end="url(#arr)"/>
+        <text x="571" y="36" text-anchor="middle" font-size="9.5" fill="#1b3a57">RGB-D 스냅샷</text>
+        <line x1="615" y1="64" x2="532" y2="64" stroke="#d9480f" stroke-width="1.8" marker-end="url(#arr)"/>
+        <text x="571" y="80" text-anchor="middle" font-size="9.5" fill="#d9480f">mask + target_cloud</text>
+
+        <line x1="530" y1="122" x2="613" y2="122" stroke="#1b3a57" stroke-width="1.8" marker-end="url(#arr)"/>
+        <text x="571" y="114" text-anchor="middle" font-size="9.5" fill="#1b3a57">primary_target</text>
+
+        <line x1="865" y1="135" x2="948" y2="135" stroke="#1b3a57" stroke-width="1.8" marker-end="url(#arr)"/>
+        <text x="906" y="128" text-anchor="middle" font-size="10" fill="#1b3a57">ArmStep / GripStep</text>
+      </svg>
+    </div>
+    <div class="note"><strong>목표 지점 분리:</strong> 2차 배치/목표 지점(우클릭·<code>dest</code> 모드)은 <code>SegmentAtPixel</code>을 거치지 않고 <code>/cobot2/query_point_3d</code> 단일 픽셀 역투영으로 바로 등록됩니다.</div>
+  </section>
+
+  <!-- Step 1 -->
+  <section id="step1" class="card">
+    <h2>Step 1. 객체 분할 및 3D 점군 역투영 (<code>SegmentAtPixel.action</code>) <span class="src-tag">실기 MCAP</span></h2>
+    <p>클릭한 픽셀 <code>(u, v)</code>와 <strong>그 시점의 RGB · <code>16UC1</code> Depth(2 B/px, <code>32FC1</code> 대비 전송량 50% 절감) · <code>CameraInfo</code> 스냅샷</strong>을 Action Goal로 GPU 서버에 전송합니다. <code>SAM 2</code>가 2D 마스크를 생성하면 핀홀 카메라 모델로 3D 점군을 역투영해 <code>base_link</code>로 변환합니다.</p>
+    <div class="formula">x_cam = (u - c_x) · z / f_x,   y_cam = (v - c_y) · z / f_y,   z_cam = depth(u, v) [m]
+p_base = R_base_cam · p_cam + t_base_cam   (tf2 Hand-Eye 보정 결과 적용)</div>
+    <div class="pair">
+      <figure><img src="assets/step1_01_banana_on_box_rgb.png" alt="바나나 RGB"><figcaption><code>01_banana_on_box</code> 개별 RGB + 클릭 <code>(u, v)</code> + ROI.</figcaption></figure>
+      <figure><img src="assets/step1_01_banana_on_box_depth.png" alt="바나나 Depth"><figcaption><code>01_banana_on_box</code> 개별 정렬 깊이맵(mm). 반투명 뚜껑 중앙·가장자리 NaN/노이즈 확인.</figcaption></figure>
+    </div>
+    <div class="pair">
+      <figure><img src="assets/step1_02_marker_on_floor_rgb.png" alt="보드마카 RGB"><figcaption><code>02_marker_on_floor</code> 개별 RGB + 클릭 <code>(u, v)</code> + ROI.</figcaption></figure>
+      <figure><img src="assets/step1_02_marker_on_floor_depth.png" alt="보드마카 Depth"><figcaption><code>02_marker_on_floor</code> 개별 정렬 깊이맵(mm). 불투명 바닥이 균일함.</figcaption></figure>
+    </div>
+    <figure style="max-width: 980px; margin: 16px auto 0;">
+      <img src="assets/step1_01_banana_3d_cloud.gif" alt="바나나 3D 점군 회전 GIF">
+      <figcaption><strong>회전 3D 점군 GIF (±30°, 60° 스윕, <code>01_banana_on_box</code>):</strong> <strong>노란색</strong> = 바나나 본체(<code>Z ≥ 94 mm</code>), <strong>주황색</strong> = 반투명 박스 뚜껑 프레임(<code>~82 mm</code>), <strong>회색</strong> = 뚜껑을 투과해 잡힌 하부/배경 노이즈(<code>&lt; 72 mm</code>).</figcaption>
+    </figure>
+  </section>
+
+  <!-- Step 2 -->
+  <section id="step2" class="card">
+    <h2>Step 2. 로컬 지지면 높이 추정 (<code>estimate_local_support_z_m</code>) <span class="src-tag">실기 MCAP · 오프라인 재생</span></h2>
+    <p>기존 계산식은 <code>H = 물체 윗면 Z − 전역 바닥 Z(3.6 mm)</code>로 고정되어 있어, 박스 위에 놓인 바나나의 높이가 <code>116.0 mm</code>로 부풀고 <code>grip_z</code>가 박스 뚜껑 속으로 파고드는 문제가 있었습니다. 아래는 <strong>각 케이스의 왼쪽 사진에 찍힌 주변 링 점들의 높이(Z) 분포가 오른쪽 히스토그램</strong>입니다.</p>
+    <div class="guide-grid">
+      <div class="guide-item"><strong>① 흰 사각형(AABB) &amp; 바깥 링</strong><br>현재 구현은 세그멘테이션 외곽선이 아니라 <strong>물체 점군을 감싸는 XY 직사각형(흰 상자) 바깥 15~65 mm 띠</strong>를 링으로 사용합니다.</div>
+      <div class="guide-item"><strong>② 높이↔색상 1:1 대응</strong><br>왼쪽 사진 점의 색깔과 오른쪽 히스토그램 막대 색깔이 <strong>동일한 높이(Z) 컬러맵</strong>입니다(보라/하늘=낮음, 연두/주황=중간, 빨강=높음).</div>
+      <div class="guide-item"><strong>③ “6 mm 높이 구간”이란?</strong><br>높이를 <strong>6 mm 층(0~6, 6~12, 12~18 mm…)</strong>으로 잘라 각 층에 들어온 3D 점 개수를 센 것입니다. <strong>굵은 검은 테두리 막대(최빈 ±1칸)</strong>가 선택된 대표 평면입니다.</div>
+    </div>
+
+    <h3>케이스 A — <code>01_banana_on_box</code> (반투명 박스 위 물체: 주황=뚜껑 ~80 mm, 진빨강=사과·파인애플 ~100 mm)</h3>
+    <div class="pair">
+      <figure><img src="assets/step2_01_banana_on_box_support_ring.png" alt="바나나 지지면 링"><figcaption>전체 15~65 mm 링을 높이별 색상으로 표시. <strong>주황색</strong>=박스 뚜껑 테두리/프레임(<code>~80 mm</code>), <strong>짙은 빨간색</strong>=오른쪽 위 사과·파인애플(<code>~95~105 mm</code>), <strong>초록/하늘</strong>=뚜껑 아래 투과 노이즈.</figcaption></figure>
+      <figure><img src="assets/step2_01_banana_on_box_support_hist.png" alt="바나나 Z 히스토그램"><figcaption>같은 높이 색의 <code>6 mm</code> 층 분포(<code>n=1,617</code>). 사과·파인애플(진빨강 막대)과 하부 노이즈(초록 막대) 사이에서 실제 박스 뚜껑인 <strong>주황색 막대(<code>79.8 mm, 59.2%</code>)</strong>가 최빈 평면으로 선택되어 <strong><code>support_z=79.9 mm, H=37.1 mm</code></strong> 산출.</figcaption></figure>
+    </div>
+
+    <h3>케이스 B — <code>02_marker_on_floor</code> (불투명 바닥 단독 물체)</h3>
+    <div class="pair">
+      <figure><img src="assets/step2_02_marker_on_floor_support_ring.png" alt="마카 지지면 링"><figcaption>실제 마카 AABB(흰 사각형) 바깥 전체에 균일한 바닥 평면이 형성됨.</figcaption></figure>
+      <figure><img src="assets/step2_02_marker_on_floor_support_hist.png" alt="마카 Z 히스토그램"><figcaption>모든 점(<code>n=10,122</code>)이 <code>0~10 mm</code> 바닥 구간에 집중되어 <code>floor_z=3.6 mm</code>를 그대로 유지(회귀 없음).</figcaption></figure>
+    </div>
+
+    <h3>케이스 C — <code>04_hammer_next_to_driver</code> (인접 마카·수박 모형이 링에 걸치는 바닥 물체)</h3>
+    <div class="pair">
+      <figure><img src="assets/step2_04_hammer_next_to_driver_support_ring.png" alt="망치 지지면 링"><figcaption>위쪽 검은 마카 끝·아래쪽 수박 가장자리가 <strong>주황/빨강(<code>12~20 mm</code>)</strong>으로, 나머지 넓은 바닥이 <strong>하늘/연두(<code>0~10 mm</code>)</strong>로 구분됨.</figcaption></figure>
+      <figure><img src="assets/step2_04_hammer_next_to_driver_support_hist.png" alt="망치 Z 히스토그램"><figcaption>마카·수박(주황/빨강 막대)은 개수가 적어 무시되고, 하늘/연두 바닥 봉우리(<code>n=13,167</code>)가 압도적으로 선택되어 <code>3.6 mm</code> 유지.</figcaption></figure>
+    </div>
+  </section>
+
+  <!-- Step 3 -->
+  <section id="step3" class="card">
+    <h2>Step 3. 국소 대향 파지점 및 Yaw 탐색 (실물 RGB ↔ <code>distanceTransform</code> ↔ 점수 분해) <span class="src-tag">실기 MCAP · 오프라인 재생</span></h2>
+    <p>모든 케이스를 <strong>실제 3D 물체 실루엣</strong>(원형 근사 없음)으로 재추출해, 같은 영역의 <strong>RGB 확대 이미지 | <code>distanceTransform</code> 내부 거리 히트맵 | 상위 5개 후보 100점 분해 막대</strong>를 1:1로 나란히 배치했습니다. <code>distanceTransform</code>에서 밝을수록 물체 경계에서 먼 두꺼운 중심부입니다.</p>
+
+    <h3><code>01_banana_on_box</code> — 곡면 물체: <code>pca_global</code>(×)이 몸체 밖 빈 공간으로 이탈하는 모습</h3>
+    <div class="trio-step3">
+      <figure><img src="assets/step3_01_banana_on_box_rgb_crop.png" alt="바나나 RGB 확대"><figcaption>동일 영역 실물 RGB + 3D 마스크(노랑) + 최종 파지축.</figcaption></figure>
+      <figure><img src="assets/step3_01_banana_on_box_dt_candidates.png" alt="바나나 DT"><figcaption>굽은 중심 능선(<code>ridge_0..5</code>)을 따라 후보가 배치됨. <code>pca_global</code>(초록 ×)은 오목한 위쪽 빈 공간에 위치함.</figcaption></figure>
+      <figure><img src="assets/step3_01_banana_on_box_scores.png" alt="바나나 점수"><figcaption>평가 <code>105</code>개 중 <code>86</code>개 통과(폭 탈락 <code>17</code>, 회랑 탈락 <code>2</code>).</figcaption></figure>
+    </div>
+
+    <h3><code>02_marker_on_floor</code> — 세장형 물체: 실제 보드마카 실루엣 &amp; 수직 절단</h3>
+    <div class="trio-step3">
+      <figure><img src="assets/step3_02_marker_on_floor_rgb_crop.png" alt="마카 RGB 확대"><figcaption>동일 영역 실물 RGB + 실제 3D 마스크(<code>13,898 pts</code>).</figcaption></figure>
+      <figure><img src="assets/step3_02_marker_on_floor_dt_candidates.png" alt="마카 DT"><figcaption>마카 몸통을 따라 <code>ridge_3 → dt_center → ridge_0 → ridge_1 → ridge_2</code>가 일렬 배치되고 허리를 가로질러 파지축 선정.</figcaption></figure>
+      <figure><img src="assets/step3_02_marker_on_floor_scores.png" alt="마카 점수"><figcaption>평가 <code>79</code>개 중 <code>62</code>개 통과(최고 <code>95.5점</code>, <code>W=24.1 mm, yaw=+15°</code>).</figcaption></figure>
+    </div>
+
+    <h3><code>03_orange_on_floor_handover</code> — 구형 물체: 전 방향 대칭 파지</h3>
+    <div class="trio-step3">
+      <figure><img src="assets/step3_03_orange_on_floor_handover_rgb_crop.png" alt="오렌지 RGB 확대"><figcaption>동일 영역 실물 RGB + 실제 3D 마스크(<code>21,347 pts</code>, <code>W=71.6 mm</code> vs 실측 <code>75.0 mm</code>).</figcaption></figure>
+      <figure><img src="assets/step3_03_orange_on_floor_handover_dt_candidates.png" alt="오렌지 DT"><figcaption>구형 물체라 모든 방향이 대칭에 가까워 중심(<code>dt_center</code> / <code>pca_global</code>) 부근에 후보가 집중됨.</figcaption></figure>
+      <figure><img src="assets/step3_03_orange_on_floor_handover_scores.png" alt="오렌지 점수"><figcaption>평가 <code>79</code>개 중 <code>78</code>개 통과(최고 <code>88.1점</code>).</figcaption></figure>
+    </div>
+  </section>
+
+  <!-- Step 4 -->
+  <section id="step4" class="card">
+    <h2>Step 4. 5-웨이포인트 계획 vs 실기 50 Hz RT 궤적 <span class="src-tag sim">Gazebo zones.yaml</span> <span class="src-tag">실기 MCAP</span></h2>
+    <p><code>PICK</code> 1회는 충돌과 손목 회전 사고를 막기 위한 <strong>5개 경유 포즈(웨이포인트)</strong>로 분할 실행됩니다. 아래 두 애니메이션 GIF를 나란히 비교하면, <strong>계획된 5단계 웨이포인트(왼쪽)</strong>와 <strong>실기 M0609의 50 Hz <code>actual_tcp_position</code> 실행 궤적(오른쪽)</strong>이 동일한 패턴을 따르는 것을 확인할 수 있습니다.</p>
+
+    <h3>① 계획 5-웨이포인트 원리 GIF (좌) ↔ 실기 50 Hz RT 3D 궤적 GIF (우)</h3>
+    <div class="pair">
+      <figure>
+        <img src="assets/step4_waypoints_anim.gif" alt="계획 5-웨이포인트 애니메이션 GIF">
+        <figcaption><strong>계획 궤적 (Gazebo <code>zones.yaml</code> 기준):</strong> <code>START(Z=210) → 1. pick_up → 2. pick_over → 3. pick_above(pre_open) → 4. pick_descend → 5. pick_lift</code>와 그리퍼 개방 폭 변화.</figcaption>
+      </figure>
+      <figure>
+        <img src="assets/step4_real_tcp_anim_02_marker.gif" alt="실기 50 Hz RT 3D 궤적 애니메이션 GIF">
+        <figcaption><strong>실기 50 Hz RT 궤적 (<code>02_marker_on_floor</code>):</strong> 실제 로봇이 <code>APPROACH → DESCEND → GRASP → LIFT → TRANSPORT → DELIVER → RELEASE → RETREAT</code>를 수행한 3D 이동 경로.</figcaption>
+      </figure>
+    </div>
+
+    <h3>② 실기 3D 궤적 그래프 ↔ 손목 D435i ↔ 외부 Decxin (3개 개별 파일 · 동일 타임스탬프 동기 재생)</h3>
+    <p>모든 이미지·GIF는 <strong>합치지 않고 각각 개별 파일</strong>로 저장했으며, 동일한 MCAP 시각 배열(<code>48 프레임, 6 fps</code>)로 생성해 브라우저에서 나란히 동기 재생됩니다. 재생 시점이 어긋나면 각 행의 <code>동기 처음부터 재생</code> 버튼을 누르세요.</p>
+
+    <div class="row-head">
+      <h4><code>02_marker_on_floor</code> — 활성 구간 <code>10.5~55.6 s (45.1 s)</code></h4>
+      <button class="sync-btn" type="button" onclick="resyncRow('sync-marker')">동기 처음부터 재생</button>
+    </div>
+    <div id="sync-marker" class="triple">
+      <figure><img class="sync-gif" data-src="assets/sync_02_marker_tcp3d.gif" src="assets/sync_02_marker_tcp3d.gif" alt="마카 3D TCP 동기 GIF"><figcaption><strong>개별 파일 1:</strong> 실기 50 Hz <code>actual_tcp_position</code> 3D 궤적.</figcaption></figure>
+      <figure><img class="sync-gif" data-src="assets/sync_02_marker_d435i.gif" src="assets/sync_02_marker_d435i.gif" alt="마카 D435i 동기 GIF"><figcaption><strong>개별 파일 2:</strong> 손목 D435i 파지 오버레이 영상.</figcaption></figure>
+      <figure><img class="sync-gif" data-src="assets/sync_02_marker_decxin.gif" src="assets/sync_02_marker_decxin.gif" alt="마카 Decxin 동기 GIF"><figcaption><strong>개별 파일 3:</strong> 외부 Decxin 왼쪽 시점 실제 로봇 움직임.</figcaption></figure>
+    </div>
+
+    <div class="row-head">
+      <h4><code>03_orange_on_floor_handover</code> — 활성 구간 <code>22.3~70.4 s (48.1 s)</code></h4>
+      <button class="sync-btn" type="button" onclick="resyncRow('sync-orange')">동기 처음부터 재생</button>
+    </div>
+    <div id="sync-orange" class="triple">
+      <figure><img class="sync-gif" data-src="assets/sync_03_orange_tcp3d.gif" src="assets/sync_03_orange_tcp3d.gif" alt="오렌지 3D TCP 동기 GIF"><figcaption><strong>개별 파일 1:</strong> 실기 50 Hz <code>actual_tcp_position</code> 3D 궤적 (<code>HANDOVER</code> 상승 포함).</figcaption></figure>
+      <figure><img class="sync-gif" data-src="assets/sync_03_orange_d435i.gif" src="assets/sync_03_orange_d435i.gif" alt="오렌지 D435i 동기 GIF"><figcaption><strong>개별 파일 2:</strong> 손목 D435i 파지 오버레이 영상.</figcaption></figure>
+      <figure><img class="sync-gif" data-src="assets/sync_03_orange_decxin.gif" src="assets/sync_03_orange_decxin.gif" alt="오렌지 Decxin 동기 GIF"><figcaption><strong>개별 파일 3:</strong> 외부 Decxin 왼쪽 시점 실제 로봇 움직임.</figcaption></figure>
+    </div>
+
+    <h3>③ 실기 3D 궤적 정적 참고도 (고해상도 전체 경로)</h3>
+    <div class="pair">
+      <figure><img src="assets/step4_real_tcp_traj_02_marker_on_floor.png" alt="실기 마카 정적 3D 궤적"><figcaption><code>02_marker_on_floor</code> — <code>3,469</code> 샘플, <code>69.4 s</code>.</figcaption></figure>
+      <figure><img src="assets/step4_real_tcp_traj_03_orange_on_floor_handover.png" alt="실기 오렌지 정적 3D 궤적"><figcaption><code>03_orange_on_floor_handover</code> — <code>3,645</code> 샘플, <code>72.9 s</code>.</figcaption></figure>
+    </div>
+
+    <h3>④ 계획 5-웨이포인트 다중 시점 참고도 (등각 · 측면 · 평면)</h3>
+    <div class="triple">
+      <figure><img src="assets/step4_waypoints_iso.png" alt="5-웨이포인트 3D 등각도"><figcaption>3D 등각도 — 5개 경유 포즈 전체 구조.</figcaption></figure>
+      <figure><img src="assets/step4_waypoints_side.png" alt="5-웨이포인트 측면도"><figcaption>측면도(X-Z) — <code>pick_up</code> 수직 상승, <code>pre_open</code> 상공 여유, 저속 하강.</figcaption></figure>
+      <figure><img src="assets/step4_waypoints_top.png" alt="5-웨이포인트 평면도"><figcaption>평면도(X-Y) — 수평 이동과 <code>yaw=15°</code> 정렬 축.</figcaption></figure>
+    </div>
+  </section>
+
+  <!-- Step 5 -->
+  <section id="step5" class="card">
+    <h2>Step 5. 다음 단계 설계 예고: 6-DoF 일반화 및 확률적 DL/RL 확장</h2>
+    <table>
+      <thead><tr><th>구성 요소</th><th>현재 4-DoF (본 리포트 범위)</th><th>향후 6-DoF / DL·RL 확장 방향</th></tr></thead>
+      <tbody>
+        <tr><td>기준 좌표계</td><td>월드 <code>Z</code>축 고정 (<code>floor_z</code>, <code>support_z</code>, <code>grip_z</code>)</td><td>후보 접근축 <code>u_appr</code> 기준 TCP 로컬 깊이·여유 거리(<code>grip_dist</code>)로 통합</td></tr>
+        <tr><td>지지면 추정</td><td>XY AABB 링 최빈값 (이웃 사과 등 근접 물체 간섭 여지 확인)</td><td>3D ROI 평면 피팅(RANSAC) 또는 하단 우세 평면 + 7-링크 URDF 충돌 검사</td></tr>
+        <tr><td>후보 생성</td><td><code>distanceTransform</code> 내부 앵커 × 12 Yaw (수직 하향)</td><td>앵커 × <code>tilt × azimuth × yaw</code> 다중 6-DoF 후보 샘플링</td></tr>
+        <tr><td>후보 선택</td><td>수작업 100점 가중치(<code>30/30/20/10/10</code>) 결정적 <code>argmax</code></td><td>Isaac Sim 병렬 환경에서 <strong>Softmax 확률 샘플링 + 시행착오 보상(성공/충돌/슬립)</strong> 학습 후 <code>grasp_selector.py</code>의 기존 <code>ai_quality_fn</code> 훅으로 연결</td></tr>
+      </tbody>
+    </table>
+    <div class="note"><strong>안전 경계:</strong> 확률적 탐색(시행착오)은 Isaac Sim 시뮬레이션에서 수행하고, 실기 실행 시에는 항상 3D 충돌 필터와 IK 사전 검사·외력 비상 정지(Fail-Hold) 가드를 유지합니다.</div>
+  </section>
+
+  <footer>cobot2 Technical Pipeline Report · Generated from verified repository code, Gazebo configs (<code>zones.yaml</code>), and lab MCAP recordings (<code>baseline_before_6dof</code>).</footer>
+</div>
+<script>
+function resyncRow(rowId) {
+  const row = document.getElementById(rowId);
+  if (!row) return;
+  const ts = Date.now();
+  row.querySelectorAll('img.sync-gif').forEach(img => {
+    img.src = img.dataset.src + '?r=' + ts;
+  });
+}
+</script>
+</body>
+</html>

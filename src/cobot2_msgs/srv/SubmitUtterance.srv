@@ -1,0 +1,10 @@
+# Input port for injecting a text utterance into the headless voice node (no microphone required).
+# Note: Parsing happens inside the voice node and publishes ordered /voice/events topics as usual.
+string text
+string source                     # optional; defaults to "cli_service"
+---
+bool accepted
+uint32 utterance_id
+uint32 event_count
+string summary                    # human-readable list of emitted event kinds/canonicals
+string message

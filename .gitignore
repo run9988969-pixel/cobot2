@@ -1,0 +1,16 @@
+__pycache__/
+*.py[cod]
+*$py.class
+.pytest_cache/
+results/
+bag/
+/bag/
+build/
+install/
+log/
+.venv/
+.env
+.env.*
+*.pt
+*.pth
+*.swp

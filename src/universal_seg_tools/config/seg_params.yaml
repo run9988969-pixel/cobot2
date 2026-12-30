@@ -1,0 +1,27 @@
+seg_node:
+  ros__parameters:
+    # Input source: "topic" (live stream, latest-frame drop) or "file" (single image, cached republish)
+    input_mode: "topic"
+    image_transport: "raw" # "raw" (sensor_msgs/Image) or "compressed" (sensor_msgs/CompressedImage)
+    image_path: ""
+    file_publish_rate_hz: 1.0
+
+    # Backend: "fastsam" (FastSAM-s.pt) or "yoloe" (yoloe-11s-seg-pf.pt / yoloe-11s-seg.pt)
+    backend: "fastsam"
+    model_path: ""        # Empty = backend default cached in ~/.cache/universal_seg_tools/models
+    model_cache_dir: ""
+    device: "cpu"
+    conf: 0.35
+    iou: 0.7
+    imgsz: 640
+    retina_masks: true
+    classes: ""           # Comma-separated text prompts, e.g. "cup,bottle,person" (empty = prompt-free)
+    min_area_px: 100
+    max_instances: 100
+
+    # Output options
+    publish_overlay: true
+    overlay_alpha: 0.45
+    overlay_preview_width: 0
+    use_sensor_qos: true
+    frame_id: "camera_optical_frame"

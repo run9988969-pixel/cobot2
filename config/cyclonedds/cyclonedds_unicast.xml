@@ -1,0 +1,31 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<CycloneDDS xmlns="https://cdds.io/config"
+            xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+            xsi:schemaLocation="https://cdds.io/config https://raw.githubusercontent.com/eclipse-cyclonedds/cyclonedds/master/etc/cyclonedds.xsd">
+  <Domain id="any">
+    <General>
+      <!-- Avoid Linux kernel IP fragmentation (MTU 1500) that causes IpReasmFails on large images. -->
+      <MaxMessageSize>65500B</MaxMessageSize>
+      <FragmentSize>1400B</FragmentSize>
+      <Interfaces>
+        <!-- For multi-NIC hosts (LAN + Wi-Fi), pin name="<LAN_NIC>" explicitly. -->
+        <NetworkInterface autodetermine="true" priority="default" multicast="false"/>
+      </Interfaces>
+      <!-- Disable multicast so DDS traffic never floods M0609 (192.168.1.100) / RG2 (192.168.1.1) on a shared switch or router. -->
+      <AllowMulticast>false</AllowMulticast>
+    </General>
+    <Discovery>
+      <ParticipantIndex>auto</ParticipantIndex>
+      <MaxAutoParticipantIndex>32</MaxAutoParticipantIndex>
+      <Peers>
+        <!-- Copy this file to ~/.config/cyclonedds/cyclonedds_unicast.xml and replace with actual PC IPs (do NOT add M0609/RG2 IPs). -->
+        <Peer address="127.0.0.1"/>
+        <!-- <Peer address="192.168.1.XXX"/> -->
+      </Peers>
+    </Discovery>
+    <Internal>
+      <SocketReceiveBufferSize min="64MB"/>
+      <SocketSendBufferSize min="64MB"/>
+    </Internal>
+  </Domain>
+</CycloneDDS>

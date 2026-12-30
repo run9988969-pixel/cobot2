@@ -1,0 +1,108 @@
+{
+  "experiment": "exp01_self_filter",
+  "variant": "after_urdf_stl_mesh_tf2",
+  "padding_m": 0.008,
+  "scenarios": [
+    {
+      "scenario": "시나리오 A: 수직 접근 (Gazebo 실물리 머그컵)",
+      "filter_method": "urdf_mesh",
+      "success": true,
+      "error_code": "",
+      "gt_obj_points": 1792,
+      "gt_robot_points": 1454,
+      "obj_preserved_pct": 100.0,
+      "obj_clipped_points": 0,
+      "robot_removed_pct": 100.0,
+      "robot_leaked_into_target_points": 0,
+      "robot_leakage_pct": 0.0,
+      "center_error_xy_mm": 7.01,
+      "top_z_error_mm": 2.06,
+      "width_error_mm": 4.0,
+      "est_top_z_mm": 189.1,
+      "est_width_mm": 70.0,
+      "recommended_open_width_mm": 92.0,
+      "per_link_removed": {
+        "rg2_base_link": 204,
+        "rg2_left_outer_knuckle": 270,
+        "rg2_right_outer_knuckle": 349,
+        "rg2_left_inner_knuckle": 260,
+        "rg2_right_inner_knuckle": 150,
+        "rg2_left_inner_finger": 145,
+        "rg2_right_inner_finger": 76
+      },
+      "timings_ms": {
+        "backproject_ms": 5.75,
+        "self_filter_ms": 16.815,
+        "cluster_ms": 9.821,
+        "pca_ms": 4.972,
+        "total_ms": 38.956
+      }
+    },
+    {
+      "scenario": "시나리오 B: 돌출부 높이 과소추정 (+75 mm 빨대/캡)",
+      "filter_method": "urdf_mesh",
+      "success": true,
+      "error_code": "",
+      "gt_obj_points": 580,
+      "gt_robot_points": 630,
+      "obj_preserved_pct": 100.0,
+      "obj_clipped_points": 0,
+      "robot_removed_pct": 100.0,
+      "robot_leaked_into_target_points": 0,
+      "robot_leakage_pct": 0.0,
+      "center_error_xy_mm": 0.21,
+      "top_z_error_mm": -14.11,
+      "width_error_mm": -8.1,
+      "est_top_z_mm": 244.9,
+      "est_width_mm": 51.9,
+      "recommended_open_width_mm": 73.9,
+      "per_link_removed": {
+        "rg2_base_link": 250,
+        "rg2_left_outer_knuckle": 86,
+        "rg2_right_outer_knuckle": 92,
+        "rg2_left_inner_knuckle": 52,
+        "rg2_right_inner_knuckle": 60,
+        "rg2_left_inner_finger": 50,
+        "rg2_right_inner_finger": 40
+      },
+      "timings_ms": {
+        "self_filter_ms": 4.191,
+        "pca_ms": 3.353,
+        "total_ms": 7.989
+      }
+    },
+    {
+      "scenario": "시나리오 C: 6-DoF(6자유도) 수평 측면 접근",
+      "filter_method": "urdf_mesh",
+      "success": true,
+      "error_code": "",
+      "gt_obj_points": 480,
+      "gt_robot_points": 840,
+      "obj_preserved_pct": 100.0,
+      "obj_clipped_points": 0,
+      "robot_removed_pct": 99.09,
+      "robot_leaked_into_target_points": 0,
+      "robot_leakage_pct": 0.0,
+      "center_error_xy_mm": 0.28,
+      "top_z_error_mm": -12.33,
+      "width_error_mm": -4.5,
+      "est_top_z_mm": 236.7,
+      "est_width_mm": 51.5,
+      "recommended_open_width_mm": 73.5,
+      "per_link_removed": {
+        "rg2_base_link": 238,
+        "rg2_left_outer_knuckle": 130,
+        "rg2_right_outer_knuckle": 98,
+        "rg2_left_inner_knuckle": 93,
+        "rg2_right_inner_knuckle": 92,
+        "rg2_left_inner_finger": 54,
+        "rg2_right_inner_finger": 57
+      },
+      "timings_ms": {
+        "self_filter_ms": 4.267,
+        "pca_ms": 2.88,
+        "total_ms": 7.421
+      }
+    }
+  ]
+}

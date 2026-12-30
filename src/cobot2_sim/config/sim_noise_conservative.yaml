@@ -1,0 +1,16 @@
+# Real-to-Sim 실측 캘리브레이션 확보 전 보수적(Worst-Case) 시뮬레이션 파라미터 파일
+# 모든 물리량은 REP-103 SI 단위(m, rad, s, N)를 사용합니다.
+# ROS 2 `--params-file` 규격을 준수해 노드별 `ros__parameters` 구조만 포함합니다.
+#
+# 연동되는 URDF/월드 기준 보수적 값 (cobot2_gazebo.launch.py / build_scan_world.py):
+#   - depth_near_m: 0.28           (실기 D435i 최소 유효 거리 사각지대)
+#   - depth_noise_stddev_m: 0.005  (가우시안 깊이 노이즈 5 mm)
+#   - rg2_pad_mu: 0.75             (슬립 유발 가능 보수적 패드 마찰)
+#   - table_mu: 0.28 / object_mu: 0.65
+#   - 가상 시선 참조 오차: static_bias_deg=1.5, jitter_stddev_deg=2.5
+
+gz_ft_and_button_bridge:
+  ros__parameters:
+    ft_noise_stddev_n: 0.5          # 손목 외력 가우시안 노이즈 표준편차 (N)
+    ft_bias_n: [0.6, -0.5, 0.8]     # 영점 보정 이후 남는 잔류 바이어스 (N)
+    ft_latency_s: 0.06              # 제어/센서 계통 출력 지연 (60 ms)

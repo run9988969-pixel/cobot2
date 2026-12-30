@@ -1,0 +1,395 @@
+<!doctype html>
+<html lang="ko">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>실기 Before 베이스라인 리포트 — 원거리 1샷 수직 파지 및 SegmentAtPixel.action</title>
+  <style>
+    :root {
+      --bg: #f6f8fa;
+      --surface: #ffffff;
+      --ink: #1f2328;
+      --muted: #59636e;
+      --line: #d1d9e0;
+      --accent: #0969da;
+      --ok-bg: #dafbe1;
+      --ok-fg: #116329;
+      --fail-bg: #ffebe9;
+      --fail-fg: #cf222e;
+      --warn-bg: #fff8c5;
+      --warn-fg: #7d4e00;
+      --mono: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+      --sans: -apple-system, BlinkMacSystemFont, "Segoe UI", "Noto Sans KR", Helvetica, Arial, sans-serif;
+    }
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      background: var(--bg);
+      color: var(--ink);
+      font-family: var(--sans);
+      line-height: 1.6;
+    }
+    .wrap { max-width: 1120px; margin: 0 auto; padding: 32px 20px 64px; }
+    header {
+      background: linear-gradient(135deg, #0b192c 0%, #16324f 100%);
+      color: #f0f6fc;
+      border-radius: 14px;
+      padding: 28px 32px;
+      margin-bottom: 24px;
+      box-shadow: 0 8px 24px rgba(11, 25, 44, 0.14);
+    }
+    header h1 { margin: 0 0 8px; font-size: 1.65rem; letter-spacing: -0.02em; }
+    header p { margin: 0; color: #c9d6e3; font-size: 0.96rem; }
+    .meta { display: flex; flex-wrap: wrap; gap: 10px; margin-top: 16px; }
+    .chip {
+      font-family: var(--mono);
+      font-size: 0.78rem;
+      padding: 4px 10px;
+      border-radius: 999px;
+      background: rgba(255, 255, 255, 0.12);
+      border: 1px solid rgba(255, 255, 255, 0.22);
+      color: #ffffff;
+    }
+    .card {
+      background: var(--surface);
+      border: 1px solid var(--line);
+      border-radius: 12px;
+      padding: 22px 24px;
+      margin-bottom: 20px;
+      box-shadow: 0 1px 3px rgba(31, 35, 40, 0.04);
+    }
+    h2 {
+      margin: 0 0 14px;
+      font-size: 1.2rem;
+      padding-bottom: 8px;
+      border-bottom: 1px solid var(--line);
+      letter-spacing: -0.01em;
+    }
+    h3 { margin: 0 0 8px; font-size: 1.03rem; }
+    table { width: 100%; border-collapse: collapse; font-size: 0.88rem; }
+    th, td {
+      padding: 9px 10px;
+      border-bottom: 1px solid var(--line);
+      text-align: left;
+      vertical-align: top;
+    }
+    th { background: #f3f6f9; color: var(--muted); font-weight: 600; white-space: nowrap; }
+    td.num, th.num { text-align: right; font-variant-numeric: tabular-nums; white-space: nowrap; }
+    code {
+      font-family: var(--mono);
+      font-size: 0.84em;
+      background: #eff1f3;
+      padding: 1px 5px;
+      border-radius: 5px;
+    }
+    .badge {
+      display: inline-block;
+      padding: 2px 8px;
+      border-radius: 999px;
+      font-size: 0.76rem;
+      font-weight: 600;
+      white-space: nowrap;
+    }
+    .ok { background: var(--ok-bg); color: var(--ok-fg); }
+    .fail { background: var(--fail-bg); color: var(--fail-fg); }
+    .warn { background: var(--warn-bg); color: var(--warn-fg); }
+    .kpis {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(190px, 1fr));
+      gap: 12px;
+      margin-bottom: 20px;
+    }
+    .kpi {
+      background: var(--surface);
+      border: 1px solid var(--line);
+      border-radius: 10px;
+      padding: 14px 16px;
+    }
+    .kpi .label { font-size: 0.78rem; color: var(--muted); }
+    .kpi .val { font-size: 1.38rem; font-weight: 700; margin-top: 2px; font-variant-numeric: tabular-nums; }
+    .kpi .sub { font-size: 0.78rem; color: var(--muted); margin-top: 2px; }
+    .case-head {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      gap: 12px;
+      margin-bottom: 12px;
+      flex-wrap: wrap;
+    }
+    .media-grid {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(320px, 1fr));
+      gap: 12px;
+      margin-bottom: 12px;
+    }
+    figure {
+      margin: 0;
+      display: flex;
+      flex-direction: column;
+      background: #f6f8fa;
+      border: 1px solid var(--line);
+      border-radius: 8px;
+      overflow: hidden;
+    }
+    figure img { display: block; width: 100%; height: auto; }
+    figure.wide-gif { margin-bottom: 12px; }
+    figcaption {
+      margin-top: auto;
+      padding: 6px 10px;
+      background: #f6f8fa;
+      color: var(--muted);
+      font-size: 0.78rem;
+      border-top: 1px solid var(--line);
+    }
+    ul, ol { margin: 8px 0 0; padding-left: 20px; }
+    li { margin-bottom: 6px; }
+    .table-scroll { overflow-x: auto; }
+    footer { text-align: center; color: var(--muted); font-size: 0.8rem; margin-top: 28px; }
+    @media print {
+      body { background: #fff; }
+      header { box-shadow: none; }
+      .card { break-inside: avoid; box-shadow: none; }
+    }
+  </style>
+</head>
+<body>
+  <div class="wrap">
+    <header>
+      <h1>실기 Before 베이스라인 리포트</h1>
+      <p>원거리 1샷 수직 파지 및 정식 <code>SegmentAtPixel.action</code> (RTX 4060 SAM 2.1_b) 실측 기준선</p>
+      <div class="meta">
+        <span class="chip">date: 2026-12-30</span>
+        <span class="chip">branch: feat/robot-tasks @ 75cd5c8</span>
+        <span class="chip">cases: 4 real-HW MCAP</span>
+        <span class="chip">remote fallback: 0</span>
+      </div>
+    </header>
+
+    <section class="kpis">
+      <div class="kpi">
+        <div class="label">완주 성공 케이스</div>
+        <div class="val">3 / 4</div>
+        <div class="sub">실패: 박스 위 원거리 바나나</div>
+      </div>
+      <div class="kpi">
+        <div class="label">원통 물체 폭 정밀도 (마커)</div>
+        <div class="val">±0.4 mm</div>
+        <div class="sub">실측 17.5 mm vs 17.1~17.6 mm</div>
+      </div>
+      <div class="kpi">
+        <div class="label">구형 물체 폭 편향 (오렌지)</div>
+        <div class="val">-7.9 mm</div>
+        <div class="sub">실측 75.0 mm vs 67.1 mm (-10.5%)</div>
+      </div>
+      <div class="kpi">
+        <div class="label">2PC Action RTT (1280×720)</div>
+        <div class="val">0.211~0.235 s</div>
+        <div class="sub">16UC1 스냅샷 · 로컬 폴백 0회</div>
+      </div>
+    </section>
+
+    <section class="card">
+      <h2>1. 검증 환경 사양</h2>
+      <div class="table-scroll">
+        <table>
+          <tbody>
+            <tr><th>하드웨어</th><td>Doosan <strong>M0609</strong> + OnRobot <strong>RG2</strong> (<code>GripperDA_v2</code>, TCP Z=<code>208.8 mm</code>, 페이로드 <code>1.420 kg</code>, 고무 골무 장착) + 손목 <strong>RealSense D435i</strong> (<code>1280×720</code>) + 외부 <strong>Decxin</strong> 스테레오 카메라 (<code>2560×720</code>, <code>15 Hz</code>, <code>MJPG</code>)</td></tr>
+            <tr><th>분산 구성</th><td>제어·인식·HMI 호스트 ↔ GPU 추론 호스트 (<code>NVIDIA GeForce RTX 4060 Laptop GPU</code>, <code>8 GiB</code>) — 유선 LAN CycloneDDS <code>unicast</code> (<code>AllowMulticast=false</code>, <code>ROS_DOMAIN_ID=4</code>)</td></tr>
+            <tr><th>인식 파이프라인</th><td><code>segment_action_server_node</code> (<code>sam2.1_b.pt</code>, <code>subscribe_latest_topics=false</code>, <code>16UC1</code> 깊이 스냅샷) + <code>grasp_estimator_node</code> (<code>remote_seg</code>, <code>remote_seg_fallback_local=false</code>, <code>floor_z_m=0.0036</code>, <code>local_antipodal</code>)</td></tr>
+            <tr><th>제어 설정</th><td><code>zones_real.yaml</code> (<code>floor_z_mm=29.5</code>, <code>min_z_mm=31.0</code>, <code>enable_closed_loop_refine=false</code>, <code>travel_speed_mm_s=35.0</code>, <code>descend_speed_mm_s=15.0</code>, <code>grip_force_n=15.0</code>, <code>safety_max_force_n=20.0</code>)</td></tr>
+            <tr><th>RT / 원본 데이터</th><td><code>dsr_controller2.yaml</code> 5ch (<code>50 Hz</code>) · <code>bag/baseline_before_6dof/{01..04}</code> (로컬 미추적, 합계 약 <code>3.4 GiB</code>)</td></tr>
+          </tbody>
+        </table>
+      </div>
+    </section>
+
+    <section class="card">
+      <h2>2. 정량 결과 요약 (Before)</h2>
+      <div class="table-scroll">
+        <table>
+          <thead>
+            <tr>
+              <th>케이스</th>
+              <th class="num">길이</th>
+              <th class="num">실측 폭</th>
+              <th class="num">추정 폭</th>
+              <th class="num">추정 H</th>
+              <th><code>base</code> 좌표 (mm)</th>
+              <th class="num">수평 반경 r</th>
+              <th class="num">최대 외력</th>
+              <th>결과</th>
+            </tr>
+          </thead>
+          <tbody>
+            <tr>
+              <td><code>01_banana_on_box</code></td>
+              <td class="num">51.8 s</td>
+              <td class="num">—</td>
+              <td class="num">16.6 mm</td>
+              <td class="num"><strong>116.0 mm</strong></td>
+              <td><code>[474.4, 429.5, 119.6]</code></td>
+              <td class="num"><strong>639.9 mm</strong></td>
+              <td class="num">5.63 N</td>
+              <td><span class="badge fail">실패 · APPROACH 중단</span></td>
+            </tr>
+            <tr>
+              <td><code>02_marker_on_floor</code></td>
+              <td class="num">69.4 s</td>
+              <td class="num">17.5 mm</td>
+              <td class="num"><strong>17.1~17.6 mm</strong></td>
+              <td class="num">16.3~16.4 mm</td>
+              <td><code>[467.2, 110.7, 19.9]</code></td>
+              <td class="num">480.1 mm</td>
+              <td class="num">13.60 N</td>
+              <td><span class="badge ok">완주 · RELEASE</span></td>
+            </tr>
+            <tr>
+              <td><code>03_orange_on_floor_handover</code></td>
+              <td class="num">72.9 s</td>
+              <td class="num">75.0 mm</td>
+              <td class="num">6.0 / <strong>67.1 mm</strong></td>
+              <td class="num">55.4 mm</td>
+              <td><code>[296.1, 62.8, 59.0]</code></td>
+              <td class="num">302.7 mm</td>
+              <td class="num">17.12 N</td>
+              <td><span class="badge ok">완주 · RELEASE</span></td>
+            </tr>
+            <tr>
+              <td><code>04_hammer_next_to_driver</code></td>
+              <td class="num">77.9 s</td>
+              <td class="num">—</td>
+              <td class="num">15.5~17.2 / 26.0~26.9 mm</td>
+              <td class="num">24.1~28.2 mm</td>
+              <td><code>[466.8, 84.0, 30.8]</code></td>
+              <td class="num">459.2~557.5 mm</td>
+              <td class="num"><span class="badge warn">20.55 N</span></td>
+              <td><span class="badge ok">완주 · RELEASE</span></td>
+            </tr>
+          </tbody>
+        </table>
+      </div>
+    </section>
+
+    <section class="card">
+      <div class="case-head">
+        <h3>3.1 <code>01_banana_on_box</code> — 박스 위 원거리 대상</h3>
+        <span class="badge fail">APPROACH 중단 → IDLE</span>
+      </div>
+      <div class="media-grid">
+        <figure>
+          <img src="assets/01_banana_on_box_overlay.png" alt="01_banana_on_box overlay">
+          <figcaption>D435i 파지 오버레이 (1280×720 원본) — Yaw=-79°, W=16.6 mm, H=116.0 mm</figcaption>
+        </figure>
+        <figure>
+          <img src="assets/01_banana_on_box_ext_target.png" alt="01_banana_on_box external view">
+          <figcaption>Decxin 외부 시점 (타깃 시점 원본) — 박스 위 바나나 거리 및 자세</figcaption>
+        </figure>
+      </div>
+      <figure class="wide-gif">
+        <img src="assets/01_banana_on_box_sync.gif" alt="01_banana_on_box sync gif">
+        <figcaption>동기 시퀀스 GIF (좌: D435i 오버레이 / 우: Decxin 외부 시점, 전체 폭)</figcaption>
+      </figure>
+      <p>파지 위치·회전은 바나나 중앙에 정합되었으나 <code>r=639.9 mm</code> 원거리 수직 하향 자세(<code>Ry=180°</code>)의 관절/IK 한계로 <code>APPROACH</code>에서 정지했다. 또한 단일 <code>floor_z_m=0.0036</code> 차감으로 인해 수납박스 위 물체 높이가 <code>H=116.0 mm</code>로 과대 계산되었다.</p>
+    </section>
+
+    <section class="card">
+      <div class="case-head">
+        <h3>3.2 <code>02_marker_on_floor</code> — 바닥 보드마커 기준선</h3>
+        <span class="badge ok">완주 · 오차 ±0.4 mm</span>
+      </div>
+      <div class="media-grid">
+        <figure>
+          <img src="assets/02_marker_on_floor_overlay.png" alt="02_marker_on_floor overlay">
+          <figcaption>D435i 파지 오버레이 — 실측 17.5 mm vs 추정 17.1~17.6 mm (DEST 스냅 결함 관측)</figcaption>
+        </figure>
+        <figure>
+          <img src="assets/02_marker_on_floor_ext_target.png" alt="02_marker_on_floor external view">
+          <figcaption>Decxin 외부 시점 (타깃 시점 원본) — 바닥 보드마커 배치</figcaption>
+        </figure>
+      </div>
+      <figure class="wide-gif">
+        <img src="assets/02_marker_on_floor_sync.gif" alt="02_marker_on_floor sync gif">
+        <figcaption>동기 시퀀스 GIF — 배치 완료 후 MAX_WIDTH_MM 최대 개방 동작 확인 (전체 폭)</figcaption>
+      </figure>
+      <p>얇은 원통 물체는 측면 가림이 작아 실측 대비 <code>±0.4 mm</code>로 정밀했다. 단, HMI 좌/우클릭 모두 <code>EstimateGrasp(role="secondary", mode="click")</code>로 <code>SAM 2</code>를 호출해 <code>DEST place_spot</code>이 인접 드라이버 손잡이에 스냅되는 결함이 확인되었고, 배치 해제 시 <code>executor.py</code>의 <code>MAX_WIDTH_MM</code> 고정으로 그리퍼가 최대 개방되었다.</p>
+    </section>
+
+    <section class="card">
+      <div class="case-head">
+        <h3>3.3 <code>03_orange_on_floor_handover</code> — 바닥 오렌지</h3>
+        <span class="badge ok">완주 · 1차 잎 분리 / 2차 -7.9 mm</span>
+      </div>
+      <div class="media-grid">
+        <figure>
+          <img src="assets/03_orange_on_floor_handover_overlay.png" alt="03_orange_on_floor_handover overlay">
+          <figcaption>D435i 파지 오버레이 (2차 클릭) — 실측 75.0 mm vs 추정 67.1 mm, 최소 개방 89 mm</figcaption>
+        </figure>
+        <figure>
+          <img src="assets/03_orange_on_floor_handover_ext_target.png" alt="03_orange_on_floor_handover external view">
+          <figcaption>Decxin 외부 시점 (타깃 시점 원본) — 바닥 오렌지 위치</figcaption>
+        </figure>
+      </div>
+      <figure class="wide-gif">
+        <img src="assets/03_orange_on_floor_handover_sync.gif" alt="03_orange_on_floor_handover sync gif">
+        <figcaption>동기 시퀀스 GIF — HANDOVER 전달 및 수령 해제 시퀀스 (전체 폭)</figcaption>
+      </figure>
+      <p>1차 클릭이 잎 영역에 닿아 <code>W=6.0 mm</code>로 세부 부품만 분리되었다. 몸통 2차 클릭에서는 2.5D 자기 가림과 마스크 침식으로 <code>W=67.1 mm</code>(<code>-10.5%</code>)로 추정되었으나 양측 여유(<code>11 mm × 2</code>)가 더해져 정상 전달되었다.</p>
+    </section>
+
+    <section class="card">
+      <div class="case-head">
+        <h3>3.4 <code>04_hammer_next_to_driver</code> — 인접 공구</h3>
+        <span class="badge ok">완주 · peak 20.55 N</span>
+      </div>
+      <div class="media-grid">
+        <figure>
+          <img src="assets/04_hammer_next_to_driver_overlay.png" alt="04_hammer_next_to_driver overlay">
+          <figcaption>D435i 파지 오버레이 — 드라이버와 맞닿은 해머 자루 분리 (W=15.5~17.2 mm)</figcaption>
+        </figure>
+        <figure>
+          <img src="assets/04_hammer_next_to_driver_ext_target.png" alt="04_hammer_next_to_driver external view">
+          <figcaption>Decxin 외부 시점 (타깃 시점 원본) — 인접 공구 배치</figcaption>
+        </figure>
+      </div>
+      <figure class="wide-gif">
+        <img src="assets/04_hammer_next_to_driver_sync.gif" alt="04_hammer_next_to_driver sync gif">
+        <figcaption>동기 시퀀스 GIF — 인접 공구 간섭 없는 파지·이송·해제 (전체 폭)</figcaption>
+      </figure>
+      <p>해머 손잡이 끝이 드라이버와 맞닿아 있었으나 <code>SAM 2</code> + <code>local_antipodal</code>이 자루와 헤드(<code>26.0~26.9 mm</code>)를 안정적으로 분리해 전체 태스크를 완주했다. 최대 외력 <code>20.55 N</code>은 안전 상한(<code>20.0 N</code>) 경계에 근접했다.</p>
+    </section>
+
+    <section class="card">
+      <h2>4. 확인된 구조적 한계 (6건)</h2>
+      <ol>
+        <li><strong>원거리 수직 고정 IK 한계</strong>: <code>lookout</code> 1샷 추정 후 수직 하향(<code>Ry=180°</code>)만 시도해 <code>r ≈ 640 mm</code> 이상에서 <code>SHORT_STOP</code> 발생.</li>
+        <li><strong>단일 전역 바닥 가정</strong>: 박스 등 단차 위 물체의 높이 <code>H</code>와 집기 높이 <code>Zg</code>가 과대 계산됨.</li>
+        <li><strong>구형 물체 폭 과소추정 및 세부 부품 분리</strong>: 2.5D 자기 가림으로 오렌지 폭이 <code>-10.5%</code> 작고, 1점 클릭이 잎에 걸리면 <code>6.0 mm</code> 마스크 반환.</li>
+        <li><strong>배치 지점(<code>secondary</code>) 클릭 경로 결합</strong>: 좌/우클릭 모두 <code>SAM 2</code>를 호출해 빈 바닥 배치 지점이 주변 물체로 튐.</li>
+        <li><strong>해제 시 과도 개방</strong>: <code>executor.py</code>의 <code>release</code>/<code>missed_reopen</code>/<code>recover_release</code>가 <code>MAX_WIDTH_MM</code> 고정.</li>
+        <li><strong>HMI <code>원격 Seg</code> 탭 미연결</strong>: 단발성 <code>SegmentAtPixel.action</code> 응답 마스크를 <code>/seg/overlay/compressed</code>로 발행하지 않아 탭이 비어 있음.</li>
+      </ol>
+    </section>
+
+    <section class="card">
+      <h2>5. 단계별 후속 개선 계획</h2>
+      <div class="table-scroll">
+        <table>
+          <thead>
+            <tr><th>단계</th><th>변경 범위</th><th>검증 목표</th></tr>
+          </thead>
+          <tbody>
+            <tr><td><strong>Phase 1</strong></td><td>HMI <code>secondary</code> 클릭을 <code>/cobot2/query_point_3d</code>로 분리 · 클릭 마스크 <code>/seg/overlay/compressed</code> 발행 · 국소 지지면 기반 <code>H</code> · <code>release</code> 개방 폭 제한 · <code>/motion/ikin</code> 사전 체크</td><td><code>place_spot</code> 오프셋 0 px, 박스 위 <code>H</code> 정상화</td></tr>
+            <tr><td><strong>Phase 2</strong></td><td><code>tilt × azimuth × yaw</code> 다중 후보 6-DoF 샘플링 + 7-link RG2 URDF 지지면 충돌 필터 + <code>/motion/ikin</code> 필터</td><td>지지면 충돌 0건, 원거리 대상 후보 통과율 향상</td></tr>
+            <tr><td><strong>Phase 3</strong></td><td><code>Coarse → Look-at Viewpoint (30~40 cm) → 광축 기준 Fine 재측정 → TOOL Z 직진 접근</code> + <code>local_antipodal</code> 투영 평면 일반화</td><td><code>01_banana_on_box</code> 완주, <code>03_orange</code> 폭 오차 축소</td></tr>
+            <tr><td><strong>Phase 4</strong></td><td>2026-12-30 수집 5종 Real-to-Sim 데이터·<code>T_tcp_cam</code>·4종 RGB-D 스냅샷을 <code>Isaac Sim</code>에 반영 후 DL/RL 비교</td><td>하드 가드 유지 상태에서 성공률 개선</td></tr>
+          </tbody>
+        </table>
+      </div>
+    </section>
+
+    <footer>
+      cobot2 Experiment Report · Offline Self-Contained HTML · Assets: <code>assets/</code> (GIF 최적화: 13.3 MB → 5.6 MB, -57%)
+    </footer>
+  </div>
+</body>
+</html>

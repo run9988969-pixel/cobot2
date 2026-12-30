@@ -1,0 +1,9 @@
+# Gazebo 에뮬레이터(mode:=virtual) 전용 오버라이드
+# 실기용 dsr_controller2.yaml(use_rt_topic_pub: true)은 그대로 유지하되,
+# virtual 에뮬레이터에서는 RT 채널 미연결로 0값 가짜 토픽(/rt_topic/robot_state=0 등)이
+# 50 Hz로 발행되는 문제를 막기 위해 dsr_controller2 측 RT 토픽 발행만 끕니다.
+# (물리 손목 외력 /rt_topic/external_tcp_force는 gz_ft_and_button_bridge가 계속 발행합니다.)
+/**:
+  dsr_controller2:
+    ros__parameters:
+      use_rt_topic_pub: false

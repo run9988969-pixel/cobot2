@@ -1,0 +1,51 @@
+{
+  "experiment": "exp02_depth_edge_cc",
+  "variant": "before_2d_binary_cc",
+  "scenarios": [
+    {
+      "scenario": "시나리오 A: 주황 약통 클릭 시 뒤쪽 스위치 패널 겹침",
+      "method": "2d_binary_cc",
+      "grasp_ok": true,
+      "selected_points": 14354,
+      "true_target_points": 6668,
+      "background_bleed_points": 7686,
+      "target_purity_pct": 46.45,
+      "background_bleed_pct": 53.55,
+      "center_error_xy_mm": 34.71,
+      "est_width_mm": 66.4,
+      "gt_width_mm": 44.0,
+      "width_error_mm": 22.4,
+      "cc_time_ms": 294.466
+    },
+    {
+      "scenario": "시나리오 B: 사선 시야 — 앞쪽 컵과 뒤쪽 큰 상자 겹침",
+      "method": "2d_binary_cc",
+      "grasp_ok": true,
+      "selected_points": 38722,
+      "true_target_points": 11597,
+      "background_bleed_points": 27125,
+      "target_purity_pct": 29.95,
+      "background_bleed_pct": 70.05,
+      "center_error_xy_mm": 24.39,
+      "est_width_mm": 120.9,
+      "gt_width_mm": 56.0,
+      "width_error_mm": 64.9,
+      "cc_time_ms": 4.091
+    },
+    {
+      "scenario": "시나리오 C: 길고 낮은 리모컨 (과분할·경계 손실 0% 검증)",
+      "method": "2d_binary_cc",
+      "grasp_ok": true,
+      "selected_points": 14307,
+      "true_target_points": 14307,
+      "background_bleed_points": 0,
+      "target_purity_pct": 100.0,
+      "background_bleed_pct": 0.0,
+      "center_error_xy_mm": 0.0,
+      "est_width_mm": 46.6,
+      "gt_width_mm": 44.0,
+      "width_error_mm": 2.6,
+      "cc_time_ms": 2.852
+    }
+  ]
+}

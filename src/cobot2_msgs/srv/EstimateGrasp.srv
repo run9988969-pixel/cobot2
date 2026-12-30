@@ -1,0 +1,22 @@
+# Single-shot grasp target estimation from RGB-D click, two-finger drag, manual input, remote segmentation, or clear
+string mode                       # click | drag | manual_target | remote_seg | clear
+string role                       # primary | secondary
+string label
+int32 u
+int32 v
+int32 u2
+int32 v2
+bool pin_click_center
+bool drag_defines_span
+bool has_override_width
+float64 override_width_m
+bool has_override_grasp_z
+float64 override_grasp_z_m
+bool has_override_quat
+geometry_msgs/Quaternion override_quat
+bool has_manual_target
+cobot2_msgs/GraspTarget manual_target
+---
+bool success
+string message
+cobot2_msgs/GraspTarget target

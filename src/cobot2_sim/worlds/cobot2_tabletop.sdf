@@ -1,0 +1,198 @@
+<?xml version="1.0" ?>
+<!--
+  cobot2 Gazebo Harmonic (gz sim 8) 테이블탑 가상 테스트 월드.
+  좌표는 config/zones.yaml 기준(m 단위 변환, base_link 원점 = 월드 원점 가정):
+    - 작업대 상면 Z = floor_z_mm = 0.099 m (두께 0.030 m → 중심 Z = 0.084 m)
+    - cup      : (0.380,  0.050), 지름 0.060 m, 높이 0.090 m
+    - snack    : (0.420, -0.040), 0.050 x 0.080 x 0.060 m
+    - remote   : (0.360,  0.080), 0.045 x 0.140 x 0.030 m
+    - tray     : (0.460,  0.140), 0.120 x 0.120 x 0.050 m (PLACE_ON_OBJECT용)
+    - tidy_tray: (0.410, -0.170), 4슬롯 시각 패드
+
+  단독 실행 미리보기:
+    source /opt/ros/jazzy/setup.bash
+    gz sim -r sim/gazebo/cobot2_tabletop.sdf
+-->
+<sdf version="1.9">
+  <world name="cobot2_tabletop">
+    <physics name="dart_1ms" type="dart">
+      <max_step_size>0.001</max_step_size>
+      <real_time_factor>1.0</real_time_factor>
+      <real_time_update_rate>1000</real_time_update_rate>
+    </physics>
+
+    <plugin filename="gz-sim-physics-system" name="gz::sim::systems::Physics"/>
+    <plugin filename="gz-sim-user-commands-system" name="gz::sim::systems::UserCommands"/>
+    <plugin filename="gz-sim-scene-broadcaster-system" name="gz::sim::systems::SceneBroadcaster"/>
+    <plugin filename="gz-sim-sensors-system" name="gz::sim::systems::Sensors">
+      <render_engine>ogre2</render_engine>
+    </plugin>
+    <plugin filename="gz-sim-contact-system" name="gz::sim::systems::Contact"/>
+
+    <light type="directional" name="sun">
+      <cast_shadows>true</cast_shadows>
+      <pose>0 0 4 0 0 0</pose>
+      <diffuse>0.9 0.9 0.9 1</diffuse>
+      <specular>0.2 0.2 0.2 1</specular>
+      <direction>-0.4 0.2 -0.9</direction>
+    </light>
+
+    <!-- 바닥 -->
+    <model name="ground_plane">
+      <static>true</static>
+      <link name="link">
+        <collision name="collision">
+          <geometry><plane><normal>0 0 1</normal><size>10 10</size></plane></geometry>
+        </collision>
+        <visual name="visual">
+          <geometry><plane><normal>0 0 1</normal><size>10 10</size></plane></geometry>
+          <material>
+            <ambient>0.35 0.35 0.35 1</ambient>
+            <diffuse>0.40 0.40 0.40 1</diffuse>
+          </material>
+        </visual>
+      </link>
+    </model>
+
+    <!-- 작업대 (상면 Z = 0.099 m) -->
+    <model name="work_table">
+      <static>true</static>
+      <pose>0.425 0.0 0.084 0 0 0</pose>
+      <link name="table_link">
+        <collision name="collision">
+          <geometry><box><size>0.62 0.90 0.03</size></box></geometry>
+          <surface>
+            <friction><ode><mu>0.8</mu><mu2>0.8</mu2></ode></friction>
+          </surface>
+        </collision>
+        <visual name="visual">
+          <geometry><box><size>0.62 0.90 0.03</size></box></geometry>
+          <material>
+            <ambient>0.74 0.68 0.58 1</ambient>
+            <diffuse>0.76 0.70 0.60 1</diffuse>
+          </material>
+        </visual>
+      </link>
+    </model>
+
+    <!-- 정리 트레이 영역 (시각 기준 패드) -->
+    <model name="tidy_tray_pad">
+      <static>true</static>
+      <pose>0.410 -0.170 0.101 0 0 0</pose>
+      <link name="pad_link">
+        <collision name="collision">
+          <geometry><box><size>0.21 0.21 0.004</size></box></geometry>
+        </collision>
+        <visual name="visual">
+          <geometry><box><size>0.21 0.21 0.004</size></box></geometry>
+          <material>
+            <ambient>0.45 0.30 0.75 0.85</ambient>
+            <diffuse>0.55 0.35 0.85 0.85</diffuse>
+          </material>
+        </visual>
+      </link>
+    </model>
+
+    <!-- 파지 물체 1: cup (원통, 0.25 kg) -->
+    <model name="cup">
+      <pose>0.380 0.050 0.144 0 0 0</pose>
+      <link name="cup_link">
+        <inertial>
+          <mass>0.25</mass>
+          <inertia>
+            <ixx>0.000225</ixx><iyy>0.000225</iyy><izz>0.0001125</izz>
+            <ixy>0</ixy><ixz>0</ixz><iyz>0</iyz>
+          </inertia>
+        </inertial>
+        <collision name="collision">
+          <geometry><cylinder><radius>0.030</radius><length>0.090</length></cylinder></geometry>
+          <surface>
+            <friction><ode><mu>1.0</mu><mu2>1.0</mu2></ode></friction>
+          </surface>
+        </collision>
+        <visual name="visual">
+          <geometry><cylinder><radius>0.030</radius><length>0.090</length></cylinder></geometry>
+          <material>
+            <ambient>0.90 0.70 0.15 1</ambient>
+            <diffuse>0.98 0.78 0.18 1</diffuse>
+          </material>
+        </visual>
+      </link>
+    </model>
+
+    <!-- 파지 물체 2: snack (직육면체, 0.12 kg) -->
+    <model name="snack">
+      <pose>0.420 -0.040 0.129 0 0 0</pose>
+      <link name="snack_link">
+        <inertial>
+          <mass>0.12</mass>
+          <inertia>
+            <ixx>0.00010</ixx><iyy>0.00006</iyy><izz>0.00009</izz>
+            <ixy>0</ixy><ixz>0</ixz><iyz>0</iyz>
+          </inertia>
+        </inertial>
+        <collision name="collision">
+          <geometry><box><size>0.050 0.080 0.060</size></box></geometry>
+          <surface>
+            <friction><ode><mu>0.9</mu><mu2>0.9</mu2></ode></friction>
+          </surface>
+        </collision>
+        <visual name="visual">
+          <geometry><box><size>0.050 0.080 0.060</size></box></geometry>
+          <material>
+            <ambient>0.85 0.35 0.25 1</ambient>
+            <diffuse>0.92 0.42 0.30 1</diffuse>
+          </material>
+        </visual>
+      </link>
+    </model>
+
+    <!-- 파지 물체 3: remote (직육면체, 0.15 kg) -->
+    <model name="remote">
+      <pose>0.360 0.080 0.114 0 0 -0.26</pose>
+      <link name="remote_link">
+        <inertial>
+          <mass>0.15</mass>
+          <inertia>
+            <ixx>0.000256</ixx><iyy>0.000037</iyy><izz>0.000270</izz>
+            <ixy>0</ixy><ixz>0</ixz><iyz>0</iyz>
+          </inertia>
+        </inertial>
+        <collision name="collision">
+          <geometry><box><size>0.045 0.140 0.030</size></box></geometry>
+          <surface>
+            <friction><ode><mu>0.8</mu><mu2>0.8</mu2></ode></friction>
+          </surface>
+        </collision>
+        <visual name="visual">
+          <geometry><box><size>0.045 0.140 0.030</size></box></geometry>
+          <material>
+            <ambient>0.20 0.20 0.22 1</ambient>
+            <diffuse>0.28 0.28 0.30 1</diffuse>
+          </material>
+        </visual>
+      </link>
+    </model>
+
+    <!-- 2차 배치 대상: tray (PLACE_ON_OBJECT용, 고정) -->
+    <model name="place_tray">
+      <static>true</static>
+      <pose>0.460 0.140 0.124 0 0 0</pose>
+      <link name="tray_link">
+        <collision name="collision">
+          <geometry><box><size>0.120 0.120 0.050</size></box></geometry>
+          <surface>
+            <friction><ode><mu>0.9</mu><mu2>0.9</mu2></ode></friction>
+          </surface>
+        </collision>
+        <visual name="visual">
+          <geometry><box><size>0.120 0.120 0.050</size></box></geometry>
+          <material>
+            <ambient>0.20 0.45 0.85 1</ambient>
+            <diffuse>0.25 0.55 0.95 1</diffuse>
+          </material>
+        </visual>
+      </link>
+    </model>
+  </world>
+</sdf>

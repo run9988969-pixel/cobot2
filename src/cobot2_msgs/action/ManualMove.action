@@ -1,0 +1,22 @@
+# Operator manual jog, pose/joint move, lookout return, or direct gripper action
+string command_type               # jog | move_pose | move_above_point | move_joints | jog_joint | move_gripper | lookout
+string frame_id                   # base_link (default) | tcp (RG2 gripper-centric translation & 3-axis rotation)
+float64[3] delta_xyz_m
+float64[3] delta_rpy_deg
+geometry_msgs/PoseStamped target_pose
+float64[6] target_joints_deg
+float64 above_offset_m
+float64 speed_m_s
+float64 joint_speed_deg_s
+float64 gripper_width_m
+float64 gripper_force_n
+bool force_guard
+bool ignore_bounds
+---
+bool success
+string error_code
+string message
+geometry_msgs/Pose final_tcp_pose
+---
+string stage
+string message

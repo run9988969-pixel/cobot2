@@ -1,0 +1,81 @@
+Panels:
+  - Class: rviz_common/Displays
+    Name: Displays
+    Property Tree Widget:
+      Expanded:
+        - /Global Options1
+        - /RobotModel1
+        - /SelfFilterMarkers1
+        - /SelfFilterCloud1
+      Splitter Ratio: 0.55
+    Tree Height: 700
+  - Class: rviz_common/Views
+    Name: Views
+Visualization Manager:
+  Class: ""
+  Displays:
+    - Class: rviz_default_plugins/Grid
+      Enabled: true
+      Name: Grid
+      Plane Cell Count: 16
+      Cell Size: 0.1
+    - Class: rviz_default_plugins/RobotModel
+      Description Topic:
+        Value: /robot_description
+      Enabled: true
+      Name: RobotModel
+    - Class: rviz_default_plugins/TF
+      Enabled: true
+      Name: TF
+      Show Names: false
+      Marker Scale: 0.15
+    - Class: rviz_default_plugins/PointCloud2
+      Color Transformer: RGB8
+      Enabled: true
+      Name: WristD435iCloud
+      Size (m): 0.005
+      Topic:
+        Reliability Policy: Best Effort
+        Value: /camera/depth/color/points
+    - Class: rviz_default_plugins/MarkerArray
+      Enabled: true
+      Name: SelfFilterMarkers
+      Topic:
+        Value: /cobot2/self_filter_markers
+    - Class: rviz_default_plugins/PointCloud2
+      Color Transformer: RGB8
+      Enabled: true
+      Name: SelfFilterCloud
+      Size (m): 0.008
+      Topic:
+        Reliability Policy: Reliable
+        Value: /cobot2/self_filter_cloud
+    - Class: rviz_default_plugins/Image
+      Enabled: true
+      Name: GraspOverlay
+      Topic:
+        Reliability Policy: Best Effort
+        Value: /cobot2/grasp_overlay
+  Enabled: true
+  Global Options:
+    Background Color: 24; 28; 36
+    Fixed Frame: base_link
+  Tools:
+    - Class: rviz_default_plugins/Interact
+    - Class: rviz_default_plugins/MoveCamera
+    - Class: rviz_default_plugins/PublishPoint
+      Topic:
+        Value: /clicked_point
+  Views:
+    Current:
+      Class: rviz_default_plugins/Orbit
+      Distance: 1.15
+      Focal Point:
+        X: 0.38
+        Y: 0.02
+        Z: 0.22
+      Pitch: 0.42
+      Yaw: 0.75
+Window Geometry:
+  Height: 900
+  Width: 1400

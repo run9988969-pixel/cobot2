@@ -1,0 +1,8 @@
+# Back-project a single image pixel (u, v) to 3D coordinates in base_link and camera optical frame
+int32 u
+int32 v
+---
+bool success
+string message
+geometry_msgs/PointStamped point_base
+geometry_msgs/PointStamped point_camera

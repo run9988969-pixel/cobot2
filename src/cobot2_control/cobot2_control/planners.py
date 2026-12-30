@@ -1,0 +1,345 @@
+"""트레이 슬롯 관리, 수평 유지 보정, 최소 개방 폭 및 파지/적재 경로 플래너."""
+
+from __future__ import annotations
+
+import math
+import random
+from typing import Any, Dict, List, Optional, Sequence, Tuple
+
+import numpy as np
+from scipy.spatial.transform import Rotation
+
+from .m0609_arm import grasp_quat_to_doosan_zyz, pose_matrix
+from .rg2_gripper import MAX_WIDTH_MM
+from .task_types import (
+    Constraints,
+    ExecutionJitter,
+    GraspTarget,
+    TaskExecutionError,
+    ZoneConfig,
+)
+
+
+class TidySlotManager:
+    """정리 트레이(`tidy_tray`) 슬롯 점유 상태를 관리합니다."""
+
+    def __init__(self, slots: Sequence[Sequence[float]]):
+        self._slots: List[List[float]] = [[float(v) for v in s[:6]] for s in slots]
+        self._occupied: List[Optional[str]] = [None] * len(self._slots)
+
+    @property
+    def capacity(self) -> int:
+        return len(self._slots)
+
+    def available_indices(self) -> List[int]:
+        return [i for i, occ in enumerate(self._occupied) if occ is None]
+
+    def acquire(self, item_name: str = "object", slot_index: Optional[int] = None) -> Tuple[int, List[float]]:
+        if not self._slots:
+            raise TaskExecutionError(
+                "NO_TIDY_SLOTS",
+                "config/zones.yaml에 tidy_tray 슬롯이 정의되어 있지 않습니다.",
+            )
+        if slot_index is not None:
+            idx = int(slot_index)
+            if not (0 <= idx < len(self._slots)):
+                raise TaskExecutionError(
+                    "INVALID_SLOT", f"유효하지 않은 정리 슬롯 인덱스입니다: {idx}"
+                )
+            if self._occupied[idx] is not None:
+                raise TaskExecutionError(
+                    "SLOT_OCCUPIED",
+                    f"정리 슬롯 {idx}번은 이미 '{self._occupied[idx]}'(으)로 차 있습니다.",
+                )
+            return idx, list(self._slots[idx])
+
+        for idx, occ in enumerate(self._occupied):
+            if occ is None:
+                return idx, list(self._slots[idx])
+        raise TaskExecutionError(
+            "TRAY_FULL",
+            "정리 트레이의 모든 슬롯이 가득 찼습니다.",
+            recovery_hint="트레이를 비우거나 슬롯 상태를 초기화하세요.",
+        )
+
+    def mark_occupied(self, idx: int, item_name: str) -> None:
+        if 0 <= idx < len(self._occupied):
+            self._occupied[idx] = str(item_name)
+
+    def release(self, idx: int) -> None:
+        if 0 <= idx < len(self._occupied):
+            self._occupied[idx] = None
+
+    def reset(self) -> None:
+        self._occupied = [None] * len(self._slots)
+
+    def snapshot(self) -> List[Optional[str]]:
+        return list(self._occupied)
+
+
+# ---------------------------------------------------------------------------
+# 기하 / 계획 계산 헬퍼 (순수 파이썬)
+# ---------------------------------------------------------------------------
+
+def apply_keep_level_pose(
+    target_pose: Sequence[float],
+    cur_pose: Sequence[float],
+    delivery_yaw_offset_deg: float = 0.0,
+) -> List[float]:
+    """`keep_level=True`일 때 툴 Z축이 베이스 수직 아래(`ry=180 deg`)를 유지하도록 클램프.
+
+    불변식: 두산 ZYZ 오일러 `[rx, ry, rz]`에서 `ry=180.0`이면 회전 행렬의 `(2,2)` 성분이
+    `cos(180°)=-1`이 되어 툴이 기울지 않고 수직 아래를 향합니다.
+    """
+    out = [float(v) for v in target_pose[:6]]
+    out[3] = float(cur_pose[3])
+    out[4] = 180.0
+    out[5] = float(cur_pose[5]) + float(delivery_yaw_offset_deg)
+    return out
+
+
+def compute_minimal_open_width_mm(
+    width_mm: float,
+    clearance_width_mm: float = 0.0,
+    *,
+    margin_per_side_mm: float = 11.0,
+    min_margin_per_side_mm: float = 4.0,
+    pad_thickness_per_side_mm: float = 9.0,
+    min_open_mm: float = 25.0,
+    max_open_mm: float = MAX_WIDTH_MM,
+) -> Tuple[float, bool]:
+    """Compute minimal safe pre-grasp opening width [mm], clamped by neighbor corridor clearance.
+
+    Returns `(open_width_mm, corridor_blocked)`.
+    """
+    w = max(5.0, float(width_mm))
+    req_min = w + 2.0 * float(min_margin_per_side_mm)
+    desired = max(float(min_open_mm), w + 2.0 * float(margin_per_side_mm))
+    if clearance_width_mm > 0.0:
+        w_cap = min(float(max_open_mm), float(clearance_width_mm) - 2.0 * float(pad_thickness_per_side_mm))
+    else:
+        w_cap = float(max_open_mm)
+    if w_cap < req_min:
+        return round(max(0.0, w_cap), 1), True
+    return round(min(max(desired, req_min), w_cap), 1), False
+
+
+def compute_pick_plan(
+    target: GraspTarget,
+    cur_pose: Sequence[float],
+    zone_config: ZoneConfig,
+    constraints: Constraints,
+    *,
+    hand_eye_matrix: Optional[np.ndarray] = None,
+    jitter: Optional[ExecutionJitter] = None,
+    verify_table_z: bool = False,
+) -> Dict[str, Any]:
+    """`GraspTarget`으로부터 안전 검증된 파지 웨이포인트 계획을 산출합니다."""
+    if not target.grasp_ok:
+        raise TaskExecutionError(
+            "INVALID_TARGET",
+            f"파지 불가 타깃입니다: {target.reason or 'grasp_ok=False'}",
+        )
+
+    if target.base_mm is not None:
+        spot = np.asarray(target.base_mm[:3], dtype=np.float64)
+    elif target.camera_mm is not None:
+        if hand_eye_matrix is None:
+            raise TaskExecutionError(
+                "CALIBRATION_MISSING",
+                "camera_mm만 주어졌으나 Hand-Eye 행렬(T_gripper2camera.npy)을 찾을 수 없습니다.",
+            )
+        tool = pose_matrix(cur_pose)
+        spot = (tool @ hand_eye_matrix @ np.append(target.camera_mm[:3], 1.0))[:3]
+    else:
+        raise TaskExecutionError(
+            "INVALID_TARGET",
+            "GraspTarget에 base_mm 또는 camera_mm 좌표가 필요합니다.",
+        )
+
+    height = float(target.height_mm)
+    width = float(target.width_mm)
+    side_mm = float(target.side_mm)
+    floor_z = float(zone_config.floor_z_mm)
+
+    if verify_table_z:
+        table_z = float(spot[2]) - height
+        longer = floor_z - table_z
+        if not (-15.0 < longer < 70.0):
+            raise TaskExecutionError(
+                "FLOOR_Z_MISMATCH",
+                f"FLOOR_Z({floor_z:.1f})가 카메라 기준 작업대 높이({table_z:.1f})와 크게 다릅니다.",
+            )
+
+    if height < zone_config.min_object_height_mm:
+        raise TaskExecutionError(
+            "INVALID_TARGET",
+            f"물체가 너무 낮아 안전 파지가 어렵습니다 (height={height:.1f} mm < {zone_config.min_object_height_mm:.1f} mm).",
+        )
+    if not (5.0 < width < zone_config.max_grasp_width_mm):
+        raise TaskExecutionError(
+            "INVALID_TARGET",
+            f"파지 가능한 폭 범위를 벗어났습니다 (width={width:.1f} mm, 허용 5~{zone_config.max_grasp_width_mm:.1f} mm).",
+        )
+
+    eff_grip_depth = (
+        float(constraints.grip_depth_mm)
+        if constraints.grip_depth_mm is not None
+        else float(zone_config.grip_depth_mm)
+    )
+    if target.grasp_z_mm is not None:
+        tip_above_table = max(float(target.grasp_z_mm) - floor_z, zone_config.floor_gap_mm)
+    else:
+        tip_above_table = max(height - eff_grip_depth, zone_config.floor_gap_mm)
+    if side_mm > tip_above_table - 3.0 and side_mm > 5.0:
+        raise TaskExecutionError(
+            "OBSTACLE_BLOCKED",
+            f"손가락 진입 경로에 인접 장애물이 감지되었습니다 (side_mm={side_mm:.1f} mm).",
+        )
+
+    bounds = constraints.workspace_bounds or zone_config.bounds
+    x, y = float(spot[0]), float(spot[1])
+    # 박스·받침대 위 물체(`spot[2] - height > floor_z`)의 충돌을 막기 위해 지지면 기준 높이를 반영
+    support_z_mm = max(floor_z, float(spot[2]) - height)
+    grip_z = max(support_z_mm + tip_above_table, bounds.min_z_mm)
+
+    # 실행 시점 다양화(Jitter / DART 복구 궤적): 사후 노이즈 대신 실제 실행 웨이포인트에 적용
+    clearance = float(constraints.approach_clearance_mm)
+    dart_dx = 0.0
+    dart_dy = 0.0
+    if jitter is not None and jitter.enabled:
+        rng = random.Random(jitter.seed)
+        if jitter.approach_clearance_delta_mm > 0.0:
+            clearance = max(
+                30.0,
+                clearance + rng.uniform(-jitter.approach_clearance_delta_mm, jitter.approach_clearance_delta_mm),
+            )
+        if jitter.dart_offset_xy_mm > 0.0:
+            dart_dx = rng.uniform(-jitter.dart_offset_xy_mm, jitter.dart_offset_xy_mm)
+            dart_dy = rng.uniform(-jitter.dart_offset_xy_mm, jitter.dart_offset_xy_mm)
+
+    top_z_mm = max(floor_z + height, float(spot[2]))
+    above_z = min(top_z_mm + clearance, bounds.max_z_mm)
+    lift_z = min(max(grip_z + float(constraints.lift_mm), above_z), bounds.max_z_mm)
+    travel_z = min(max(float(cur_pose[2]), above_z), bounds.max_z_mm)
+
+    if not bounds.contains_xyz(x, y, grip_z):
+        raise TaskExecutionError(
+            "OUT_OF_WORKSPACE",
+            f"파지 목표 좌표가 작업 영역 밖입니다: X={x:.1f}, Y={y:.1f}, Z={grip_z:.1f}",
+        )
+
+    # 6-DoF 파지 회전 행렬 (+Z = approach, +Y = closing) -> 절대 Doosan ZYZ 변환
+    if target.quat_xyzw is not None and len(target.quat_xyzw) == 4:
+        quat = [float(v) for v in target.quat_xyzw]
+        R_grasp = Rotation.from_quat(quat).as_matrix()
+    else:
+        yr = math.radians(float(target.angle_deg))
+        y_ax = np.array([math.cos(yr), math.sin(yr), 0.0], dtype=np.float64)
+        z_ax = np.array([0.0, 0.0, -1.0], dtype=np.float64)
+        x_ax = np.cross(y_ax, z_ax)
+        R_grasp = np.column_stack([x_ax, y_ax, z_ax])
+        quat = [float(v) for v in Rotation.from_matrix(R_grasp).as_quat()]
+
+    turn = grasp_quat_to_doosan_zyz(quat, cur_pose[3:6], symmetric_jaw=True)
+    approach_axis = R_grasp[:, 2]
+
+    # 6-DoF pre-grasp = p_grasp - approach_dist * approach_axis
+    grip_xyz = np.array([x, y, grip_z], dtype=np.float64)
+    eff_appr_dist = max(clearance, float(target.approach_distance_mm))
+    pre_xyz = grip_xyz - eff_appr_dist * approach_axis
+    # 수직 상방 접근일 때는 물체 상면 + clearance 이상을 보장해 손가락 끝 충돌 방지
+    if float(approach_axis[2]) < -0.7:
+        pre_xyz[2] = max(float(pre_xyz[2]), top_z_mm + min(clearance, 100.0))
+    pre_xyz[0] = max(bounds.area_x_mm[0] + 5.0, min(bounds.area_x_mm[1] - 5.0, float(pre_xyz[0])))
+    pre_xyz[1] = max(bounds.area_y_mm[0] + 5.0, min(bounds.area_y_mm[1] - 5.0, float(pre_xyz[1])))
+    pre_xyz[2] = max(bounds.min_z_mm, min(bounds.max_z_mm, float(pre_xyz[2])))
+    above_z = float(pre_xyz[2])
+    travel_z = min(max(float(cur_pose[2]), above_z), bounds.max_z_mm)
+
+    # DART 오프셋 경유점이 작업 영역 안에 들어올 때만 활성화
+    dart_pose = None
+    if (abs(dart_dx) > 1e-3 or abs(dart_dy) > 1e-3) and bounds.contains_xyz(pre_xyz[0] + dart_dx, pre_xyz[1] + dart_dy, above_z):
+        dart_pose = [float(pre_xyz[0]) + dart_dx, float(pre_xyz[1]) + dart_dy, above_z] + turn
+
+    # Pre-grasp 최소 안전 벌림 폭 (장애물 회랑 clearance_width_mm 클램핑)
+    open_width, corridor_blocked = compute_minimal_open_width_mm(
+        width,
+        float(target.clearance_width_mm),
+        margin_per_side_mm=float(constraints.finger_margin_per_side_mm),
+        max_open_mm=min(MAX_WIDTH_MM, float(zone_config.max_grasp_width_mm)),
+    )
+    if corridor_blocked:
+        raise TaskExecutionError(
+            "OBSTACLE_BLOCKED",
+            f"인접 장애물 회랑({target.clearance_width_mm:.1f} mm)이 물체 폭({width:.1f} mm) 대비 좁아 개방 불가합니다.",
+        )
+
+    return {
+        "spot_mm": [x, y, float(spot[2])],
+        "tip_above_table_mm": tip_above_table,
+        "approach_axis": [float(v) for v in approach_axis],
+        "up": [float(cur_pose[0]), float(cur_pose[1]), travel_z, float(cur_pose[3]), float(cur_pose[4]), float(cur_pose[5])],
+        "over": [float(pre_xyz[0]), float(pre_xyz[1]), travel_z] + turn,
+        "dart_above": dart_pose,
+        "above": [float(pre_xyz[0]), float(pre_xyz[1]), float(pre_xyz[2])] + turn,
+        "grip": [x, y, grip_z] + turn,
+        "lift": [x, y, lift_z] + turn,
+        "open_width_mm": open_width,
+        "transit_width_mm": float(constraints.transit_gripper_width_mm),
+    }
+
+
+def compute_place_on_object_pose(
+    held_target: GraspTarget,
+    secondary_target: GraspTarget,
+    cur_pose: Sequence[float],
+    zone_config: ZoneConfig,
+    constraints: Constraints,
+    *,
+    tip_above_table_mm: float,
+    hand_eye_matrix: Optional[np.ndarray] = None,
+) -> List[float]:
+    """2차 대상 물체 상면 위에 들고 있는 물체를 올려놓기 위한 6D 목표 포즈 계산."""
+    if not secondary_target.grasp_ok:
+        raise TaskExecutionError(
+            "INVALID_TARGET",
+            f"2차 배치 대상이 유효하지 않습니다: {secondary_target.reason or 'grasp_ok=False'}",
+        )
+    if secondary_target.base_mm is not None:
+        spot = np.asarray(secondary_target.base_mm[:3], dtype=np.float64)
+    elif secondary_target.camera_mm is not None:
+        if hand_eye_matrix is None:
+            raise TaskExecutionError(
+                "CALIBRATION_MISSING",
+                "secondary_target에 camera_mm만 주어졌으나 Hand-Eye 행렬이 없습니다.",
+            )
+        tool = pose_matrix(cur_pose)
+        spot = (tool @ hand_eye_matrix @ np.append(secondary_target.camera_mm[:3], 1.0))[:3]
+    else:
+        raise TaskExecutionError(
+            "INVALID_TARGET",
+            "secondary_target에 base_mm 또는 camera_mm 좌표가 필요합니다.",
+        )
+
+    bounds = constraints.workspace_bounds or zone_config.bounds
+    z_top = float(zone_config.floor_z_mm) + float(secondary_target.height_mm)
+    # 불변식: 파지 시 물체 바닥은 TCP보다 `tip_above_table_mm` 아래에 위치하므로
+    #        2차 물체 상면 `z_top`에 바닥이 닿을 때 TCP Z = z_top + tip_above_table_mm
+    z_place = max(
+        z_top + max(float(tip_above_table_mm), float(zone_config.floor_gap_mm)),
+        bounds.min_z_mm,
+    )
+    if not bounds.contains_xyz(float(spot[0]), float(spot[1]), z_place):
+        raise TaskExecutionError(
+            "OUT_OF_WORKSPACE",
+            f"2차 물체 상면 배치 좌표가 작업 영역 밖입니다: X={spot[0]:.1f}, Y={spot[1]:.1f}, Z={z_place:.1f}",
+        )
+    return [
+        float(spot[0]),
+        float(spot[1]),
+        z_place,
+        float(cur_pose[3]),
+        180.0,
+        float(cur_pose[5]) + float(constraints.delivery_yaw_offset_deg),
+    ]

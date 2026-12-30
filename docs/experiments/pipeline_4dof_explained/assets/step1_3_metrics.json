@@ -1,0 +1,65 @@
+{
+  "01_banana_on_box": {
+    "pts_obj": 16693,
+    "support_z_mm": 97.05,
+    "obj_z_top_mm": 117.02,
+    "height_mm": 20.2,
+    "width_mm": 20.1,
+    "yaw_deg": -68.8,
+    "total_eval": 105,
+    "passed": 86,
+    "rejected": {
+      "corridor_blocked": 2,
+      "bad_width": 17
+    },
+    "best_anchor": "pca_global",
+    "best_score": 91.9
+  },
+  "02_marker_on_floor": {
+    "pts_obj": 13898,
+    "support_z_mm": 3.6,
+    "obj_z_top_mm": 19.43,
+    "height_mm": 15.8,
+    "width_mm": 24.1,
+    "yaw_deg": 15.0,
+    "total_eval": 79,
+    "passed": 62,
+    "rejected": {
+      "bad_width": 14,
+      "corridor_blocked": 3
+    },
+    "best_anchor": "pca_global",
+    "best_score": 95.5
+  },
+  "03_orange_on_floor_handover": {
+    "pts_obj": 21347,
+    "support_z_mm": 3.6,
+    "obj_z_top_mm": 57.5,
+    "height_mm": 53.9,
+    "width_mm": 71.6,
+    "yaw_deg": 0.0,
+    "total_eval": 79,
+    "passed": 78,
+    "rejected": {
+      "corridor_blocked": 1
+    },
+    "best_anchor": "pca_global",
+    "best_score": 88.1
+  },
+  "04_hammer_next_to_driver": {
+    "pts_obj": 27911,
+    "support_z_mm": 3.6,
+    "obj_z_top_mm": 29.45,
+    "height_mm": 25.9,
+    "width_mm": 25.1,
+    "yaw_deg": 73.9,
+    "total_eval": 91,
+    "passed": 68,
+    "rejected": {
+      "bad_width": 20,
+      "corridor_blocked": 3
+    },
+    "best_anchor": "dt_center",
+    "best_score": 90.9
+  }
+}

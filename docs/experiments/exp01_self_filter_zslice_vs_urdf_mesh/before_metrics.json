@@ -1,0 +1,83 @@
+{
+  "experiment": "exp01_self_filter",
+  "variant": "before_z_slice",
+  "scenarios": [
+    {
+      "scenario": "시나리오 A: 수직 접근 (Gazebo 실물리 머그컵)",
+      "filter_method": "z_slice",
+      "success": true,
+      "error_code": "",
+      "gt_obj_points": 1792,
+      "gt_robot_points": 1454,
+      "obj_preserved_pct": 100.0,
+      "obj_clipped_points": 0,
+      "robot_removed_pct": 100.0,
+      "robot_leaked_into_target_points": 0,
+      "robot_leakage_pct": 0.0,
+      "center_error_xy_mm": 7.01,
+      "top_z_error_mm": 2.06,
+      "width_error_mm": 4.0,
+      "est_top_z_mm": 189.1,
+      "est_width_mm": 70.0,
+      "recommended_open_width_mm": 92.0,
+      "per_link_removed": {},
+      "timings_ms": {
+        "backproject_ms": 4.162,
+        "self_filter_ms": 0.123,
+        "cluster_ms": 8.16,
+        "pca_ms": 2.262,
+        "total_ms": 16.193
+      }
+    },
+    {
+      "scenario": "시나리오 B: 돌출부 높이 과소추정 (+75 mm 빨대/캡)",
+      "filter_method": "z_slice",
+      "success": true,
+      "error_code": "",
+      "gt_obj_points": 580,
+      "gt_robot_points": 630,
+      "obj_preserved_pct": 83.97,
+      "obj_clipped_points": 93,
+      "robot_removed_pct": 100.0,
+      "robot_leaked_into_target_points": 0,
+      "robot_leakage_pct": 0.0,
+      "center_error_xy_mm": 0.21,
+      "top_z_error_mm": -45.45,
+      "width_error_mm": -6.9,
+      "est_top_z_mm": 213.5,
+      "est_width_mm": 53.1,
+      "recommended_open_width_mm": 75.1,
+      "per_link_removed": {},
+      "timings_ms": {
+        "self_filter_ms": 0.01,
+        "pca_ms": 2.003,
+        "total_ms": 2.292
+      }
+    },
+    {
+      "scenario": "시나리오 C: 6-DoF(6자유도) 수평 측면 접근",
+      "filter_method": "z_slice",
+      "success": true,
+      "error_code": "",
+      "gt_obj_points": 480,
+      "gt_robot_points": 840,
+      "obj_preserved_pct": 100.0,
+      "obj_clipped_points": 0,
+      "robot_removed_pct": 0.0,
+      "robot_leaked_into_target_points": 256,
+      "robot_leakage_pct": 33.29,
+      "center_error_xy_mm": 29.31,
+      "top_z_error_mm": -18.35,
+      "width_error_mm": 29.7,
+      "est_top_z_mm": 230.7,
+      "est_width_mm": 85.7,
+      "recommended_open_width_mm": 95.0,
+      "per_link_removed": {},
+      "timings_ms": {
+        "self_filter_ms": 0.004,
+        "pca_ms": 2.537,
+        "total_ms": 2.72
+      }
+    }
+  ]
+}

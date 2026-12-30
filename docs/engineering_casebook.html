@@ -1,0 +1,1097 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>cobot2 보조공학 로봇팔 — 용어·기호 사전 & 사건별 엔지니어링 케이스북</title>
+  <style>
+    :root {
+      --bg: #0d1117;
+      --surface: #161b22;
+      --surface-2: #1c222b;
+      --border: #30363d;
+      --text: #e6edf3;
+      --muted: #9aa5b1;
+      --accent: #58a6ff;
+      --green: #3fb950;
+      --amber: #d29922;
+      --red: #f85149;
+      --purple: #bc8cff;
+      --cyan: #39c5cf;
+      --code-bg: #0b0f14;
+    }
+    * { box-sizing: border-box; }
+    html { scroll-behavior: smooth; }
+    body {
+      margin: 0;
+      font-family: -apple-system, BlinkMacSystemFont, "Pretendard", "Noto Sans KR", "Segoe UI", sans-serif;
+      background: var(--bg);
+      color: var(--text);
+      line-height: 1.72;
+      font-size: 15px;
+    }
+    .layout {
+      display: grid;
+      grid-template-columns: 280px 1fr;
+      min-height: 100vh;
+    }
+    nav.sidebar {
+      position: sticky;
+      top: 0;
+      height: 100vh;
+      overflow-y: auto;
+      background: var(--surface);
+      border-right: 1px solid var(--border);
+      padding: 20px 16px;
+    }
+    nav.sidebar h2 {
+      font-size: 13px;
+      text-transform: uppercase;
+      letter-spacing: 0.06em;
+      color: var(--muted);
+      margin: 18px 0 8px;
+    }
+    nav.sidebar .brand {
+      font-size: 17px;
+      font-weight: 800;
+      color: var(--accent);
+      margin-bottom: 4px;
+    }
+    nav.sidebar .sub {
+      font-size: 12px;
+      color: var(--muted);
+      margin-bottom: 14px;
+    }
+    nav.sidebar a {
+      display: block;
+      padding: 6px 10px;
+      margin: 2px 0;
+      border-radius: 6px;
+      color: var(--text);
+      text-decoration: none;
+      font-size: 13.5px;
+      transition: background 0.15s;
+    }
+    nav.sidebar a:hover { background: var(--surface-2); color: var(--accent); }
+    nav.sidebar .pill-sm {
+      display: inline-block;
+      font-size: 11px;
+      padding: 1px 6px;
+      border-radius: 10px;
+      background: rgba(88,166,255,0.14);
+      color: var(--accent);
+      margin-right: 6px;
+      font-weight: 700;
+    }
+    main {
+      padding: 36px 46px 96px;
+      max-width: 1140px;
+    }
+    header.hero {
+      background: linear-gradient(135deg, #161b22 0%, #132238 100%);
+      border: 1px solid var(--border);
+      border-radius: 14px;
+      padding: 28px 32px;
+      margin-bottom: 32px;
+    }
+    header.hero h1 { margin: 0 0 8px; font-size: 26px; }
+    header.hero p { margin: 0 0 14px; color: var(--muted); }
+    .meta-row { display: flex; flex-wrap: wrap; gap: 10px; }
+    .meta-chip {
+      background: rgba(255,255,255,0.05);
+      border: 1px solid var(--border);
+      border-radius: 999px;
+      padding: 4px 12px;
+      font-size: 12.5px;
+      color: var(--text);
+    }
+    section { margin-bottom: 42px; }
+    h2.sec-title {
+      font-size: 21px;
+      margin: 0 0 14px;
+      padding-bottom: 8px;
+      border-bottom: 2px solid var(--border);
+      display: flex;
+      align-items: center;
+      gap: 10px;
+    }
+    h3 { font-size: 16.5px; margin: 20px 0 10px; color: var(--accent); }
+    .notice-box {
+      background: rgba(88,166,255,0.08);
+      border-left: 4px solid var(--accent);
+      padding: 14px 18px;
+      border-radius: 0 8px 8px 0;
+      margin-bottom: 18px;
+    }
+    .glossary-grid {
+      display: grid;
+      grid-template-columns: repeat(auto-fill, minmax(310px, 1fr));
+      gap: 12px;
+      margin-top: 12px;
+    }
+    .g-card {
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: 10px;
+      padding: 13px 15px;
+    }
+    .g-term {
+      font-weight: 700;
+      color: var(--cyan);
+      font-size: 14.5px;
+      margin-bottom: 4px;
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      gap: 8px;
+    }
+    .g-cat {
+      font-size: 11px;
+      padding: 1px 7px;
+      border-radius: 10px;
+      background: rgba(188,140,255,0.14);
+      color: var(--purple);
+      white-space: nowrap;
+    }
+    .g-desc { font-size: 13.5px; color: var(--muted); margin: 0; }
+    .g-desc strong { color: var(--text); }
+    .search-bar {
+      width: 100%;
+      padding: 10px 14px;
+      border-radius: 8px;
+      border: 1px solid var(--border);
+      background: var(--surface-2);
+      color: var(--text);
+      font-size: 14px;
+      margin-bottom: 14px;
+    }
+    article.case {
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: 14px;
+      padding: 24px 28px;
+      margin-bottom: 26px;
+    }
+    .case-header {
+      display: flex;
+      flex-wrap: wrap;
+      justify-content: space-between;
+      align-items: baseline;
+      gap: 10px;
+      border-bottom: 1px solid var(--border);
+      padding-bottom: 12px;
+      margin-bottom: 16px;
+    }
+    .case-title { font-size: 19px; font-weight: 800; margin: 0; }
+    .case-id {
+      font-size: 12px;
+      font-weight: 700;
+      padding: 3px 10px;
+      border-radius: 999px;
+      background: rgba(88,166,255,0.16);
+      color: var(--accent);
+    }
+    .case-date { font-size: 12.5px; color: var(--muted); }
+    .blocks {
+      display: grid;
+      grid-template-columns: 1fr 1fr;
+      gap: 14px;
+      margin-bottom: 14px;
+    }
+    .block {
+      background: var(--surface-2);
+      border: 1px solid var(--border);
+      border-radius: 10px;
+      padding: 14px 16px;
+    }
+    .block.full { grid-column: 1 / -1; }
+    .badge {
+      display: inline-block;
+      font-size: 11.5px;
+      font-weight: 700;
+      padding: 2px 9px;
+      border-radius: 6px;
+      margin-bottom: 8px;
+      text-transform: uppercase;
+      letter-spacing: 0.03em;
+    }
+    .b-problem { background: rgba(248,81,73,0.16); color: var(--red); }
+    .b-evidence { background: rgba(210,153,34,0.16); color: var(--amber); }
+    .b-solution { background: rgba(88,166,255,0.16); color: var(--accent); }
+    .b-outcome { background: rgba(63,185,80,0.16); color: var(--green); }
+    .b-reject { background: rgba(188,140,255,0.16); color: var(--purple); }
+    blockquote {
+      margin: 6px 0 10px;
+      padding: 8px 12px;
+      border-left: 3px solid var(--amber);
+      background: rgba(210,153,34,0.07);
+      border-radius: 0 6px 6px 0;
+      font-size: 13.5px;
+      color: var(--text);
+    }
+    table {
+      width: 100%;
+      border-collapse: collapse;
+      margin: 12px 0;
+      font-size: 13.5px;
+    }
+    th, td {
+      border: 1px solid var(--border);
+      padding: 8px 11px;
+      text-align: left;
+      vertical-align: top;
+    }
+    th { background: var(--surface-2); color: var(--accent); font-weight: 700; }
+    code, pre {
+      font-family: "JetBrains Mono", "Fira Code", Consolas, monospace;
+      background: var(--code-bg);
+      border: 1px solid var(--border);
+      border-radius: 5px;
+    }
+    code { padding: 1px 5px; font-size: 12.8px; color: #ffa657; }
+    pre { padding: 12px 14px; overflow-x: auto; font-size: 12.5px; line-height: 1.55; color: #d2e0ef; }
+    ul { margin: 6px 0; padding-left: 20px; }
+    li { margin-bottom: 5px; }
+    details {
+      margin-top: 10px;
+      background: var(--code-bg);
+      border: 1px solid var(--border);
+      border-radius: 8px;
+      padding: 10px 14px;
+    }
+    summary { cursor: pointer; font-weight: 700; color: var(--cyan); font-size: 13.5px; }
+    .status-pass { color: var(--green); font-weight: 700; }
+    .status-warn { color: var(--amber); font-weight: 700; }
+    @media (max-width: 960px) {
+      .layout { grid-template-columns: 1fr; }
+      nav.sidebar { position: static; height: auto; border-right: none; border-bottom: 1px solid var(--border); }
+      main { padding: 20px; }
+      .blocks { grid-template-columns: 1fr; }
+    }
+  </style>
+</head>
+<body>
+<div class="layout">
+  <nav class="sidebar">
+    <div class="brand">cobot2 Casebook</div>
+    <div class="sub">보조공학 로봇팔 엔지니어링 기록</div>
+
+    <h2>0. 먼저 읽는 사전</h2>
+    <a href="#glossary-symbols"><span class="pill-sm">기호</span>수학 · 기하 · 단위 기호</a>
+    <a href="#glossary-terms"><span class="pill-sm">용어</span>ROS 2 · 로봇 · 제어 용어</a>
+
+    <h2>사건별 기록 (시간순)</h2>
+    <a href="#case-1"><span class="pill-sm">사건 1</span>초기 아키텍처 & 모듈 내재화</a>
+    <a href="#case-2"><span class="pill-sm">사건 2</span>RG2 손실 추상화 & 드라이버 Fork</a>
+    <a href="#case-3"><span class="pill-sm">사건 3</span>M0609 블로킹 & 100 Hz RT 토픽</a>
+    <a href="#case-4"><span class="pill-sm">사건 4</span>CycloneDDS 멈춤 & 격리 전환</a>
+    <a href="#case-5"><span class="pill-sm">사건 5</span>2-액추에이터 통일 엔진 & MCAP</a>
+    <a href="#case-6"><span class="pill-sm">사건 6</span>Gazebo Harmonic 실물리 & 5대 버그</a>
+    <a href="#case-7"><span class="pill-sm">사건 7</span>파지축 한계 & 3-계층 HMI 분리</a>
+    <a href="#case-8"><span class="pill-sm">사건 8</span>6-DoF 2스텝 Closed-Loop & 정석화</a>
+    <a href="#case-9"><span class="pill-sm">사건 9</span>Exp 01: URDF STL Self-Filter & 아카이브</a>
+    <a href="#case-10"><span class="pill-sm">사건 10</span>Exp 02: 3D 단차 분리 · 3축 조그/6-DoF · 실기 도우미</a>
+
+    <h2>부록 · 구조 매트릭스</h2>
+    <a href="#appendix-hmi"><span class="pill-sm">HMI</span>HMI 내부 통신 Before / After</a>
+    <a href="#appendix-audit"><span class="pill-sm">검역</span>비표준 Shortcut 개선 대조표</a>
+  </nav>
+
+  <main>
+    <header class="hero">
+      <h1>cobot2 보조공학 로봇팔 — 사건별 엔지니어링 케이스북</h1>
+      <p>
+        두산 <strong>M0609</strong> 로봇팔 · <strong>OnRobot RG2</strong> 그리퍼 · <strong>Intel RealSense D435i</strong> 손목 카메라 기반 보조공학 프로젝트에서
+        발생한 모든 <strong>문제 인식 → 테스트·수치 근거 → 근본 원인 → 대안 제시 및 채택 → 검증 결과</strong>를 시간순 사건별로 정리한 아카이브입니다.
+      </p>
+      <div class="meta-row">
+        <span class="meta-chip">기간: 2026-12-24 ~ 2026-12-27 (KST)</span>
+        <span class="meta-chip">환경: Ubuntu 24.04 · ROS 2 Jazzy · Gazebo Harmonic</span>
+        <span class="meta-chip">브랜치: feat/robot-tasks (Option A 정석 패키지화 완료)</span>
+        <span class="meta-chip">기준 원칙: Canonical-First · GT-Free · Fail-Hold</span>
+      </div>
+    </header>
+
+    <!-- ===================================================================== -->
+    <!-- SECTION 0: 용어 · 기호 사전 (반드시 본문보다 먼저 설명)                     -->
+    <!-- ===================================================================== -->
+    <section id="glossary-symbols">
+      <h2 class="sec-title">0-A. 먼저 읽는 수학 · 기하 · 단위 기호 사전</h2>
+      <div class="notice-box">
+        본 문서에 등장하는 모든 수식·기호·약어를 아래에서 먼저 풀어서 설명합니다. 아래 검색창에 기호나 용어(예: <code>tf2</code>, <code>ZYZ</code>, <code>Action</code>, <code>MCAP</code>)를 입력하면 즉시 필터링됩니다.
+      </div>
+      <input id="glossarySearch" class="search-bar" type="text" placeholder="기호 또는 용어 검색 (예: 6-DoF, ZYZ, 쿼터니언, tf2, Action, PCA, DART, .npy, MCAP)..." />
+
+      <div class="glossary-grid" data-glossary>
+        <div class="g-card">
+          <div class="g-term"><span>6-DoF vs 4-DoF</span><span class="g-cat">기하</span></div>
+          <p class="g-desc"><strong>자유도(Degrees of Freedom)</strong>. <strong>6-DoF</strong>는 3차원 위치(X, Y, Z)와 3차원 회전(Roll, Pitch, Yaw)을 모두 자유롭게 지정하는 방식이고, <strong>4-DoF</strong>는 위에서 수직으로만 내려오면서 수평 회전(Yaw)만 조절하는 제한적 방식입니다.</p>
+        </div>
+        <div class="g-card">
+          <div class="g-term"><span>ZYZ 오일러 각 [rx, ry, rz]</span><span class="g-cat">회전</span></div>
+          <p class="g-desc">두산 M0609 제어기가 손목 방향을 표현하는 방식. Z축으로 <code>rx</code>도 회전 → 새 Y축으로 <code>ry</code>도 회전 → 새 Z축으로 <code>rz</code>도 회전. <strong><code>ry=180°</code></strong>는 손가락이 바닥을 향해 수직 아래를 본다는 뜻입니다. <code>ry=0° 또는 180°</code>에서는 두 Z축이 겹치는 <strong>짐벌 락(Gimbal Lock)</strong>이 생겨 회전 표현에 주의가 필요합니다.</p>
+        </div>
+        <div class="g-card">
+          <div class="g-term"><span>쿼터니언 [qx, qy, qz, qw]</span><span class="g-cat">회전</span></div>
+          <p class="g-desc">ROS 2 표준 3차원 회전 표현(4개 실수, 크기 합 1). 오일러 각과 달리 <strong>짐벌 락이 발생하지 않고</strong> 두 자세 사이를 부드럽게 보간할 수 있어 6-DoF 메시지 표준으로 사용합니다.</p>
+        </div>
+        <div class="g-card">
+          <div class="g-term"><span>R (3×3) · T (4×4) 행렬</span><span class="g-cat">좌표변환</span></div>
+          <p class="g-desc"><strong>R</strong>은 두 좌표계 사이의 방향(회전)만 담는 3×3 행렬, <strong>T</strong>는 회전과 이동(위치)을 함께 담는 4×4 동차 변환 행렬입니다. 예: <code>T_base_cam</code>은 카메라 좌표계 점을 로봇 바닥 기준(<code>base_link</code>)으로 옮기는 변환입니다. 위첨자 <code>⊤</code>(전치)는 역회전을 뜻합니다.</p>
+        </div>
+        <div class="g-card">
+          <div class="g-term"><span>â (접근 축) · û_close (닫힘 축)</span><span class="g-cat">파지 기하</span></div>
+          <p class="g-desc">크기가 1인 방향 벡터(모자 기호 <code>^</code>는 단위 벡터). <strong>â(approach axis)</strong>는 그리퍼 손가락 끝이 물체를 향해 나아가는 방향(수직 파지 시 <code>[0,0,-1]</code>), <strong>û_close(closing axis)</strong>는 왼쪽·오른쪽 두 손가락 패드가 서로 맞물려 닫히는 방향입니다.</p>
+        </div>
+        <div class="g-card">
+          <div class="g-term"><span>p_pre = p_grasp − d_pre · â</span><span class="g-cat">수식</span></div>
+          <p class="g-desc"><strong>예비 접근 위치(Pre-grasp)</strong> 공식. 최종 파지 위치(<code>p_grasp</code>)에서 접근 축(<code>â</code>)의 <strong>반대 방향(−)</strong>으로 거리 <code>d_pre</code>(예: 120 mm)만큼 물러난 지점을 뜻합니다. 6-DoF 기울어진 파지에도 그대로 성립합니다.</p>
+        </div>
+        <div class="g-card">
+          <div class="g-term"><span>W_obj · W_open · W_clear</span><span class="g-cat">그리퍼 폭</span></div>
+          <p class="g-desc"><strong>W_obj</strong>는 측정된 물체 폭, <strong>W_open</strong>은 파지 직전 그리퍼를 벌리는 목표 폭, <strong>W_clear</strong>는 닫힘 축 양옆(<code>±û_close</code>) 장애물 사이의 빈 회랑 너비입니다.</p>
+        </div>
+        <div class="g-card">
+          <div class="g-term"><span>δ (여유치) · Δ (변화량) · ‖·‖₂</span><span class="g-cat">기호</span></div>
+          <p class="g-desc"><strong>δ(델타 소문자)</strong>는 한쪽 여유 거리(<code>δ_margin</code>)나 손가락 패드 두께(<code>δ_pad</code>) 같은 작은 설계 마진, <strong>Δ(델타 대문자)</strong>는 전후 차이(예: <code>Δxy</code> 중심 보정량, <code>ΔW</code> 폭 변화량), <strong>‖F‖₂</strong>는 3축 힘 <code>√(Fx²+Fy²+Fz²)</code>의 전체 크기(L2 노름)입니다.</p>
+        </div>
+        <div class="g-card">
+          <div class="g-term"><span>± · ≤ · ≥ · clamp(x, min, max)</span><span class="g-cat">기호</span></div>
+          <p class="g-desc"><code>±</code>는 양쪽 대칭 방향 또는 오차 범위, <code>clamp(x, min, max)</code>는 값 <code>x</code>가 최소(<code>min</code>)보다 작으면 <code>min</code>으로, 최대(<code>max</code>)보다 크면 <code>max</code>로 안전하게 잘라 맞추는 연산입니다.</p>
+        </div>
+        <div class="g-card">
+          <div class="g-term"><span>SI 단위 (m, rad, N, Nm, Hz, ms)</span><span class="g-cat">물리 단위</span></div>
+          <p class="g-desc"><strong>N(뉴턴)</strong>은 힘(약 100 g 무게 ≈ 1 N), <strong>Nm(뉴턴미터)</strong>는 회전력(토크), <strong>Hz(헤르츠)</strong>는 초당 반복 횟수(100 Hz = 1초에 100번, 주기 10 ms). ROS 2 표준(<strong>REP-103</strong>)은 미터(<code>m</code>)·라디안(<code>rad</code>)을 쓰며, 두산 제어기는 밀리미터(<code>mm</code>)·도(<code>deg</code>)를 써서 어댑터 경계에서 정확히 변환합니다.</p>
+        </div>
+      </div>
+    </section>
+
+    <section id="glossary-terms">
+      <h2 class="sec-title">0-B. 먼저 읽는 ROS 2 · 로봇공학 · 소프트웨어 핵심 용어 사전</h2>
+      <div class="glossary-grid" data-glossary>
+        <div class="g-card">
+          <div class="g-term"><span>ROS 2 & 노드 (Node)</span><span class="g-cat">미들웨어</span></div>
+          <p class="g-desc">로봇 소프트웨어를 기능별 독립 프로그램(<strong>노드</strong>: 카메라, 인식, 제어, UI 등)으로 쪼개고 서로 데이터를 주고받게 해 주는 표준 프레임워크입니다. 한 노드가 바뀌어도 통신 계약만 맞으면 나머지를 고치지 않아도 됩니다.</p>
+        </div>
+        <div class="g-card">
+          <div class="g-term"><span>Topic / Service / Action / Parameter</span><span class="g-cat">ROS 2 통신</span></div>
+          <p class="g-desc">
+            · <strong>Topic(토픽)</strong>: 라디오 방송처럼 한쪽이 계속 뿌리고(Publish) 여러 곳이 듣는(Subscribe) 단방향 스트림 (영상, 외력, 텔레메트리).<br/>
+            · <strong>Service(서비스)</strong>: 질문 1번 → 답 1번을 주고받는 짧은 동기/비동기 RPC (파지점 계산, 근접 재관측).<br/>
+            · <strong>Action(액션)</strong>: 오래 걸리는 작업에 <strong>목표(Goal) → 진행률(Feedback) → 중간 취소(Cancel) → 최종 결과(Result)</strong>를 지원하는 표준 규약 (태스크 실행, 수동 이동).<br/>
+            · <strong>Dynamic Parameter</strong>: 노드를 끄지 않고 실행 중에 설정값(외력 상한, 속도 등)을 바꾸는 공식 창구.
+          </p>
+        </div>
+        <div class="g-card">
+          <div class="g-term"><span>IDL (.msg / .srv / .action)</span><span class="g-cat">인터페이스</span></div>
+          <p class="g-desc">노드끼리 주고받을 데이터의 <strong>정확한 필드 이름과 자료형 설계도</strong>(Interface Definition Language). <code>std_msgs/String</code>에 JSON 문자열을 구겨 넣는 우회로 대신, <code>cobot2_msgs</code> 패키지에 타입화해 컴파일 검증과 시각화 도구 연동을 보장합니다.</p>
+        </div>
+        <div class="g-card">
+          <div class="g-term"><span>colcon · ament_cmake · ament_python · ament_index</span><span class="g-cat">빌드/패키지</span></div>
+          <p class="g-desc">ROS 2 패키지 빌드 도구(<code>colcon</code>). C++/IDL 패키지는 <code>ament_cmake</code>, 파이썬 패키지는 <code>ament_python</code>으로 빌드하며, <code>ament_index</code>를 통해 실행 폴더(<code>cwd</code>)와 무관하게 설정·월드·URDF 파일 경로를 표준 방식으로 찾습니다.</p>
+        </div>
+        <div class="g-card">
+          <div class="g-term"><span>DDS · CycloneDDS · FastDDS</span><span class="g-cat">네트워크</span></div>
+          <p class="g-desc">ROS 2 밑단에서 PC·프로세스 간 패킷을 실제로 배달하는 실시간 분산 통신 규격(Data Distribution Service). <code>ROS_DOMAIN_ID</code>는 통신 방 번호, <code>ROS_AUTOMATIC_DISCOVERY_RANGE=LOCALHOST</code>는 내 PC 내부(<code>lo</code>)로만 통신을 격리하는 옵션입니다.</p>
+        </div>
+        <div class="g-card">
+          <div class="g-term"><span>URDF / Xacro & TF / tf2</span><span class="g-cat">기구학</span></div>
+          <p class="g-desc"><strong>URDF</strong>는 로봇의 뼈대·관절·센서 부착 위치를 기술한 XML 설계도, <strong>Xacro</strong>는 매크로/변수를 쓸 수 있게 확장한 URDF입니다. <strong>tf2</strong>는 로봇 바닥(<code>base_link</code>)부터 손목(<code>tool0</code>)·카메라(<code>camera_color_optical_frame</code>)까지 모든 좌표계 변환을 실시간 트리로 관리하는 단일 진실 공급원입니다.</p>
+        </div>
+        <div class="g-card">
+          <div class="g-term"><span>TCP (Tool Center Point)</span><span class="g-cat">로봇 제어</span></div>
+          <p class="g-desc">로봇팔 끝 플랜지가 아니라 <strong>실제 작업 기준점</strong>(여기서는 RG2 두 손가락 패드 끝단 중앙, 플랜지에서 Z=+222 mm 지점 <code>GripperDA_v2</code>). TCP가 미등록(Z=0)이면 손가락 길이만큼 바닥을 뚫고 충돌합니다.</p>
+        </div>
+        <div class="g-card">
+          <div class="g-term"><span>Hand-Eye 캘리브레이션 & .npy</span><span class="g-cat">보정</span></div>
+          <p class="g-desc">손목 카메라가 로봇 손끝에서 정확히 몇 mm, 몇 도 떨어져 붙어 있는지 측정하는 과정. <strong><code>.npy</code></strong>는 파이썬 NumPy 배열을 저장하는 이진 파일로 4×4 행렬 1개를 담습니다. ROS 2 정석에서는 파일 개별 로딩 대신 <code>tf2</code> 트리에 올려 모든 노드가 같은 값을 쓰도록 통일합니다.</p>
+        </div>
+        <div class="g-card">
+          <div class="g-term"><span>DRCF · Modbus TCP · RT Topic</span><span class="g-cat">하드웨어</span></div>
+          <p class="g-desc"><strong>DRCF</strong>는 두산 로봇 제어기 펌웨어(가상 에뮬레이터 포함), <strong>Modbus TCP</strong>는 OnRobot RG2 그리퍼와 네트워크로 레지스터를 읽고 쓰는 산업용 저수준 통신 프로토콜, <strong>RT Topic</strong>은 두산 드라이버가 100 Hz 주기로 위치·관절·외력을 실시간 발행하는 고속 스트림입니다.</p>
+        </div>
+        <div class="g-card">
+          <div class="g-term"><span>콜백 그룹 (Callback Group)</span><span class="g-cat">동시성</span></div>
+          <p class="g-desc">ROS 2 노드 안에서 여러 콜백(타이머, 서비스, 구독)을 한 줄로 순차 실행할지(MutuallyExclusive) 동시에 실행할지(Reentrant) 결정하는 규칙. 기본 그룹에서 오래 걸리는 동기 이동을 부르면 상태 조회·RT 타이머가 모두 멈추는 블로킹이 발생합니다.</p>
+        </div>
+        <div class="g-card">
+          <div class="g-term"><span>GT / GT-Free · PCA · IQR · ROI</span><span class="g-cat">인식</span></div>
+          <p class="g-desc"><strong>GT(Ground Truth)</strong>는 시뮬레이터가 몰래 알고 있는 물체 정답 좌표이며, <strong>GT-Free</strong>는 정답을 훔쳐보지 않고 순수 카메라 영상·깊이만으로 계산함을 뜻합니다. <strong>ROI</strong>는 관심 영역, <strong>IQR</strong>은 상하 25% 구간으로 튀는 깊이 노이즈를 제거하는 통계 필터, <strong>PCA</strong>는 점군의 가장 좁은 폭과 주축 방향을 찾는 주성분 분석입니다.</p>
+        </div>
+        <div class="g-card">
+          <div class="g-term"><span>Open-Loop vs Closed-Loop (2-Step)</span><span class="g-cat">제어</span></div>
+          <p class="g-desc"><strong>Open-Loop(개루프)</strong>는 처음 한 번 잰 좌표로 끝까지 눈 감고 가는 방식. <strong>Closed-Loop(폐루프)</strong>는 움직이면서 센서 피드백으로 목표를 계속 고치는 방식입니다. <strong>2-Step Closed-Loop(Pre-grasp Look-again)</strong>은 좁은 그리퍼로 물체 앞/위까지 접근한 뒤 근접 시야에서 다시 촬영·보정하고 필요한 만큼만 벌려 잡는 실무 표준 기법입니다.</p>
+        </div>
+        <div class="g-card">
+          <div class="g-term"><span>Fail-Hold · StopFlags (비트마스크)</span><span class="g-cat">안전</span></div>
+          <p class="g-desc"><strong>Fail-Hold</strong>는 취소·충돌 등 비상 상황 시 로봇팔은 즉시 멈추되 <strong>집고 있던 물체를 떨어뜨리지 않도록 그리퍼는 닫은 채 유지</strong>하는 안전 정책입니다. <strong>StopFlags</strong>는 한 제어 틱에 동시에 여러 조건(목표 도달 + 외력 초과 + 취소 등)이 겹쳐도 누락 없이 비트로 기록해 단일 판정하는 구조입니다.</p>
+        </div>
+        <div class="g-card">
+          <div class="g-term"><span>Gazebo Harmonic · DART · F/T · 에일리어싱</span><span class="g-cat">시뮬레이션</span></div>
+          <p class="g-desc"><strong>Gazebo Harmonic</strong>은 ROS 2 Jazzy와 짝을 이루는 차세대 물리 시뮬레이터, <strong>DART</strong>는 1 ms 단위로 중력·마찰·접촉을 계산하는 물리 엔진입니다. <strong>F/T 센서</strong>는 손목의 6축 힘/토크 측정기이며, <strong>에일리어싱(Aliasing)</strong>은 센서 주기(50 Hz)와 제어기 주기(100 Hz)가 정수배로 맞물려 주기적 가짜 충격파가 잡히는 현상입니다.</p>
+        </div>
+        <div class="g-card">
+          <div class="g-term"><span>MCAP · rosbag2_py · DART(학습)</span><span class="g-cat">데이터/학습</span></div>
+          <p class="g-desc"><strong>MCAP</strong>은 ROS 2 표준 고속 시계열 로그 파일 포맷이며, <code>rosbag2_py</code>로 코드 내부에서 원하는 토픽만 골라 녹화·재생합니다. 학습 분야의 <strong>DART</strong>(물리 엔진 DART와 동명이인)는 실행 중 의도적 작은 오차를 주입해 복구 행동 데이터를 모아 모방학습 분포 이동(Covariate Shift)을 줄이는 기법입니다.</p>
+        </div>
+        <div class="g-card">
+          <div class="g-term"><span>MoveIt 2 · MTC · ACM · ESDF</span><span class="g-cat">모션 플래닝</span></div>
+          <p class="g-desc"><strong>MoveIt 2</strong>는 장애물을 피하는 ROS 2 표준 경로 계획 프레임워크, <strong>MTC(MoveIt Task Constructor)</strong>는 이동·개방·접근·파지를 단계별로 쪼개 계획하는 도구, <strong>ACM</strong>은 파지 직전 타깃 물체와의 접촉만 예외 허용하는 충돌 행렬, <strong>ESDF</strong>는 공간의 각 지점에서 가장 가까운 장애물까지의 거리를 저장한 3D 거리장입니다.</p>
+        </div>
+        <div class="g-card">
+          <div class="g-term"><span>URDF STL Self-Filter · ConvexHull 반공간</span><span class="g-cat">인식/기하</span></div>
+          <p class="g-desc"><strong>Self-Filter(자기 관측 제거)</strong>는 손목 카메라 깊이 영상에 찍힌 로봇 자신(그리퍼 손가락 등)의 3D 점군을 지우는 단계입니다. 로봇의 실제 <strong>URDF 충돌 STL 메쉬</strong>를 3D 볼록 껍질(<code>ConvexHull</code>) 반공간 부등식(<code>A·p + b ≤ padding</code>)으로 컴파일하고 실시간 <strong><code>tf2</code></strong> 링크 자세로 변환하면, 접근 방향과 무관하게 어떤 6-DoF 각도에서도 로봇 점만 정확히 제거할 수 있습니다.</p>
+        </div>
+        <div class="g-card">
+          <div class="g-term"><span>Before/After 증거 아카이브 · MCAP 대시보드</span><span class="g-cat">검증/관측성</span></div>
+          <p class="g-desc">알고리즘 개선 전(<strong>Before</strong>)의 한계와 개선 후(<strong>After</strong>)의 효과를 <strong>동일 조건·다중 패널 시각화 + 정량 JSON + MCAP 동기화 타임라인</strong>(TCP 높이 · 손목 F/T 외력 · RG2 폭 · <code>GRIP=1</code> 스톨 구간)으로 영구 보관하는 검증 체계입니다. 단순 녹화 영상과 달리 발표·문서화 시 내부 원인까지 즉시 복기할 수 있습니다.</p>
+        </div>
+      </div>
+    </section>
+
+    <!-- ===================================================================== -->
+    <!-- CHRONOLOGICAL INCIDENTS (사건 1 ~ 사건 8)                               -->
+    <!-- ===================================================================== -->
+    <section id="incidents">
+      <h2 class="sec-title">사건별 엔지니어링 진행 기록 (문제 인식 · 검증 근거 · 설계 전환)</h2>
+
+      <!-- 사건 1 -->
+      <article class="case" id="case-1">
+        <div class="case-header">
+          <h3 class="case-title">사건 1. 초기 시스템 아키텍처 수립, 멀티 에이전트 컨텍스트 오염 차단 & 공통 모듈 내재화</h3>
+          <div><span class="case-id">사건 1</span> <span class="case-date">2026-12-24 · 커밋 4ce062b, c4b0951, 81b5dcf</span></div>
+        </div>
+        <div class="blocks">
+          <div class="block">
+            <span class="badge b-problem">문제 인식</span>
+            <blockquote>"노드 배치 PC의 아이피나 스펙 같은 거 구체적으로 적지 말고 4060 컴퓨터와 다른 노트북 정도로 생각해 줘. 실제 개발은 다른 팀원이 할 수 있는데 해당 에이전트가 착각할 수 있으니까. / 소비자가 1곳뿐인 웹캠을 굳이 토픽 발행할 필요가 있을까?"</blockquote>
+            <ul>
+              <li>문서에 특정 개발 노트북 IP·네트워크 사양이 들어가면 다른 팀원이나 AI 에이전트가 배포 대상으로 오인할 위험.</li>
+              <li>팀원들이 알지 못하는 외부 워크스페이스 의존성(underlay)을 강제하면 재현성이 깨짐.</li>
+              <li>손목 카메라 모델 오기(<code>D455</code> → 실제 <strong>D435i</strong>) 및 원격 브랜치 <code>docs/architecture.md</code> 파일명 충돌 위험.</li>
+            </ul>
+          </div>
+          <div class="block">
+            <span class="badge b-evidence">조사 · 검증 근거</span>
+            <ul>
+              <li>팀 원격 브랜치(<code>feat/modular-grasp</code>, <code>feat/eye-tracking</code>, <code>feat/camera-calibration</code>) 전체 파일 구조 전수 감사.</li>
+              <li>시선 추적 방식(3D 시선 벡터 vs 화면 기반 시선)을 비교 분석해, D435i 기준 타깃 선택(<code>seg/target_uv</code>) 출력 계약만 지키면 하위 세그멘테이션·파지·제어 파이프라인은 100% 불변임을 확인.</li>
+              <li>내재화한 <code>src/universal_seg_tools</code> (<code>YOLOE</code>/<code>FastSAM</code> + <code>mask_to_3d_node</code>) <strong>pytest 23/23 통과</strong>.</li>
+            </ul>
+          </div>
+          <div class="block">
+            <span class="badge b-solution">설계 전환 & 기각 대안</span>
+            <ul>
+              <li><strong>채택</strong>: 역할 기반 배치(<code>4060 컴퓨터</code> / <code>다른 노트북</code>), Part 1(시선)~Part 4(음성/UI) 4파트 경계 분리, <code>src/universal_seg_tools</code>·<code>config/cyclonedds/</code> 프로젝트 내재화, 웹캠 <code>캡처→시선추론</code> In-process 직결 기본화.</li>
+              <li><strong>기각</strong>: 외부 워크스페이스 underlay/submodule 강제, 단일 PC 내 습관적 웹캠 퍼블리셔 노드 분리, 화면 기반 시선으로의 일방적 전환.</li>
+            </ul>
+          </div>
+          <div class="block">
+            <span class="badge b-outcome">산출물 · 결과</span>
+            <ul>
+              <li><span class="status-pass">완료</span> <code>docs/system_architecture.md</code>, <code>docs/package_structure.md</code>, <code>src/universal_seg_tools/</code>, <code>config/cyclonedds/</code> 구축.</li>
+              <li>팀원 누구나 단일 저장소 클론만으로 동일한 비전·DDS 기반을 재현할 수 있는 토대 확립.</li>
+            </ul>
+          </div>
+        </div>
+      </article>
+
+      <!-- 사건 2 -->
+      <article class="case" id="case-2">
+        <div class="case-header">
+          <h3 class="case-title">사건 2. OnRobot RG2 드라이버의 손실 추상화 발견 & 팀 협업을 위한 드라이버 Fork</h3>
+          <div><span class="case-id">사건 2</span> <span class="case-date">2026-12-25 · onrobot-ros2 로컬 커밋 316b16e</span></div>
+        </div>
+        <div class="blocks">
+          <div class="block">
+            <span class="badge b-problem">문제 인식</span>
+            <blockquote>"물체에 따라 집는 힘이나 누르는 힘 등을 다르게 잡을 수 있어야 하는데 브링업을 거치면 그게 안 되는 거 아니야? 변화량으로 잡혔는지 추측하는 래퍼는 굳이 하이레벨로 올려서 오버헤드가 생기는 거잖아. 그럼 우리도 fork해서 드라이버를 고치면 어때?"</blockquote>
+            <ul>
+              <li>기존 <code>onrobot-ros2</code> 브링업 노드가 문자열 명령(<code>'o'</code>, <code>'c'</code>)만 받아 물체별 파지력 제어가 불가하고, 하드웨어 상태 비트(<code>BUSY</code>, <code>GRIP</code>, <code>SAFETY</code>)를 발행하지 않음.</li>
+              <li>1차 래퍼가 <code>/onrobot_joint_states</code> 폭 변화량(<code>0.8 mm / 0.25 s</code>)으로 파지 여부를 추측(<code>wait_until_settled</code>)하는 취약한 구조였으며, 앱 코드에서 직접 Modbus TCP 소켓을 열면 팀원·AI 에이전트 작업 시 포트 충돌과 파편화 위험이 큼.</li>
+            </ul>
+          </div>
+          <div class="block">
+            <span class="badge b-evidence">코드 감사 · 버그 발굴 근거</span>
+            <ul>
+              <li>하위 <code>comModbusTcp.py</code>를 감사한 결과 이미 <code>force</code>, <code>busy</code>, <code>grip</code>, <code>gwdf</code>(실제 폭), <code>safety</code>를 모두 읽고 쓰고 있었음 → 상위 <code>OnRobotRGControllerServer.py</code>가 정보를 버리는 <strong>손실 추상화(Lossy Abstraction)</strong>가 근본 원인.</li>
+              <li><strong>실기 크래시 잠재 버그 발굴</strong>: 원본 <code>execute_callback()</code>이 Isaac Sim 전용 속성(<code>joint_angle</code>/<code>busy</code>)을 참조해 실기 Modbus 모드에서 <code>AttributeError</code>로 즉시 죽는 버그를 패치 도중 사전 발견 및 수정.</li>
+              <li>오프라인 검증: <code>colcon build</code> + <code>test_rg2_fork.py --self-test</code>(GUI/Mock/CLI) 통과.</li>
+            </ul>
+          </div>
+          <div class="block">
+            <span class="badge b-solution">해결 방안 & 협업 거버넌스</span>
+            <ul>
+              <li><code>onrobot-ros2</code> <code>feat/rg2-status-and-action</code> 브랜치에 새 <code>.msg</code> 없이 기존 <code>OnRobotRGInput</code>으로 <strong><code>/onrobot/status</code> (50 Hz)</strong> 발행 추가.</li>
+              <li><code>control_msgs/action/GripperCommand</code> 정리(<code>max_effort</code> 반영, Cancel 시 즉시 <code>rctr=8</code> 정지, <code>stalled=GRIP</code>) 및 시작 기본 힘 <code>40 N → 15 N</code>(<code>/onrobot/default_force</code>) 안전 파라미터화.</li>
+              <li>경계 규칙을 강압적 금지("절대")가 아닌 <strong>"경계를 넘어야 하면 이유를 정리해 팀원과 먼저 상의"</strong>하는 협업 거버넌스로 문서화.</li>
+            </ul>
+          </div>
+          <div class="block">
+            <span class="badge b-outcome">산출물 · 대기 검증</span>
+            <ul>
+              <li><span class="status-pass">오프라인 완료</span> <code>docs/onrobot_fork_plan.md</code>, <code>test_rg2_fork.py</code>, 로컬 드라이버 패치.</li>
+              <li><span class="status-warn">실기 대기</span> <code>docs/real_hw_test_plan.md</code> Track A(5단계: 실측 폭 ±2 mm, 10 N vs 25 N 힘 비교, 3 mm 얇은 물체, 이동 중 취소) 통과 후 GitHub 공개 예정.</li>
+            </ul>
+          </div>
+        </div>
+      </article>
+
+      <!-- 사건 3 -->
+      <article class="case" id="case-3">
+        <div class="case-header">
+          <h3 class="case-title">사건 3. Doosan M0609 수평 결함 감사: DSR_ROBOT2 블로킹 vs 비동기 amovel + 100 Hz RT 토픽</h3>
+          <div><span class="case-id">사건 3</span> <span class="case-date">2026-12-25 · 커밋 623a6f5</span></div>
+        </div>
+        <div class="blocks">
+          <div class="block">
+            <span class="badge b-problem">문제 인식</span>
+            <blockquote>"그리퍼 드라이버를 수정했는데 따로 M0609 쪽은 비슷한 문제나 이슈가 있을지 분석해 줄래? RT 토픽과 폴링 상태도 디버깅이나 HMI에서 측정·확인할 수 있어야 하지 않아?"</blockquote>
+            <ul>
+              <li>두산 공식 파이썬 래퍼 <code>DSR_ROBOT2.py</code>는 전역 단일 노드 + 동기 <code>spin_until_future_complete</code>를 강제해 다중 노드/GUI/비동기 취소와 충돌.</li>
+              <li>기존 <code>pick_lift.py</code>는 상태 조회를 매번 ROS 서비스 폴링으로 호출해 <code>dsr_controller2</code> 로그 스팸과 통신 지연을 유발.</li>
+            </ul>
+          </div>
+          <div class="block">
+            <span class="badge b-evidence">드라이버 감사 · 검증 근거</span>
+            <ul>
+              <li><code>dsr_controller2.cpp</code> / <code>dsr_controller2.yaml</code> 분석 결과:
+                <ol>
+                  <li>100 Hz 실시간 상태 스트림 <code>/rt_topic/*</code>가 기본값 <code>use_rt_topic_pub: false</code>로 잠겨 있었음.</li>
+                  <li><code>dsr_controller2</code>가 RT 타이머·상태 조회·동기 <code>movel</code>을 <strong>동일 기본 콜백 그룹</strong>에 묶어, 동기 <code>movel</code> 호출 중에는 상태 토픽까지 블로킹됨.</li>
+                  <li>DRCF 3.0+의 <code>rt_host</code> 파라미터 덮어쓰기 및 종료 시 <code>disconnect_rt_control</code> 주석 처리 이슈 식별.</li>
+                </ol>
+              </li>
+              <li><code>test_m0609_arm.py --self-test</code> 5종(RT 도착, 외력 정지, 취소 정지, RT 중단→서비스 자동 폴백 전환, CSV 기록) 통과.</li>
+            </ul>
+          </div>
+          <div class="block">
+            <span class="badge b-solution">아키텍처 비교 & 채택</span>
+            <ul>
+              <li><strong>근본 서버 해법(콜백 그룹 분리)</strong> vs <strong>실용 클라이언트 해법(비동기 <code>amovel</code> + RT 토픽)</strong> 비교: 현재 C++ 드라이버 fork 비용을 아끼면서도 블로킹을 100% 회피할 수 있는 <code>sync_type=1</code>(<code>amovel</code>/<code>amovej</code>) + <code>/rt_topic/*</code> 우선(미수신 시 자동 서비스 폴백) 어댑터 채택.</li>
+              <li>내부 통신 경로(<code>rt_topic</code> vs <code>service_fallback</code>), 수신 Hz, 폴백 횟수를 <code>get_diagnostics()</code> 및 CSV/HMI 지표로 관측 가능하게 노출.</li>
+            </ul>
+          </div>
+          <div class="block">
+            <span class="badge b-outcome">산출물 · 결과</span>
+            <ul>
+              <li><span class="status-pass">완료</span> <code>M0609Arm</code> 어댑터(현 <code>src/cobot2_control/cobot2_control/m0609_arm.py</code>) 및 장애 주입 테스터 <code>test_m0609_arm.py</code>.</li>
+              <li><span class="status-warn">실기 대기</span> <code>docs/real_hw_test_plan.md</code> Track B(100 Hz RT 활성화·재기동 안정성 확인).</li>
+            </ul>
+          </div>
+        </div>
+      </article>
+
+      <!-- 사건 4 -->
+      <article class="case" id="case-4">
+        <div class="case-header">
+          <h3 class="case-title">사건 4. CycloneDDS 노드 초기화 실패 & ros2 topic list 무한 대기 원인 규명</h3>
+          <div><span class="case-id">사건 4</span> <span class="case-date">2026-12-25 · 환경 진단 & scripts/ros_env.sh 정석화</span></div>
+        </div>
+        <div class="blocks">
+          <div class="block">
+            <span class="badge b-problem">문제 인식</span>
+            <blockquote>"python3 test_m0609_arm.py에서 enp1s0 does not match an available interface로 죽고, 다른 터미널에서 ros2 topic list를 치면 계속 멈춰 있어. unset CYCLONEDDS_URI 후 데몬 재시작을 해도 똑같이 막혀."</blockquote>
+            <ul>
+              <li>유선 랜선이 빠진 노트북에서 모든 ROS 2 노드가 <code>rmw_create_node: failed to create domain</code>으로 즉시 실패.</li>
+              <li><code>CYCLONEDDS_URI</code>를 해제해도 기존 <code>ros2 topic list</code> 명령이 응답 없이 멈춤.</li>
+            </ul>
+          </div>
+          <div class="block">
+            <span class="badge b-evidence">계층별 에러 추적 근거</span>
+            <ul>
+              <li>4계층 에러 전파 구조 확인: <code>CycloneDDS(C)</code>(NIC 미발견) → <code>rmw_cyclonedds_cpp</code>(도메인 생성 실패) → <code>rcl(C)</code>(<code>rcl_node_init</code> 오류) → <code>rclpy(Python)</code>(<code>RCLError</code>).</li>
+              <li><code>ps aux | grep ros2</code> 확인 결과: 며칠 전 잘못된 <code>CYCLONEDDS_URI</code>로 떠 있던 이전 <code>ros2-daemon</code> 프로세스가 살아 있어, <code>ros2 daemon stop</code> 요청 자체가 이전 설정에 막혀 교착 상태 발생.</li>
+              <li>FastDDS(자동 인터페이스 탐색)와 달리 CycloneDDS XML에 특정 유선 NIC 이름을 고정해 두어 랜선 분리 시 즉시 도메인 생성이 거부됨을 규명.</li>
+            </ul>
+          </div>
+          <div class="block">
+            <span class="badge b-solution">해결 방안 (로컬 vs 다중 PC 분리)</span>
+            <ul>
+              <li><strong>단일 PC 테스트 시</strong>: NIC/IP 설정이 전혀 불필요. <code>CYCLONEDDS_URI</code>를 해제하고 <code>ROS_AUTOMATIC_DISCOVERY_RANGE=LOCALHOST</code>로 루프백(<code>lo</code>) 격리.</li>
+              <li><strong>다중 PC LAN 연동 시</strong>: <code>&lt;NetworkInterface autodetermine="true"/&gt;</code> 템플릿(IP 단편화 방지 <code>FragmentSize=1400B</code>, 버퍼 <code>64MB</code>)을 필요 시에만 로드.</li>
+              <li>코드 내부에서 <code>os.environ</code>을 변조하는 우회로를 제거하고, 터미널 한 줄 전환 스크립트 <strong><code>scripts/ros_env.sh local / lan</code></strong>으로 완전 분리(사건 8 반영).</li>
+            </ul>
+          </div>
+          <div class="block">
+            <span class="badge b-outcome">결과</span>
+            <ul>
+              <li><span class="status-pass">해결</span> 랜선 유무와 무관하게 <code>source scripts/ros_env.sh local</code> 1줄로 즉시 격리 실행 및 테스트 도메인 분리(<code>98</code>/<code>99</code>) 확립.</li>
+            </ul>
+          </div>
+        </div>
+      </article>
+
+      <!-- 사건 5 -->
+      <article class="case" id="case-5">
+        <div class="case-header">
+          <h3 class="case-title">사건 5. 보조공학 태스크 실행기: 2-액추에이터 통일 모델(ArmStep+GripStep), StopFlags & Raw MCAP</h3>
+          <div><span class="case-id">사건 5</span> <span class="case-date">2026-12-26 새벽 · 커밋 fd6ad76, 23bea1f, d29b7ed, bb319b8, 0a42860</span></div>
+        </div>
+        <div class="blocks">
+          <div class="block">
+            <span class="badge b-problem">문제 인식 (설계 계층 누수 2회 교정 & 학습 편향 예측)</span>
+            <blockquote>"reach pose는 왜 Z 기준이야? 음성/버튼 확인은 로봇 동작이 아니라 맥락이잖아. hold_until은 1차 open-loop 타협 때문에 억지로 넣은 거 아니야? 그리고 move_line 직선 데이터만 모으면 나중에 딥러닝/강화학습 학습에 악영향을 주지 않을까?"</blockquote>
+            <ul>
+              <li>초안의 3대 결함: ① Z축 편향 종료 조건, ② 물리 동작 계층에 음성/버튼(HRI) 혼입, ③ <code>hold_until</code> 예외 프리미티브로 인한 Closed-loop 확장성 단절.</li>
+              <li>단순 우선순위 if-else 종료 검사는 한 제어 틱에 <em>목표 도달 + 외력 초과 + 취소</em>가 동시 발생할 때 원인 추적을 흐림.</li>
+              <li>초반 알고리즘 실행 데이터를 추후 모방학습(IL)·강화학습(RL)·VLM·Isaac Sim에 쓰려면 모델 중립적 Raw 녹화와 직선 경로 편향(Covariate Shift) 완화책이 Day-1부터 필요.</li>
+            </ul>
+          </div>
+          <div class="block">
+            <span class="badge b-evidence">논문 조사 · 단위/통합 검증 근거</span>
+            <ul>
+              <li><strong>FrankaPy</strong>(Generator+Controller+Termination 분리), <strong>MAPLE</strong>, <strong>DART</strong>(실행 시점 교란으로 복구 궤적 수집), <strong>HIL-SERL</strong>, <strong>Neo4j / 3DSG / ReKep</strong> 조사 완료.</li>
+              <li><code>tests/test_wave1_tasks.py</code>: <code>StopFlags</code> 동시 발생 진리표, 전 단계 중단 매트릭스(<code>PRECHECK</code>~<code>DELIVER</code>), Fail-Hold 복구, 합동 Mock(M0609+RG2) + <code>rosbag2_py</code> Raw MCAP 녹화/CSV 추출/토픽 리매핑 재발행 E2E 전 항목 통과.</li>
+            </ul>
+          </div>
+          <div class="block">
+            <span class="badge b-solution">확정 아키텍처 & 기각 대안</span>
+            <ul>
+              <li><strong>2-액추에이터 통일 모델</strong>: <code>ArmStep(Generator + Controller + Termination + Constraints)</code> + <code>GripStep(width, force, expect_object)</code>. <code>HoldCurrent</code>로 자세 유지·당김 감시 흡수, HRI는 추상 <code>ExternalSignal</code>로 분리.</li>
+              <li><strong><code>StopFlags</code> 비트마스크</strong>: 정상 비트(<code>REACHED</code>, <code>FORCE_TRIGGER</code>, <code>EXTERNAL_SIGNAL</code>, <code>TERM_TIMEOUT</code>)와 이상 비트(<code>CANCELED</code>, <code>SAFETY_FORCE</code>, <code>ROBOT_FAULT</code>, <code>SHORT_STOP</code>, <code>STEP_TIMEOUT</code>)를 동시 수집 후 단일 정책 테이블로 판정.</li>
+              <li><strong>Raw MCAP + 사후 변환 어댑터</strong>: <code>BagRecorder</code>(<code>debug</code>/<code>train</code> 프로필)가 원문 발화·상태·영상을 원본 보존, 사후 노이즈 덮어쓰기(Visual-Action Mismatch)는 <strong>기각</strong>하고 실행 시점 <code>ExecutionJitter</code>(DART)와 추후 MoveIt 곡선 백엔드 채택.</li>
+            </ul>
+          </div>
+          <div class="block">
+            <span class="badge b-outcome">산출물 · 결과</span>
+            <ul>
+              <li><span class="status-pass">완료</span> Wave 1(<code>HANDOVER</code>, <code>PLACE_AT</code>, <code>PLACE_ON_OBJECT</code>, <code>TIDY</code>, <code>RETURN_LOOKOUT</code>) + Wave 2(<code>PRESS</code>, <code>PUSH_SLIDE</code>) + <code>BagRecorder</code>(저장 루트 워크스페이스 <code>bag/</code>, Git 제외).</li>
+            </ul>
+          </div>
+        </div>
+      </article>
+
+      <!-- 사건 6 -->
+      <article class="case" id="case-6">
+        <div class="case-header">
+          <h3 class="case-title">사건 6. Virtual 브링업의 물리 부재 돌파: Gazebo Harmonic 실물리 환경 & 5대 물리 버그 해결</h3>
+          <div><span class="case-id">사건 6</span> <span class="case-date">2026-12-26 오전~오후 · 커밋 7c29313, 28da7ed, 995dcdd</span></div>
+        </div>
+        <div class="blocks">
+          <div class="block">
+            <span class="badge b-problem">문제 인식</span>
+            <blockquote>"그리퍼가 혼자 계속 열렸다 닫혔다 진동하는데, 이거 물리가 적용된 게 아니라 그냥 코드로 좌표를 바꾸는 거 아니야? 일상 물건과 스위치·버튼까지 두고 GT를 넘기지 않고 실제 카메라·모델 결과로 실행하는 Gazebo 실물리 환경을 만들자."</blockquote>
+            <ul>
+              <li><code>mode:=virtual</code> + RViz 마커는 기구학만 보여줄 뿐 중력·마찰·접촉·외력·카메라 영상이 전혀 없어 실기 전 물리 검증이 불가능.</li>
+              <li>기존 <code>onrobot_rg2_gazebo.xacro</code>는 구형 Gazebo Classic 전용 플러그인이라 ROS 2 Jazzy의 Gazebo Harmonic에서 작동 불가.</li>
+            </ul>
+          </div>
+          <div class="block">
+            <span class="badge b-evidence">5대 물리 버그 진단 · 해결 수치 근거</span>
+            <table>
+              <thead><tr><th>물리 버그</th><th>Before (증상·측정치)</th><th>근본 원인 & 해결</th><th>After (검증 수치)</th></tr></thead>
+              <tbody>
+                <tr><td>1. RG2 채터링</td><td>손목 외력 <code>±70 N</code> 진동</td><td>링크 관성 과소 & PID 발산 → 관성 <code>2e-3 kg·m²</code>, 임계 감쇠 PID(<code>p=4.0, d=0.18, cmd_max=0.35 Nm</code>)</td><td>안정 수렴, 진동 소멸</td></tr>
+                <tr><td>2. 4절 링크 바닥 압박</td><td>하강 시 바닥 반력 <code>97.87 N</code></td><td>패드 내면 오프셋 불일치 → <code>y=0.0055 m</code> 정렬, 테이블 마찰 <code>0.45</code> vs 실리콘 패드 <code>2.5</code></td><td>접촉 외력 <code>&lt; 15 N</code> 안정</td></tr>
+                <tr><td>3. DRCF TCP 미등록</td><td>플랜지 <code>Z=0</code> 기준 → 테이블 충돌</td><td>DRCF 3.0.1 에뮬레이터 기본 TCP 공백 → 기동 시 <code>GripperDA_v2</code>(<code>Z=222 mm</code>) 자동 등록</td><td>손가락 끝단 1:1 정합</td></tr>
+                <tr><td>4. F/T 위상 앨리어싱</td><td>정지 상태 주기적 임펄스 잡음</td><td>50 Hz 센서 vs 100 Hz <code>gz_ros2_control</code> 1:2 위상 고정 → 센서 <strong>125 Hz(8 ms)</strong> + 5-샘플 중앙값 필터</td><td>무부하 잡음 <code>[0.0, 0.0, 0.03] N</code></td></tr>
+                <tr><td>5. 버튼 바닥 충돌</td><td><code>6 N</code> 전에 <code>225 N</code> 급등 정지</td><td>스프링 강성 <code>350 N/m</code>이 14 mm 끝단에서 4.9 N에 불과 → <strong><code>1100 N/m</code></strong> 보강</td><td><code>ForceExceed(z=6.33N)</code>, <code>4.02 mm</code> 물리 눌림</td></tr>
+              </tbody>
+            </table>
+          </div>
+          <div class="block full">
+            <span class="badge b-outcome">실물리 E2E 검증 결과 (GT 0%)</span>
+            <ul>
+              <li>일상 물체 9종(머그컵·생수병·컵·리모컨·약통·과자상자·스마트폰·스푼·6 mm 카드) + 물리 스프링 스위치 2종(<code>call_button</code>, <code>lamp_switch</code>) 월드 구축.</li>
+              <li><span class="status-pass">PASS</span> 머그컵 GT-Free RGB-D PCA 파지 → 실물리 스톨(<code>GripStalled</code>, <code>GRIP=1</code>, <code>virtual_assume_grasp=false</code>) → 15.7 cm 마찰 인양 → <code>place_default</code> 배치 5/5 통과 + <code>call_button</code> <code>PRESS</code> 통과.</li>
+            </ul>
+          </div>
+        </div>
+      </article>
+
+      <!-- 사건 7 -->
+      <article class="case" id="case-7">
+        <div class="case-header">
+          <h3 class="case-title">사건 7. 2D PCA 파지축 한계 진단, 수동 조작성 확보 & 3-계층 노드/HMI 분리</h3>
+          <div><span class="case-id">사건 7</span> <span class="case-date">2026-12-26 오후 · 커밋 272eacc ~ d19699d</span></div>
+        </div>
+        <div class="blocks">
+          <div class="block">
+            <span class="badge b-problem">문제 인식</span>
+            <blockquote>"수직 파지 기준이라 파지점과 파지축이 이상했던 거구나. 외력 상한을 GUI에서 바로 바꿀 수 있어야 하고, 수동 조그·임의 좌표·외력 모니터링·로그 가시성이 필요해. 드래그로 직접 지정할 때는 라벨에 묶이지 않고 내가 지정한 폭과 높이에 맞춰 동작해야 해."</blockquote>
+            <ul>
+              <li>단일 프로세스(<code>click_grasp_e2e.py</code>)에 인식·제어 UI가 몰려 PC 분산 배치가 어려움.</li>
+              <li>원격 <code>universal_seg_tools</code> 연동 시 <code>/seg/detections_3d</code> 타입 불일치(<code>String</code> vs <code>Detection3DArray</code> + <code>BEST_EFFORT</code>) 및 이전 프레임 점군 혼합 버그.</li>
+              <li>기본 라벨 <code>"mug"</code> 고정 및 드래그 수동 폭 무시, 시작 자세가 하늘(upright home)을 보고 있어 수동 조그 시 작업공간 이탈 오류.</li>
+            </ul>
+          </div>
+          <div class="block">
+            <span class="badge b-evidence">검증 · 수정 근거</span>
+            <ul>
+              <li><code>universal_seg_tools</code> <code>Detection3DArray</code> + <code>BEST_EFFORT</code> + 클릭 후 <code>dt ≥ 0.12 s</code> 신규 프레임 게이팅으로 원격 세그 정합 검증(<code>8d4ad01</code>).</li>
+              <li>두 손가락 드래그(<code>compute_drag_grasp_base</code>: 중점+닫힘축+드래그 스팬 폭), RViz2 <code>/clicked_point</code> 3D 높이 지정, 기동 시 자동 <code>lookout</code> 자세 전개 구현(<code>cb013ff</code>, <code>d19699d</code>).</li>
+              <li><code>ROS_DOMAIN_ID=99</code> 격리 환경에서 5개 Tkinter 패널(카메라·외력 차트·태스크/설정·수동 조그·색상 로그) 스모크 & 통합 왕복 검증.</li>
+            </ul>
+          </div>
+          <div class="block full">
+            <span class="badge b-solution">구조 변화</span>
+            <p style="margin:0;">단일 GUI를 <strong>Part 2 인식 노드(<code>grasp_estimator</code>) ↔ Part 3 단일 제어권 노드(<code>task_executor</code>) ↔ 경량 HMI 콘솔(<code>cobot2_hmi</code>)</strong>의 3-계층으로 분리하여 <code>4060 컴퓨터</code>와 <code>다른 노트북</code> 어디서나 분산 실행 가능한 구조를 확보.</p>
+          </div>
+        </div>
+      </article>
+
+      <!-- 사건 8 -->
+      <article class="case" id="case-8">
+        <div class="case-header">
+          <h3 class="case-title">사건 8. 6-DoF Pre-grasp 지연 개방 · 2스텝 Closed-Loop 전환 & 비표준 Shortcut 전면 정석화 (Option A)</h3>
+          <div><span class="case-id">사건 8</span> <span class="case-date">2026-12-26 밤 · 커밋 4a00d4b</span></div>
+        </div>
+        <div class="blocks">
+          <div class="block">
+            <span class="badge b-problem">문제 인식 & 원칙 선언</span>
+            <blockquote>"6-DoF로 접근할 때 그리퍼를 벌리고 가지 말고 pre-grasp 위치에서 물체를 집기 위한 정도로만 벌리거나 접근 중에도 closed-loop으로 판단해 그리퍼 벌림 정도를 조정하자. 지금까지와 이후 작업의 비표준적 shortcut은 발견 즉시 보고하고 실무 표준 구조로 가자."</blockquote>
+            <ul>
+              <li>기존 <code>robot_tasks.py</code>는 이동(<code>pick_up→over→above</code>) <strong>시작 전</strong>에 그리퍼를 넓게 벌렸음(스윕 볼륨 충돌 위험).</li>
+              <li><strong>숨어 있던 기하 버그 발굴</strong>: 기존 <code>rz = cur_pose[5] + angle_deg</code>는 절대 방위가 아닌 현재 손목 각도 상대 누적이며, URDF의 <code>link_6 → rg2_base_link</code> 90° 고정 회전(<code>R_LINK6_TO_RG2</code>)과 ZYZ 부호 반전으로 실제 RG2 손가락 방향이 어긋날 수 있었음.</li>
+              <li><code>repo-audit</code> 전면 검역 결과: 평탄 루트 스크립트 + <code>ExecuteProcess(["python3"])</code> + <code>sys.path.insert</code>, 비타입 JSON-over-String 토픽/Pub-Sub RPC/<code>Trigger</code> 남용, <code>.npy</code> 이중 진실, <code>TimerAction</code> 고정 지연 등 9대 Shortcut 적발.</li>
+            </ul>
+          </div>
+          <div class="block">
+            <span class="badge b-evidence">조사 · 수학 검증 · 기하 확인 근거</span>
+            <ul>
+              <li><strong>실무/논문 조사</strong>: <strong>MoveIt Task Constructor(MTC)</strong> 스테이지 분리(좁은 폭 이동 → Pre-grasp 개방 → ACM 단거리 접근), 장애물 회랑 간극(Corridor/ESDF) 클램핑, <strong>GG-CNN / Contact-GraspNet + FoundationPose + MoveIt Servo + Ruckig</strong> 비교.</li>
+              <li><strong>하드웨어 제약 분석</strong>: OnRobot RG2는 명령 주기가 <code>~5~10 Hz</code>이므로 1차 Closed-Loop로 <strong>2스텝 <code>Pre-grasp Look-again</code>(<code>RefineGrasp.srv</code>)</strong>이 떨림 없이 가장 안정적.</li>
+              <li><strong>D435i 브라켓 기하 실측</strong>: RG2 TCP가 <code>tool0</code> 아래 <code>222 mm</code>에 있으므로, Pre-grasp(물체 위 <code>100~120 mm</code>)에서 손목 D435i 렌즈는 물체로부터 <strong><code>322~342 mm</code></strong>(최적 유효 깊이 범위!)에 위치하며, <code>z ≤ z_top + 45 mm</code> 상한 필터로 위쪽에 매달린 RG2 손가락 자기 관측(Self-observation)을 100% 배제.</li>
+              <li><strong>회전 행렬 검증</strong>: <code>R_base_tcp = R_base_grasp · R_LINK6_TO_RG2⊤</code> + 짐벌 락 방지 해석적 ZYZ + 0°/180° 대칭 분기 선택으로 모든 시작 자세·Yaw·기울어진 6-DoF 자세에서 물리 손가락 축 오차 <code>&lt; 0.01°</code> 달성.</li>
+            </ul>
+          </div>
+          <div class="block">
+            <span class="badge b-solution">Option A 정석 패키지 전환 & 2스텝 Closed-Loop 구현</span>
+            <ul>
+              <li><strong>5대 표준 ROS 2 패키지 신설</strong>(팀원 4개 원격 브랜치와 충돌 0건):
+                <ul>
+                  <li><code>src/cobot2_msgs</code> (<code>ament_cmake</code> IDL: 메시지 4종 · 서비스 3종 · 액션 2종)</li>
+                  <li><code>src/cobot2_perception</code> (벡터화 <code>PointCloud2</code>, 회랑 간극 <code>W_clear</code>, <code>EstimateGrasp</code>/<code>RefineGrasp</code>/<code>QueryPoint3D</code> 서비스, 선택적 <code>legacy_selected_object_bridge</code>)</li>
+                  <li><code>src/cobot2_control</code> (좁은 폭 20 mm 이동 → <code>Pre-grasp</code> <code>RefineGrasp.srv</code> → 최소 폭 개방 → 단거리 6-DoF 접근, <code>ExecuteTask</code>/<code>ManualMove</code> Action, ROS 2 Dynamic <code>SetParameters</code>, <code>&lt;ws&gt;/bag</code> MCAP)</li>
+                  <li><code>src/cobot2_sim</code> (<code>ament_index</code> 리소스, <code>OnProcessExit</code> 이벤트 기반 <code>cobot2_gazebo.launch.py</code>, 타입 <code>ButtonEvent</code>, <code>verify_gazebo_e2e</code>)</li>
+                  <li><code>src/cobot2_hmi</code> (100% Action/Service/Parameter 클라이언트 콘솔 + 2-Step 재관측 토글)</li>
+                </ul>
+              </li>
+              <li><code>scripts/ros_env.sh local / lan</code> 터미널 격리 전환 스크립트 도입, <code>.gitignore</code>에 <code>bag/</code> 등록.</li>
+            </ul>
+          </div>
+          <div class="block">
+            <span class="badge b-outcome">최종 검증 결과 (실시간 실행 근거)</span>
+            <ul id="case8-results">
+              <li><span class="status-pass">PASS</span> <code>colcon build --symlink-install</code> 5개 패키지 빌드 완료(9개 <code>ros2 run</code> 실행 파일 · 9개 IDL 인터페이스 등록).</li>
+              <li><span class="status-pass">PASS</span> 단위·통합 pytest 스위트: <strong>49/49 통과</strong> (<code>test_canonical_closed_loop.py</code> 6/6 + <code>test_wave1_tasks.py</code> 21/21 + <code>universal_seg_tools</code> 22/22) 및 <code>cobot2_perception --self-test</code> 통과.</li>
+              <li><span class="status-pass">PASS</span> 정적 이식성 위생 감사(<code>code_hygiene_guard.py --audit</code>): 신규 <code>src/cobot2_*</code> 5개 패키지 전체 <strong>탐지 0건</strong> (미수정 <code>origin/main</code> 레거시 <code>pick_lift.py:234</code> 1건만 격리 잔존).</li>
+              <li><span class="status-pass">PASS</span> 헤드리스 Gazebo Harmonic 실물리 2스텝 Closed-Loop E2E(<code>verify_gazebo_e2e --run-pick --run-press</code>):
+                <ul>
+                  <li>GT-Free 깊이 검출 → <code>EstimateGrasp.srv</code> (<code>pos=[0.369, 0.091, 0.191] m</code>, <code>W=55.5 mm</code>, <code>H=91.5 mm</code>)</li>
+                  <li>좁은 폭 이동(<code>narrow_gripper_transit = 20.0 mm</code>) → Pre-grasp 도착 → <code>RefineGrasp.srv</code> 근접 재관측(<strong>중심 보정 <code>Δxy=7.8 mm</code>, 원근 편차 보정 <code>W: 55.5 → 66.3 mm</code>, 최소 사전 개방 <code>88.3 mm</code></strong>) → Pre-grasp 지연 개방 → 물리 스톨 파지·인양·배치 <strong><code>SUCCEEDED</code></strong></li>
+                  <li>물리 스프링 <code>call_button</code> <code>PRESS</code>: 타입 <code>ButtonEvent</code> (<code>pressed=True 4.03 mm → False 3.95 mm</code>) <strong><code>SUCCEEDED</code></strong></li>
+                  <li>E2E 도중 발굴·즉시 교정한 실물 엣지 케이스 2건: ① <code>M0609Arm.get_diagnostics()["rt_hz"]</code> 딕셔너리 파싱 수정, ② 장애물 회랑 검사(<code>compute_corridor_clearance_m</code>)에서 타깃 물체 자신의 연결 성분(손잡이·외곽) 배제.</li>
+                </ul>
+              </li>
+            </ul>
+          </div>
+        </div>
+      </article>
+
+      <!-- 사건 9 -->
+      <article class="case" id="case-9">
+        <div class="case-header">
+          <h3 class="case-title">사건 9 (Exp 01). URDF STL 메쉬 + tf2 3D Self-Filter 전환 & Before/After 시각·수치 아카이브 체계 구축</h3>
+          <div><span class="case-id">사건 9</span> <span class="case-date">2026-12-26 밤 · 커밋 e1af535, 2751ab6</span></div>
+        </div>
+        <div class="blocks">
+          <div class="block">
+            <span class="badge b-problem">문제 인식 & 아카이브 원칙 수립</span>
+            <blockquote>"바꾼다면 URDF 메쉬를 활용하면 좋을 것 같은데, 현재 상태를 저장해서 한계를 측정하고 Before/After 비교 시각자료와 수치 자료를 남기자. 단순 실행 영상만으로는 나중에 파악하기 어려우니 주변 데이터(외력·폭·단계·단면도)를 결합해 시각화하자."</blockquote>
+            <ul>
+              <li><strong>기존 <code>Z-slice</code>(<code>z ≤ init_z_top + 45 mm</code>)의 2대 구조적 한계</strong>:
+                <ol>
+                  <li><strong>돌출부/높이 과소추정 시 물체 상단 절단</strong>: 원거리 관찰에서 빨대·손잡이·병목이 누락돼 초기 높이가 낮게 잡히면 <code>Z-slice</code>가 실제 물체 상단을 로봇으로 오인해 잘라냄.</li>
+                  <li><strong>6-DoF 측면(수평) 접근 시 손가락 점군 100% 누수</strong>: 그리퍼가 물체와 <em>같은 Z 높이</em>에서 진입하면 높이 기준만으로는 손가락을 지울 수 없어 파지 중심이 3 cm 가까이 밀림.</li>
+                </ol>
+              </li>
+              <li><strong>부수 발굴 버그 2건(시각화·실물리 검증 중 포착)</strong>:
+                <ul>
+                  <li>DRCF 3.0.1 에뮬레이터는 부팅 직립 자세(<code>[0,0,0,0,0,0]</code>)에서 <code>set_current_tcp</code>를 먼저 호출하면 이후 첫 <code>amovel</code>이 <code>index: 1908 (6038 deg/s)</code> 특이점 알람으로 거절됨 → 단일 제어권(<code>task_executor_node</code>)이 <code>lookout([0,-5,80,0,105,0])</code> 전개 완료 직후 <code>/sim/register_tcp</code>를 동기 호출하도록 경합 제거.</li>
+                  <li>MCAP 대시보드 시각 검수 과정에서 <code>ArmTelemetry</code>가 이동 중 TCP 포즈·외력·<code>grip_detected</code>를 누락하던 버그를 즉시 발견·수정(<code>get_diagnostics()</code> + <code>get_grip_detected()</code>).</li>
+                </ul>
+              </li>
+            </ul>
+          </div>
+          <div class="block">
+            <span class="badge b-solution">정석 구현: URDF STL Convex-Hull + tf2 & 관측성 내장</span>
+            <ul>
+              <li><strong><code>UrdfMeshSelfFilter</code></strong> (<code>src/cobot2_perception/cobot2_perception/urdf_self_filter.py</code>): <code>ament_index</code>로 <code>onrobot_rg_description</code>의 실제 충돌 STL 7개 링크(총 6,290 삼각형)를 로드해 3D <code>scipy.spatial.ConvexHull</code> 반공간(<code>A·p_local + b ≤ 8 mm</code>)으로 사전 컴파일, 외부 메쉬 라이브러리 의존성 0개.</li>
+              <li><strong>4절 링크 정합 검증</strong>: 해석적 4절 FK(<code>compute_rg2_link_transforms</code>) vs 실시간 Gazebo <code>/tf</code> 7개 링크 오차 최대 <strong><code>0.023 mm</code></strong> (<code>base/outer/inner_knuckle 0.000 mm</code>).</li>
+              <li><strong>실시간 RViz2 · 동적 A/B 전환</strong>: <code>ros2 param set /cobot2_grasp_estimator self_filter_mode z_slice|urdf_mesh</code>로 실행 중 실시간 전환, <code>/cobot2/self_filter_markers</code>(반투명 시안 7링크 메쉬) + <code>/cobot2/self_filter_cloud</code>(초록=물체, 주황=제거된 로봇, 파랑=인접 장애물) 발행 + 전용 <code>config/rviz/self_filter_debug.rviz</code>.</li>
+              <li><strong>재사용 아카이브 파이프라인</strong>: <code>RefineDiagnostics</code> 내부 계측 구조체 + <code>ros2 run cobot2_perception run_exp01_self_filter</code> + <code>plot_mcap_episode</code> CLI 구축.</li>
+            </ul>
+          </div>
+          <div class="block full">
+            <span class="badge b-evidence">Exp 01 정량 비교표 (Before Z-slice → After URDF STL Mesh + tf2)</span>
+            <table>
+              <thead>
+                <tr>
+                  <th>시나리오</th>
+                  <th>물체 보존율 (Obj Preserved)</th>
+                  <th>손가락 누수율 (Finger Leakage)</th>
+                  <th>중심 XY 오차</th>
+                  <th>상면 Z 오차</th>
+                  <th>폭 추정 오차</th>
+                  <th>필터 시간</th>
+                </tr>
+              </thead>
+              <tbody>
+                <tr>
+                  <td><strong>A. 수직 Pre-grasp (실물리 Gazebo 머그컵)</strong><br><small>실제 D435i RGB-D + 7개 링크 live <code>/tf</code> (로봇 1,454점 · 머그 1,792점)</small></td>
+                  <td><code>100.0%</code> → <strong class="status-pass">100.0%</strong></td>
+                  <td><code>0.0%</code> → <strong class="status-pass">0.0%</strong></td>
+                  <td><code>7.01</code> → <code>7.01 mm</code></td>
+                  <td><code>+2.06</code> → <code>+2.06 mm</code></td>
+                  <td><code>+4.0</code> → <code>+4.0 mm</code></td>
+                  <td><code>0.09</code> → <code>11.24 ms</code></td>
+                </tr>
+                <tr>
+                  <td><strong>B. 돌출부 높이 과소추정 (+75 mm 빨대/캡)</strong><br><small>원거리 과소추정 시 <code>Z-slice</code>가 상단 93점 절단</small></td>
+                  <td><strong style="color:var(--red);">83.97%</strong> → <strong class="status-pass">100.0%</strong></td>
+                  <td><code>0.0%</code> → <strong class="status-pass">0.0%</strong></td>
+                  <td><code>0.21</code> → <code>0.21 mm</code></td>
+                  <td><strong style="color:var(--red);">-45.45 mm</strong> → <strong class="status-pass">-14.11 mm</strong></td>
+                  <td><code>-6.9</code> → <code>-8.1 mm</code></td>
+                  <td><code>0.01</code> → <code>2.37 ms</code></td>
+                </tr>
+                <tr>
+                  <td><strong>C. 6-DoF 수평 측면 접근 (Side-Grasp)</strong><br><small>물체와 같은 Z 높이에서 RG2 진입 → <code>Z-slice</code> 손가락 256점 누수</small></td>
+                  <td><code>100.0%</code> → <strong class="status-pass">100.0%</strong></td>
+                  <td><strong style="color:var(--red);">33.29%</strong> → <strong class="status-pass">0.0%</strong></td>
+                  <td><strong style="color:var(--red);">29.31 mm</strong> → <strong class="status-pass">0.28 mm</strong> (104× 개선)</td>
+                  <td><code>-18.35</code> → <code>-12.33 mm</code></td>
+                  <td><strong style="color:var(--red);">+29.7 mm</strong> → <strong class="status-pass">-4.5 mm</strong></td>
+                  <td><code>0.00</code> → <code>2.11 ms</code></td>
+                </tr>
+              </tbody>
+            </table>
+          </div>
+          <div class="block full">
+            <span class="badge b-outcome">발표·문서용 시각 근거 아카이브 (docs/experiments/exp01_self_filter_zslice_vs_urdf_mesh/)</span>
+            <p style="margin:6px 0 10px; color:var(--muted);">
+              상단: Before(<code>Z-slice</code>) vs After(<code>URDF STL Mesh + tf2</code>) 3개 시나리오 단면도 대조 슬라이드 ·
+              하단: 실제 Gazebo <code>urdf_mesh</code> 2스텝 파지 에피소드 MCAP(<code>8,537 msgs</code>) 동기화 대시보드(접촉 피크 <code>19.68 N &lt; 20 N</code>, 파지 인양 중 머그컵 자중 <code>Fz = -2.33 N</code> 및 <code>GRIP=1</code> 물리 스톨 <code>1,026</code> 샘플 동기화).
+            </p>
+            <img src="experiments/exp01_self_filter_zslice_vs_urdf_mesh/comparison_slide.png" alt="Exp 01 Before vs After Self-Filter Comparison Slide" style="width:100%; border-radius:10px; border:1px solid var(--border); margin-bottom:14px;" />
+            <img src="experiments/exp01_self_filter_zslice_vs_urdf_mesh/mcap_dashboard.png" alt="Real Gazebo MCAP Episode Contextual Dashboard" style="width:100%; border-radius:10px; border:1px solid var(--border); margin-bottom:10px;" />
+            <ul>
+              <li><span class="status-pass">PASS</span> pytest 전체 스위트 <strong>51/51 통과</strong> (신규 URDF 7링크 STL · 4절 평행 FK · Scenario B/C 회귀 게이트 · 동적 <code>self_filter_mode</code> 전환 · RViz 마커/점군 · MCAP 대시보드 생성 포함).</li>
+              <li><span class="status-pass">PASS</span> 정적 위생 감사(<code>code_hygiene_guard.py --audit</code>): <code>src/cobot2_*</code> 전체 <strong>탐지 0건</strong>.</li>
+              <li><span class="status-pass">PASS</span> 실시간 Gazebo Harmonic E2E(<code>self_filter_mode:=urdf_mesh</code>, <code>record_bag:=true</code>): <code>PLACE_AT</code> (<code>Δxy=1.7 mm, W=69.8 → open 91.8 mm</code>) + <code>call_button PRESS</code> (<code>4.01 mm</code>) 전 항목 통과.</li>
+              <li>상세 산출물: <a href="experiments/exp01_self_filter_zslice_vs_urdf_mesh/report.md" style="color:var(--accent);">report.md</a> · <a href="experiments/exp01_self_filter_zslice_vs_urdf_mesh/before_scenarios.png" style="color:var(--accent);">before_scenarios.png</a> · <a href="experiments/exp01_self_filter_zslice_vs_urdf_mesh/after_scenarios.png" style="color:var(--accent);">after_scenarios.png</a> · <a href="experiments/exp01_self_filter_zslice_vs_urdf_mesh/before_metrics.json" style="color:var(--accent);">before_metrics.json</a> · <a href="experiments/exp01_self_filter_zslice_vs_urdf_mesh/after_metrics.json" style="color:var(--accent);">after_metrics.json</a></li>
+            </ul>
+          </div>
+        </div>
+      </article>
+
+      <!-- 사건 10 -->
+      <article class="case" id="case-10">
+        <div class="case-header">
+          <h3 class="case-title">사건 10 (Exp 02). 3D 깊이 단차 그래프 분리 · 짐벌 락 없는 TCP 3축 조그/6-DoF HMI · 전수 감사 및 실기 캘리브레이션 도우미</h3>
+          <div><span class="case-id">사건 10 · 현재</span> <span class="case-date">2026-12-27 새벽 · Exp 02 & 실기 프리플라이트 검증 완료</span></div>
+        </div>
+        <div class="blocks">
+          <div class="block">
+            <span class="badge b-problem">문제 인식 (3대 현장 증상 포착 & 전수 감사 요청)</span>
+            <blockquote>"약통을 선택해도 왜 뒤에 큰 게 선택되는 거지? 수동 조그의 회전은 왜 안 되지? WASD나 우클릭 드래그+휠로 TCP 기준 3축 회전이 가능하게 하고, 6-DoF 파지 높이와 각도도 HMI에서 직관적으로 다루자. 실기에서도 인식·동작·HMI·조그가 문제없이 돌아가게 로직 버그 검사와 대화형 캘리브레이션 도우미까지 한 번에 정리하자."</blockquote>
+            <ul>
+              <li><strong>증상 1 (배경 물체 병합)</strong>: 외부 세그멘테이션 미기동 상태에서 로컬 RGB-D 클릭 폴백이 <code>above_2d = (z ≥ floor + 4 mm)</code> 2D 이진 마스크에 <code>cv2.connectedComponents</code>를 적용해, 2D 화면상 맞닿아 보이는 앞쪽 약통(<code>Z=173 mm</code>)과 뒤쪽 스위치 패널(<code>Z=149 mm</code>)을 한 덩어리로 병합.</li>
+              <li><strong>증상 2 (회전 조그 불능 & 짐벌 락)</strong>: HMI 수동 패널과 브리지 간 키 불일치로 회전 조그가 <code>0°</code>로 증발했고, 실행기는 두산 ZYZ 오일러 각에 단순 덧셈을 수행해 수직 자세(<code>ry=180°</code>)에서 특이점(짐벌 락)이 발생.</li>
+              <li><strong>증상 3 (실기 전환 지뢰)</strong>: 5개 패키지 전수 코드 감사 결과 실기 RealSense 기본 해상도(<code>1280×720</code>) 클릭 좌표 미보정, 실기 RT 스트림 비활성 시 외력 차트 정지 등 총 8건의 로직/배선 버그 적발.</li>
+            </ul>
+          </div>
+          <div class="block">
+            <span class="badge b-solution">정석 해결 아키텍처 (작업 A · B · C + 실기 도우미)</span>
+            <ul>
+              <li><strong>작업 A — TCP/Base 회전행렬 조그 & WASD/3D 트랙패드</strong>:
+                <ul>
+                  <li><code>compute_jog_target_pose</code>: <code>R_rg2_new = R_rg2_cur · R_delta</code>(TCP 프레임) 및 <code>R_new = R_delta · R_cur</code>(Base 프레임) 행렬 합성 후 해석적 ZYZ 역변환으로 <strong><code>ry=180°</code> 짐벌 락 완전 제거</strong>(3축 직교성 오차 <code>&lt; 10⁻⁴</code>).</li>
+                  <li>안전 체크박스(Deadman) + 입력창 포커스 가드 + <code>WASD/RF/QE</code> 키보드 + 3D 트랙패드(좌드래그 XY, 우드래그 2축 회전, 마우스 휠 120 ms 디바운스 제3축 회전 + 축 매핑 토글).</li>
+                </ul>
+              </li>
+              <li><strong>작업 B — HMI 6-DoF 반구 다이얼 · 측면 <code>Zg</code> 슬라이더 & <code>1280×720</code> 보정</strong>:
+                <ul>
+                  <li>2D 반구 나침반 다이얼(<code>수직 0° / 사선 35° / 측면 85°</code> 프리셋 + 손가락 회전)과 측면 높이 바(<code>Zg</code>) 내장, <code>/cobot2/grasp_overlay</code>에 3D 접근 화살표 실시간 투영.</li>
+                  <li><code>_canvas_to_raw_uv</code> 도입으로 Gazebo(<code>640×480</code>)와 실기 RealSense(<code>1280×720</code>) 모두 1:1 픽셀 역변환 보장.</li>
+                </ul>
+              </li>
+              <li><strong>작업 C (Exp 02) — 3D 깊이 단차 희소 그래프 연결 성분</strong>:
+                <ul>
+                  <li><code>segment_3d_depth_connected_components</code>: 인접 4-이웃 픽셀 간 3D 유클리드 거리 <code>‖p_base(i) − p_base(j)‖₂ ≤ 14 mm</code>일 때만 간선을 연결하는 <code>scipy.sparse.csgraph</code> 분리기를 초기 클릭과 2스텝 근접 재관측 양쪽에 적용(<code>depth_edge_jump_m</code> 동적 파라미터 지원).</li>
+                </ul>
+              </li>
+              <li><strong>대화형 실기 도우미 (<code>real_hw_assistant</code>) & <code>cobot2_real_app.launch.py</code></strong>:
+                <ul>
+                  <li>6단계 한글 해설 출력 + 무동작 감사(<code>--check-only</code>) + TCP(<code>GripperDA_v2, 222 mm</code>) 교차 검증/등록 + D435i 비접촉 평면 vs 종이 접촉 <code>floor_z_mm</code>/Hand-Eye Z 오차 동시 보정 + <code>/cobot2/tare_ft</code> 영점 및 1 Hz 외력 폴백.</li>
+                </ul>
+              </li>
+            </ul>
+          </div>
+          <div class="block full">
+            <span class="badge b-evidence">전수 감사 발굴 8대 로직·실기 지뢰 해결 요약 & Exp 02 정량 비교표</span>
+            <table>
+              <thead>
+                <tr>
+                  <th>시나리오 (Exp 02)</th>
+                  <th>타깃 순수도 (Purity)</th>
+                  <th>배경 오염율 (Bleed)</th>
+                  <th>중심 XY 오차</th>
+                  <th>추정 폭 (정답)</th>
+                  <th>분리 시간</th>
+                </tr>
+              </thead>
+              <tbody>
+                <tr>
+                  <td><strong>A. 주황 약통 클릭 시 뒤쪽 스위치 패널 겹침</strong><br><small>약통 상면 <code>Z=173 mm</code> vs 스위치 패널 <code>Z=149 mm</code> (사용자 화면 재현)</small></td>
+                  <td><strong style="color:var(--red);">46.45%</strong> → <strong class="status-pass">100.0%</strong></td>
+                  <td><strong style="color:var(--red);">53.55%</strong> → <strong class="status-pass">0.0%</strong></td>
+                  <td><strong style="color:var(--red);">34.71 mm</strong> → <strong class="status-pass">0.13 mm</strong> (267× 개선)</td>
+                  <td><strong style="color:var(--red);">66.4 mm</strong> → <strong class="status-pass">40.8 mm</strong> (44.0 mm)</td>
+                  <td><code>294.47</code> → <code>6.93 ms</code></td>
+                </tr>
+                <tr>
+                  <td><strong>B. 사선 24° 시야 — 앞쪽 노란 컵과 뒤쪽 큰 상자 겹침</strong><br><small>3D 공극 <code>44.5 mm</code>가 존재하나 2D 실루엣이 연속 중첩</small></td>
+                  <td><strong style="color:var(--red);">29.95%</strong> → <strong class="status-pass">100.0%</strong></td>
+                  <td><strong style="color:var(--red);">70.05%</strong> → <strong class="status-pass">0.0%</strong></td>
+                  <td><strong style="color:var(--red);">24.39 mm</strong> → <strong class="status-pass">0.13 mm</strong></td>
+                  <td><strong style="color:var(--red);">120.9 mm</strong> → <strong class="status-pass">50.7 mm</strong> (56.0 mm)</td>
+                  <td><code>4.09</code> → <code>9.42 ms</code></td>
+                </tr>
+                <tr>
+                  <td><strong>C. 길고 낮은 단일 리모컨 (과분할·손실 0% 검증)</strong><br><small>기울어진 단일 물체(<code>44×145 mm</code>) 연속 표면 보존 확인</small></td>
+                  <td><code>100.0%</code> → <strong class="status-pass">100.0%</strong></td>
+                  <td><code>0.0%</code> → <strong class="status-pass">0.0%</strong></td>
+                  <td><code>0.00</code> → <strong class="status-pass">0.00 mm</strong></td>
+                  <td><code>46.6</code> → <code>46.6 mm</code> (44.0 mm)</td>
+                  <td><code>2.85</code> → <code>7.13 ms</code></td>
+                </tr>
+              </tbody>
+            </table>
+          </div>
+          <div class="block full">
+            <span class="badge b-outcome">Exp 02 한글 시각 비교 아카이브 (docs/experiments/exp02_rgbd_3d_depth_edge_segmentation/)</span>
+            <p style="margin:6px 0 10px; color:var(--muted);">
+              상단: 케이스 A 개별 원본 비교(개선 전 스위치 패널 병합 vs 개선 후 약통 단독 분리) · 하단: 시나리오 A/B/C 종합 3D 평면도 비교 슬라이드.
+            </p>
+            <div style="display:grid; grid-template-columns:1fr 1fr; gap:10px; margin-bottom:12px;">
+              <img src="experiments/exp02_rgbd_3d_depth_edge_segmentation/case_A_before.png" alt="Exp 02 Case A Before 2D Connected Components" style="width:100%; border-radius:10px; border:1px solid var(--border);" />
+              <img src="experiments/exp02_rgbd_3d_depth_edge_segmentation/case_A_after.png" alt="Exp 02 Case A After 3D Depth-Edge Graph Segmentation" style="width:100%; border-radius:10px; border:1px solid var(--border);" />
+            </div>
+            <img src="experiments/exp02_rgbd_3d_depth_edge_segmentation/comparison_slide.png" alt="Exp 02 Before vs After 3D Depth-Edge Segmentation Comparison Slide" style="width:100%; border-radius:10px; border:1px solid var(--border); margin-bottom:10px;" />
+            <ul>
+              <li><span class="status-pass">PASS</span> pytest 전체 스위트 <strong>55/55 통과</strong> (신규 TCP 3축 짐벌 락 제거 행렬 조그 · 6-DoF 반구 쿼터니언 왕복 &amp; <code>1280×720</code> 스케일 보정 · Exp 02 3개 시나리오 회귀 게이트 · 작업대 깊이 평면 캘리브레이터 · 실시간 ROS 2 Action/Service 통합 검증 포함).</li>
+              <li><span class="status-pass">PASS</span> HMI 위젯 스모크 검증(<code>ManualControlPanel</code> 트랙패드/휠/프레임 토글 + <code>CameraGraspPanel</code> 6-DoF 다이얼/<code>1280×720</code> 역변환) 및 가동 중인 Gazebo 스택 대상 무동작 <code>real_hw_assistant --check-only</code> 전 단계(DDS · M0609 · RG2 · D435i · 7링크 TF · <code>GripperDA_v2 221.4≈222.0 mm</code>) 통과.</li>
+              <li><span class="status-pass">PASS</span> 정적 위생 감사(<code>code_hygiene_guard.py --audit</code>): <code>src/cobot2_*</code> 전체 <strong>탐지 0건</strong>.</li>
+              <li>상세 산출물: <a href="experiments/exp02_rgbd_3d_depth_edge_segmentation/report.md" style="color:var(--accent);">report.md</a> · <a href="experiments/exp02_rgbd_3d_depth_edge_segmentation/case_A_before.png" style="color:var(--accent);">case_A_before.png</a> · <a href="experiments/exp02_rgbd_3d_depth_edge_segmentation/case_A_after.png" style="color:var(--accent);">case_A_after.png</a> · <a href="experiments/exp02_rgbd_3d_depth_edge_segmentation/case_B_before.png" style="color:var(--accent);">case_B_before.png</a> · <a href="experiments/exp02_rgbd_3d_depth_edge_segmentation/case_B_after.png" style="color:var(--accent);">case_B_after.png</a> · <a href="experiments/exp02_rgbd_3d_depth_edge_segmentation/case_C_before.png" style="color:var(--accent);">case_C_before.png</a> · <a href="experiments/exp02_rgbd_3d_depth_edge_segmentation/case_C_after.png" style="color:var(--accent);">case_C_after.png</a> · <a href="experiments/exp02_rgbd_3d_depth_edge_segmentation/before_metrics.json" style="color:var(--accent);">before_metrics.json</a> · <a href="experiments/exp02_rgbd_3d_depth_edge_segmentation/after_metrics.json" style="color:var(--accent);">after_metrics.json</a></li>
+            </ul>
+          </div>
+        </div>
+      </article>
+    </section>
+
+    <!-- ===================================================================== -->
+    <!-- APPENDIX 1: HMI 내부 통신 매트릭스                                       -->
+    <!-- ===================================================================== -->
+    <section id="appendix-hmi">
+      <h2 class="sec-title">부록 A. HMI (cobot2_hmi) 내부 통신 구조 Before / After</h2>
+      <p style="color:var(--muted);">
+        HMI 콘솔은 로봇 드라이버나 카메라를 직접 import하지 않고, 스레드 안전 브리지(<code>HmiRosBridge</code>)를 통해 아래 7개 채널로만 다른 노드와 통신합니다.
+      </p>
+      <table>
+        <thead>
+          <tr>
+            <th>기능 영역</th>
+            <th>통신 상대 노드</th>
+            <th>Before (프로토타입 우회로)</th>
+            <th>After (Option A ROS 2 실무 정석)</th>
+          </tr>
+        </thead>
+        <tbody>
+          <tr>
+            <td><strong>1. 영상 · 오버레이 수신</strong></td>
+            <td>카메라 / <code>cobot2_perception</code> / 세그</td>
+            <td>Topic (<code>sensor_msgs/Image</code>, Sensor QoS)</td>
+            <td><strong>유지</strong> (<code>/camera/color/image_raw</code>, <code>/cobot2/grasp_overlay</code>, <code>/seg/overlay</code>)</td>
+          </tr>
+          <tr>
+            <td><strong>2. 클릭·드래그·수동 파지 추정 & 3D 질의</strong></td>
+            <td><code>cobot2_perception</code></td>
+            <td><code>/cobot2/grasp_request</code> + <code>/cobot2/point_query_result</code> (JSON 토픽 2개로 RPC 흉내)</td>
+            <td><strong>ROS 2 Service</strong>: <code>/cobot2/estimate_grasp</code> (<code>EstimateGrasp.srv</code>), <code>/cobot2/query_point_3d</code> (<code>QueryPoint3D.srv</code>) + 타입 토픽 <code>/cobot2/primary_target</code> (<code>GraspTarget.msg</code>)</td>
+          </tr>
+          <tr>
+            <td><strong>3. 장기 태스크 실행 · 진행률 · 취소</strong></td>
+            <td><code>cobot2_control</code></td>
+            <td><code>/cobot2/task_command</code> + <code>task_event</code> + <code>task_result</code> (JSON) + <code>/cobot2/task_cancel</code></td>
+            <td><strong>ROS 2 Action</strong>: <code>/cobot2/execute_task</code> (<code>ExecuteTask.action</code> — Goal/Feedback/Result/Cancel 단일 프로토콜)</td>
+          </tr>
+          <tr>
+            <td><strong>4. 수동 조그 · 임의 좌표 · RG2 제어</strong></td>
+            <td><code>cobot2_control</code></td>
+            <td><code>/cobot2/manual_command</code> + <code>manual_result</code> (JSON)</td>
+            <td><strong>ROS 2 Action</strong>: <code>/cobot2/manual_move</code> (<code>ManualMove.action</code>)</td>
+          </tr>
+          <tr>
+            <td><strong>5. 실시간 텔레메트리 · 외력 · 버튼</strong></td>
+            <td><code>cobot2_control</code> / <code>cobot2_sim</code></td>
+            <td><code>/cobot2/telemetry</code> (JSON), <code>/sim/button_events</code> (JSON)</td>
+            <td><strong>타입 Topic</strong>: <code>ArmTelemetry.msg</code> (15 Hz), <code>ButtonEvent.msg</code>, <code>/rt_topic/external_tcp_force</code> (PlotJuggler/Foxglove 즉시 호환)</td>
+          </tr>
+          <tr>
+            <td><strong>6. 런타임 외력 상한 · 속도 · 2스텝 토글</strong></td>
+            <td><code>cobot2_control</code></td>
+            <td><code>/cobot2/runtime_config_cmd</code> (JSON) + <code>get_runtime_config</code> (<code>Trigger</code>)</td>
+            <td><strong>ROS 2 Dynamic Parameters</strong>: <code>/cobot2_task_executor/set_parameters</code> (<code>rcl_interfaces/srv/SetParameters</code>)</td>
+          </tr>
+          <tr>
+            <td><strong>7. 인자 없는 단발 복구 · 영점 · 확인</strong></td>
+            <td><code>cobot2_control</code> / <code>cobot2_sim</code></td>
+            <td><code>std_srvs/srv/Trigger</code></td>
+            <td><strong>유지 (정석)</strong>: <code>confirm_handover</code>, <code>recover_place_down</code>, <code>recover_release</code>, <code>reset_tidy_slots</code>, <code>/sim/tare_ft</code></td>
+          </tr>
+        </tbody>
+      </table>
+    </section>
+
+    <!-- ===================================================================== -->
+    <!-- APPENDIX 2: 비표준 Shortcut 검역 & 개선 대조표                           -->
+    <!-- ===================================================================== -->
+    <section id="appendix-audit">
+      <h2 class="sec-title">부록 B. 비표준 Shortcut 전면 검역 (repo-audit) 해결 대조표</h2>
+      <table>
+        <thead>
+          <tr><th>분류</th><th>적발된 Shortcut</th><th>Option A 해결 결과</th><th>상태</th></tr>
+        </thead>
+        <tbody>
+          <tr><td>즉시 분리</td><td>평탄 루트 스크립트 + <code>ExecuteProcess(["python3"])</code> + <code>sys.path.insert</code></td><td>5개 표준 패키지(<code>src/cobot2_*</code>) + <code>Node(package=..., executable=...)</code> 전환, 중복 루트 스크립트 제거</td><td class="status-pass">해결 완료</td></tr>
+          <tr><td>즉시 분리</td><td>비타입 JSON-over-<code>std_msgs/String</code> 토픽 & Pub/Sub RPC & <code>Trigger</code> 남용</td><td><code>cobot2_msgs</code> 타입 IDL(4 msg, 3 srv, 2 action) + Dynamic <code>SetParameters</code> 전환. 팀원 <code>/selected_object</code>는 선택적 경계 브리지로 격리</td><td class="status-pass">해결 완료</td></tr>
+          <tr><td>즉시 분리</td><td>이동 전 그리퍼 선행 개방 + 상대 각도 누적 버그 + 수직 전용 4-DoF</td><td>좁은 폭(20 mm) 이동 → <code>Pre-grasp</code> <code>RefineGrasp.srv</code> → 회랑 클램핑 최소 개방 + <code>R_LINK6_TO_RG2</code> 6-DoF 절대 ZYZ 정합</td><td class="status-pass">해결 완료</td></tr>
+          <tr><td>설정 외부화</td><td><code>.npy</code> Hand-Eye 파일 개별 로딩 vs <code>tf2</code> 이중 진실</td><td><code>zones.yaml</code> 기본 <code>.npy</code> 제거, <code>tf2</code> 단일 진실 공급원 통일</td><td class="status-pass">해결 완료</td></tr>
+          <tr><td>설정 외부화</td><td><code>TimerAction</code> 고정 시간 지연 기동</td><td><code>RegisterEventHandler(OnProcessExit)</code> 이벤트 체이닝 전환</td><td class="status-pass">해결 완료</td></tr>
+          <tr><td>설정 외부화</td><td>Core 코드 내부 <code>os.environ["CYCLONEDDS_URI"]</code> 변조 & 예시 IP</td><td>노드 내 환경변수 변조 제거 → <code>scripts/ros_env.sh local/lan</code> 분리, 설정 주석 플레이스홀더 정제</td><td class="status-pass">해결 완료</td></tr>
+          <tr><td>설정 외부화</td><td><code>PointCloud2</code> 파이썬 루프 언패킹 & 작업 트리 <code>results/bags</code></td><td>NumPy structured dtype 벡터화 + CWD 독립 <code>&lt;ws&gt;/bag</code>(<code>.gitignore</code> 등록)</td><td class="status-pass">해결 완료</td></tr>
+          <tr><td>격리 보존</td><td>레거시 루트 <code>pick_lift.py</code>(직접 Modbus), <code>live_click.py</code>, <code>live_object.py</code></td><td>팀원 <code>origin/main</code> 머지 충돌 방지를 위해 Core 패키지 밖 루트에 미수정 격리 보존 (팀 싱크 후 <code>legacy/</code> 이동 예정)</td><td class="status-warn">의도된 격리</td></tr>
+          <tr><td>차기 마일스톤</td><td><code>amovel</code> 직선 이동 → MoveIt 2 + Pilz LIN + OctoMap + ACM</td><td>로컬 MoveIt 2/Pilz/Ruckig 설치 확인 완료 — 다음 마일스톤에서 <code>ArmStep.Generator</code> 백엔드로 연결 예정</td><td class="status-warn">2단계 예정</td></tr>
+        </tbody>
+      </table>
+    </section>
+  </main>
+</div>
+
+<script>
+  const searchInput = document.getElementById("glossarySearch");
+  if (searchInput) {
+    searchInput.addEventListener("input", () => {
+      const q = searchInput.value.trim().toLowerCase();
+      document.querySelectorAll("[data-glossary] .g-card").forEach((card) => {
+        const txt = card.textContent.toLowerCase();
+        card.style.display = (!q || txt.includes(q)) ? "" : "none";
+      });
+    });
+  }
+</script>
+</body>
+</html>

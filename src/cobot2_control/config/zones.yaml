@@ -1,0 +1,50 @@
+# cobot2 작업 공간 · 구역 · 6-DoF 2스텝 Closed-Loop 파지 기본 파라미터
+# 좌표 변환은 ROS 2 tf2 (`base_link <- camera_color_optical_frame`)를 단일 진실 공급원으로 사용합니다.
+
+workspace:
+  floor_z_mm: 99.0              # 작업대 기준 높이 (mm, 실기 실측값으로 갱신)
+  floor_gap_mm: 8.0             # 작업대에서 손가락 끝 최소 이격 거리 (mm)
+  grip_depth_mm: 75.0           # 물체 상면에서 손가락이 내려가는 최대 깊이 (mm)
+  max_grasp_width_mm: 95.0      # RG2 안전 파지 최대 폭 (mm)
+  min_object_height_mm: 15.0    # 파지 가능한 최소 물체 높이 (mm)
+  area_x_mm: [200.0, 650.0]     # Base 기준 허용 X 범위 (mm)
+  area_y_mm: [-350.0, 350.0]    # Base 기준 허용 Y 범위 (mm)
+  min_z_mm: 95.0                # Base 기준 절대 하한 Z (mm, 충돌 방지 가드)
+  max_z_mm: 700.0               # Base 기준 절대 상한 Z (mm)
+  lookout_joints_deg: [0.0, -5.0, 80.0, 0.0, 105.0, 0.0]  # TCP Z≈297mm, j2=0/j5=90 특이점 경계 회피 + 작업대 광시야 확보
+  default_tcp_name: "GripperDA_v2"
+
+defaults:
+  approach_clearance_mm: 120.0  # Pre-grasp 접근 이격 거리 (mm, 손목 D435i 근접 유효 깊이 확보)
+  transit_gripper_width_mm: 20.0 # Transit 이동 중 유지할 좁은 그리퍼 폭 (mm)
+  finger_margin_per_side_mm: 11.0 # Pre-grasp 최소 개방 시 양쪽 손가락 여유 (mm/side)
+  enable_closed_loop_refine: true # 2-Step Pre-grasp Look-again 기본 활성화
+  lift_mm: 100.0
+  travel_speed_mm_s: 40.0
+  descend_speed_mm_s: 15.0
+  joint_speed_deg_s: 30.0
+  grip_force_n: 15.0
+  touch_force_n: 8.0
+  pull_threshold_n: 4.0
+  handover_timeout_s: 15.0
+  safety_max_force_n: 20.0
+  fail_hold: true
+  max_retries: 0
+
+zones:
+  user_handover:
+    description: "사용자에게 물체를 전달하는 기본 위치 (Base 기준 mm, ZYZ deg)"
+    base_pose_mm: [480.0, 0.0, 380.0, 0.0, 135.0, 0.0]
+  place_default:
+    description: "목적지 미지정 시 기본 내려놓기 위치"
+    base_pose_mm: [420.0, 200.0, 160.0, 0.0, 180.0, 0.0]
+  safe_drop:
+    description: "Fail-Hold 중단 후 안전하게 내려놓을 임시 구역"
+    base_pose_mm: [380.0, 180.0, 150.0, 0.0, 180.0, 0.0]
+  tidy_tray:
+    description: "정리 트레이 슬롯 좌표 목록 (순차 배치)"
+    slots_base_pose_mm:
+      - [360.0, -220.0, 150.0, 0.0, 180.0, 0.0]
+      - [460.0, -220.0, 150.0, 0.0, 180.0, 0.0]
+      - [360.0, -120.0, 150.0, 0.0, 180.0, 0.0]
+      - [460.0, -120.0, 150.0, 0.0, 180.0, 0.0]

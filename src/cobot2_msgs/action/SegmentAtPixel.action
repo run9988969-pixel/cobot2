@@ -1,0 +1,22 @@
+# 단발성 원격 세그멘테이션 정식 Action 계약 (Goal ID 기반 1:1 정합 · Cancel · Feedback)
+# - 기본 원칙: 요청자는 클릭/시선 확정 시점의 정확한 RGB-D 스냅샷(rgb, depth, camera_info)을 Goal에 담아 전달합니다.
+# - rgb.data가 비어 있는 경우(예: CLI 수동 호출)에만 서버가 구독 중인 최신 동기 RGB-D 프레임을 사용합니다.
+std_msgs/Header header
+string mode                           # point_prompt | auto_mask_nearest
+int32 u                               # 대상 픽셀 X
+int32 v                               # 대상 픽셀 Y
+string class_hint                     # 선택: 오픈 어휘 프롬프트 (예: "cup")
+sensor_msgs/Image rgb                 # 선택: 스냅샷 RGB (비어 있으면 서버 최신 프레임 사용)
+sensor_msgs/Image depth               # 선택: 정렬 깊이 (16UC1 mm 또는 32FC1 m)
+sensor_msgs/CameraInfo camera_info    # 선택: 카메라 내부 파라미터
+---
+bool success
+string error_code                     # "" | NO_FRAME | TARGET_NOT_FOUND | BACKEND_ERROR | TIMEOUT | CANCELED
+string message
+string label                          # 분리된 물체 이름
+float32 score                         # 신뢰도 (0.0 ~ 1.0)
+sensor_msgs/Image mask                # MONO8 이진 마스크 (255=대상, 0=배경)
+sensor_msgs/PointCloud2 target_cloud  # optical frame [m] 대상 점군
+---
+string stage                          # ENCODING | SEGMENTING | BACKPROJECTING
+float32 elapsed_s

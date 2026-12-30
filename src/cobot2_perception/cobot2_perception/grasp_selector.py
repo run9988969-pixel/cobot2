@@ -1,0 +1,436 @@
+"""Pure-NumPy multi-candidate local antipodal grasp selector (REP-103 SI units: m, rad).
+
+Combines the local cross-section & parallel-side scoring philosophy from `modular-grasp`
+with corridor-clearance-aware yaw selection and medial-axis interior anchoring:
+  - Handles curved objects (e.g. banana) by sampling interior anchors via 2D distance transform
+    and measuring local cross-section width within a ±10 mm finger strip instead of global PCA bounds.
+  - Handles round/cluttered objects (e.g. apple near banana tip) by sweeping candidate angles and
+    preferring unobstructed finger-entry corridors (`compute_corridor_clearance_m`).
+  - Zero mandatory PyTorch dependency (runs <25 ms on CPU), with an optional `ai_quality_fn`
+    hook so GPU-side `GR-ConvNet` Cornell scores can plug in seamlessly when available.
+"""
+
+from __future__ import annotations
+
+from collections import Counter
+from dataclasses import dataclass, field
+import math
+from typing import Callable, Dict, List, Optional, Tuple
+
+import numpy as np
+
+from .pca_2d import Pca2DConfig, estimate_grasp_2d_pca, normalize_pi_yaw
+
+
+@dataclass(frozen=True)
+class AntipodalConfig:
+    grid_res_m: float = 0.002           # 2 mm 2D occupancy grid for distance transform
+    strip_half_m: float = 0.010         # ±10 mm finger pad strip half-width
+    piece_gap_m: float = 0.008          # 8 mm gap splits disconnected cross-sections
+    min_width_m: float = 0.005
+    max_width_m: float = 0.094
+    max_tilt_deg: float = 30.0          # Wall slope >= 30 deg -> 0 parallel-side score
+    edge_margin_m: float = 0.015        # >= 15 mm from object tips -> full edge score
+    num_angles: int = 12                # 15 deg angular sweep (0..165 deg)
+    max_interior_anchors: int = 6       # Additional ridge anchors spaced >= 18 mm apart
+    anchor_spacing_m: float = 0.018
+    # Multi-criterion weights (sum = 100)
+    w_center: float = 30.0
+    w_side: float = 30.0
+    w_corridor: float = 20.0
+    w_compact: float = 10.0
+    w_edge: float = 10.0
+    click_affinity_bonus: float = 8.0   # Gentle bias toward user-clicked region when unpinned
+
+
+@dataclass
+class GraspCandidateScore:
+    anchor_kind: str
+    center_xy_m: Tuple[float, float]
+    yaw_deg: float
+    width_m: float
+    clearance_width_m: float
+    side_obstacle_m: float
+    open_width_m: float
+    blocked: bool
+    tilt_deg: float
+    score: float
+    parts: Dict[str, float] = field(default_factory=dict)
+
+
+@dataclass
+class AntipodalSelection:
+    best: Optional[GraspCandidateScore]
+    total_evaluated: int
+    passed_count: int
+    rejected_reasons: Dict[str, int]
+    top_candidates: List[GraspCandidateScore] = field(default_factory=list)
+
+
+def _local_connected_piece(values: np.ndarray, gap_m: float = 0.008) -> Tuple[float, float]:
+    """Extract the connected 1D interval containing 0 (or closest to 0), using robust 2..98% ends."""
+    arr = np.sort(np.asarray(values, dtype=np.float64))
+    if arr.size == 0:
+        return 0.0, 0.0
+    if arr.size == 1:
+        return float(arr[0]), float(arr[0])
+    splits = np.nonzero(np.diff(arr) > float(gap_m))[0] + 1
+    parts = np.split(arr, splits)
+    # Pick segment closest to 0 (distance 0 if segment straddles 0)
+    chosen = min(parts, key=lambda p: max(float(p[0]), -float(p[-1]), 0.0))
+    if chosen.size >= 10:
+        lo, hi = np.percentile(chosen, [2.0, 98.0])
+        return float(lo), float(hi)
+    return float(chosen[0]), float(chosen[-1])
+
+
+def _extract_interior_anchors(
+    xy: np.ndarray,
+    *,
+    cfg: AntipodalConfig,
+    click_xy_m: Optional[Tuple[float, float]] = None,
+    pin_click_center: bool = False,
+) -> Tuple[List[Tuple[str, np.ndarray]], np.ndarray, float]:
+    """Build guaranteed-interior candidate anchors via 2D distance transform + medial ridge sampling."""
+    heart = np.mean(xy, axis=0)
+    reach = max(float(np.percentile(np.linalg.norm(xy - heart[None, :], axis=1), 95.0)), 0.010)
+
+    if pin_click_center and click_xy_m is not None:
+        return [("click_pin", np.array(click_xy_m, dtype=np.float64))], heart, reach
+
+    anchors: List[Tuple[str, np.ndarray]] = []
+    min_xy = np.min(xy, axis=0) - 0.006
+    max_xy = np.max(xy, axis=0) + 0.006
+    res = max(0.001, float(cfg.grid_res_m))
+    gw = int(math.ceil((max_xy[0] - min_xy[0]) / res)) + 1
+    gh = int(math.ceil((max_xy[1] - min_xy[1]) / res)) + 1
+
+    if 3 <= gw <= 400 and 3 <= gh <= 400:
+        grid = np.zeros((gh, gw), dtype=np.uint8)
+        ix = np.clip(np.round((xy[:, 0] - min_xy[0]) / res).astype(np.int32), 0, gw - 1)
+        iy = np.clip(np.round((xy[:, 1] - min_xy[1]) / res).astype(np.int32), 0, gh - 1)
+        grid[iy, ix] = 1
+        try:
+            import cv2
+
+            # Close tiny 1-cell depth gaps before computing interior distance transform
+            k3 = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (3, 3))
+            grid_c = cv2.morphologyEx(grid, cv2.MORPH_CLOSE, k3)
+            dist_map = cv2.distanceTransform(np.pad(grid_c, 1), cv2.DIST_L2, 5)[1:-1, 1:-1] * res
+            ys, xs = np.nonzero(grid_c > 0)
+            if ys.size > 0:
+                wx = min_xy[0] + xs * res
+                wy = min_xy[1] + ys * res
+                d_vals = dist_map[ys, xs]
+                d_heart = np.hypot(wx - heart[0], wy - heart[1])
+
+                # 1) Thickest point closest to CoM (always inside C-shaped objects!)
+                score_dt = d_vals - 0.15 * d_heart
+                best_i = int(np.argmax(score_dt))
+                dt_pt = np.array([wx[best_i], wy[best_i]], dtype=np.float64)
+                anchors.append(("dt_center", dt_pt))
+
+                # 2) User click point (if on or near the object body)
+                if click_xy_m is not None:
+                    c_pt = np.array(click_xy_m, dtype=np.float64)
+                    if float(np.min(np.linalg.norm(xy - c_pt[None, :], axis=1))) <= 0.015:
+                        anchors.append(("click", c_pt))
+
+                # 3) Well-spaced medial-ridge interior anchors along elongated/curved objects
+                d_max = float(np.max(d_vals))
+                ridge_idx = np.nonzero(d_vals >= max(0.004, 0.45 * d_max))[0]
+                if ridge_idx.size > 0:
+                    order = ridge_idx[np.argsort(-(d_vals[ridge_idx] - 0.05 * d_heart[ridge_idx]))]
+                    chosen_pts = [p for _, p in anchors]
+                    added = 0
+                    for idx in order:
+                        cand = np.array([wx[idx], wy[idx]], dtype=np.float64)
+                        if all(float(np.linalg.norm(cand - q)) >= cfg.anchor_spacing_m for q in chosen_pts):
+                            anchors.append((f"ridge_{added}", cand))
+                            chosen_pts.append(cand)
+                            added += 1
+                            if added >= cfg.max_interior_anchors:
+                                break
+        except Exception:
+            pass
+
+    if not anchors:
+        if click_xy_m is not None:
+            anchors.append(("click", np.array(click_xy_m, dtype=np.float64)))
+        anchors.append(("median", np.median(xy, axis=0)))
+    return anchors, heart, reach
+
+
+def _local_minor_yaw_deg(xy: np.ndarray, anchor: np.ndarray, radius_m: float = 0.028) -> Optional[float]:
+    """Estimate local perpendicular grasp yaw from points inside `radius_m` of `anchor`."""
+    d = np.linalg.norm(xy - anchor[None, :], axis=1)
+    sub = xy[d <= radius_m]
+    if sub.shape[0] < 12:
+        return None
+    centered = sub - np.mean(sub, axis=0, keepdims=True)
+    cov = np.cov(centered, rowvar=False)
+    eigvals, eigvecs = np.linalg.eigh(cov)
+    if float(eigvals[1]) < 1e-8:
+        return None
+    minor = eigvecs[:, 0]
+    return float(math.degrees(normalize_pi_yaw(math.atan2(float(minor[1]), float(minor[0])))))
+
+
+def select_best_grasp_local_antipodal(
+    pts_obj_base: np.ndarray,
+    *,
+    neighbor_roi_base: Optional[np.ndarray],
+    floor_z_m: float,
+    z_top_m: float,
+    corridor_fn: Callable[..., Tuple[float, float]],
+    open_width_fn: Callable[..., Tuple[float, bool]],
+    click_xy_m: Optional[Tuple[float, float]] = None,
+    pin_click_center: bool = False,
+    override_yaw_deg: Optional[float] = None,
+    override_width_m: Optional[float] = None,
+    ai_quality_fn: Optional[Callable[[np.ndarray, float], float]] = None,
+    cfg: Optional[AntipodalConfig] = None,
+) -> AntipodalSelection:
+    """Evaluate multi-anchor local cross-sections and return the highest-scoring antipodal grasp."""
+    c = cfg or AntipodalConfig()
+    pts = np.asarray(pts_obj_base, dtype=np.float64).reshape(-1, 3)
+    pts = pts[np.all(np.isfinite(pts), axis=1)]
+    if pts.shape[0] < 12:
+        return AntipodalSelection(best=None, total_evaluated=0, passed_count=0, rejected_reasons={"too_few_pts": 1})
+
+    # Downsample very dense 1280x720 clouds (>1,500 pts) uniformly for <50 ms CPU latency
+    # + exclude low tabletop stereo-bleed skirt (bottom ~25% up to 12 mm) when measuring cross-section width
+    height_m = max(0.005, float(z_top_m) - float(floor_z_m))
+    body_z_cut = float(floor_z_m) + min(0.012, max(0.006, 0.25 * height_m))
+    body_pts = pts[pts[:, 2] >= body_z_cut]
+    if body_pts.shape[0] >= 25:
+        pts = body_pts
+
+    if pts.shape[0] > 1500:
+        stride = max(1, pts.shape[0] // 1500)
+        pts_eval = pts[::stride]
+    else:
+        pts_eval = pts
+    xy = pts_eval[:, :2]
+
+    nbr_eval = neighbor_roi_base
+    if nbr_eval is not None and nbr_eval.shape[0] > 2500:
+        nbr_eval = nbr_eval[:: max(1, nbr_eval.shape[0] // 2500)]
+
+    anchors, heart, reach = _extract_interior_anchors(
+        xy, cfg=c, click_xy_m=click_xy_m, pin_click_center=pin_click_center
+    )
+
+    # Also include global 2D PCA candidate when unpinned and its center lies on the object body
+    pca_yaw_deg: Optional[float] = None
+    if not pin_click_center and pts_eval.shape[0] >= 25:
+        pca_res = estimate_grasp_2d_pca(
+            pts_eval,
+            cfg=Pca2DConfig(
+                floor_z_m=floor_z_m,
+                floor_point_margin_m=0.003,
+                min_valid_points=20,
+                max_gripper_open_m=c.max_width_m,
+                width_occlusion_scale=1.0,
+            ),
+        )
+        if pca_res is not None:
+            pca_yaw_deg = float(pca_res.yaw_deg)
+            pca_xy = pca_res.pos_m[:2]
+            if float(np.min(np.linalg.norm(xy - pca_xy[None, :], axis=1))) <= 0.012:
+                anchors.append(("pca_global", pca_xy))
+
+    base_angles = (
+        [float(override_yaw_deg)]
+        if override_yaw_deg is not None
+        else [float(i * (180.0 / c.num_angles) - 90.0) for i in range(c.num_angles)]
+    )
+
+    reasons: Counter = Counter()
+    passed_raw: List[dict] = []
+    total_eval = 0
+
+    for a_kind, anchor in anchors:
+        angles = list(base_angles)
+        if override_yaw_deg is None:
+            loc_yaw = _local_minor_yaw_deg(xy, anchor)
+            if loc_yaw is not None:
+                angles.append(loc_yaw)
+            if pca_yaw_deg is not None and a_kind == "pca_global":
+                angles.append(pca_yaw_deg)
+
+        rel = xy - anchor[None, :]
+        for ang_deg in angles:
+            total_eval += 1
+            ang_norm = float(math.degrees(normalize_pi_yaw(math.radians(ang_deg))))
+            rad = math.radians(ang_norm)
+            ca, sa = math.cos(rad), math.sin(rad)
+            along = rel[:, 0] * ca + rel[:, 1] * sa
+            side = -rel[:, 0] * sa + rel[:, 1] * ca
+
+            strip_mask = np.abs(side) <= c.strip_half_m
+            if int(np.count_nonzero(strip_mask)) < 6:
+                reasons["thin_strip"] += 1
+                continue
+
+            lo, hi = _local_connected_piece(along[strip_mask], gap_m=c.piece_gap_m)
+            local_w = float(hi - lo)
+            mid_shift = 0.5 * (lo + hi)
+            eff_w = float(override_width_m) if override_width_m is not None else local_w
+            if not (c.min_width_m <= eff_w <= c.max_width_m):
+                reasons["bad_width"] += 1
+                continue
+
+            center_xy = anchor + mid_shift * np.array([ca, sa], dtype=np.float64)
+            # Confirm final shifted center still sits on the object body
+            near_cnt = int(np.count_nonzero(np.linalg.norm(xy - center_xy[None, :], axis=1) <= 0.012))
+            if near_cnt < 5:
+                reasons["outside_body"] += 1
+                continue
+
+            # Parallel-side antipodal tilt across 5 slices within ±strip_half_m
+            slice_edges = np.linspace(-c.strip_half_m, c.strip_half_m, 6)
+            rows: List[Tuple[float, float]] = []
+            slice_centers: List[float] = []
+            for s0, s1 in zip(slice_edges[:-1], slice_edges[1:]):
+                rm = (side >= s0) & (side < s1)
+                if int(np.count_nonzero(rm)) >= 3:
+                    r_lo, r_hi = _local_connected_piece(along[rm], gap_m=c.piece_gap_m)
+                    rows.append((r_lo, r_hi))
+                    slice_centers.append(0.5 * (s0 + s1))
+            tilt_deg = c.max_tilt_deg
+            if len(rows) >= 4:
+                arr_rows = np.asarray(rows, dtype=np.float64)
+                sc_arr = np.asarray(slice_centers, dtype=np.float64)
+                slope_lo = float(np.polyfit(sc_arr, arr_rows[:, 0], 1)[0])
+                slope_hi = float(np.polyfit(sc_arr, arr_rows[:, 1], 1)[0])
+                tilt_deg = max(abs(math.degrees(math.atan(slope_lo))), abs(math.degrees(math.atan(slope_hi))))
+
+            # Edge margin along ±side near the grasp line
+            core_mask = np.abs(along - mid_shift) <= 0.008
+            if int(np.count_nonzero(core_mask)) >= 4:
+                back, front = _local_connected_piece(side[core_mask], gap_m=c.piece_gap_m)
+                edge_clear = min(max(0.0, -back), max(0.0, front))
+            else:
+                edge_clear = 0.0
+
+            # Corridor clearance & minimal pre-open check
+            clr_m, side_obs_m = corridor_fn(
+                nbr_eval,
+                pts_eval,
+                center_xy,
+                eff_w,
+                ang_norm,
+                floor_z_m,
+                z_top_m=z_top_m,
+            )
+            open_m, blocked = open_width_fn(eff_w, clr_m)
+            if blocked:
+                reasons["corridor_blocked"] += 1
+                continue
+
+            passed_raw.append(
+                {
+                    "anchor_kind": a_kind,
+                    "center_xy": center_xy,
+                    "yaw_deg": round(ang_norm, 2),
+                    "width_m": round(eff_w, 4),
+                    "local_w": local_w,
+                    "clearance_m": clr_m,
+                    "side_obs_m": side_obs_m,
+                    "open_m": open_m,
+                    "tilt_deg": round(tilt_deg, 2),
+                    "edge_clear": edge_clear,
+                    "u_orth": np.array([-sa, ca], dtype=np.float64),
+                }
+            )
+
+    if not passed_raw:
+        return AntipodalSelection(
+            best=None,
+            total_evaluated=total_eval,
+            passed_count=0,
+            rejected_reasons=dict(reasons),
+        )
+
+    min_w_seen = min(r["local_w"] for r in passed_raw)
+    max_w_seen = max(r["local_w"] for r in passed_raw)
+    w_span = max(max_w_seen - min_w_seen, 0.008)
+
+    scored: List[GraspCandidateScore] = []
+    click_arr = np.array(click_xy_m, dtype=np.float64) if click_xy_m is not None else None
+    for r in passed_raw:
+        cxy = r["center_xy"]
+        # 1) Center-of-mass balance (perpendicular moment arm + 2D CoM offset)
+        moment_arm = abs(float(np.dot(heart - cxy, r["u_orth"])))
+        dist_2d = float(np.linalg.norm(heart - cxy))
+        eff_dist = 0.60 * moment_arm + 0.40 * dist_2d
+        s_center = c.w_center * float(np.clip(1.0 - eff_dist / max(reach, 0.015), 0.0, 1.0))
+
+        # 2) Parallel-side antipodal score
+        s_side = c.w_side * float(np.clip(1.0 - r["tilt_deg"] / max(c.max_tilt_deg, 1.0), 0.0, 1.0))
+
+        # 3) Corridor openness score (unconstrained=full, tight=scaled)
+        if r["clearance_m"] <= 0.0:
+            s_corridor = c.w_corridor
+        else:
+            extra_m = max(0.0, r["clearance_m"] - (r["width_m"] + 0.018))
+            s_corridor = c.w_corridor * float(np.clip(extra_m / 0.035, 0.0, 1.0))
+
+        # 4) Local cross-section compactness (favors true perpendicular cut over oblique cut)
+        s_compact = c.w_compact * float(np.clip(1.0 - (r["local_w"] - min_w_seen) / w_span, 0.0, 1.0))
+
+        # 5) Distance from object ends along ±side
+        s_edge = c.w_edge * float(np.clip(r["edge_clear"] / max(c.edge_margin_m, 0.005), 0.0, 1.0))
+
+        # 6) Gentle click affinity (when user clicked a specific region of a long object)
+        s_click = 0.0
+        if click_arr is not None and not pin_click_center:
+            d_click = float(np.linalg.norm(cxy - click_arr))
+            s_click = c.click_affinity_bonus * float(np.clip(1.0 - d_click / 0.060, 0.0, 1.0))
+
+        # 7) Optional GPU AI quality hook (e.g., GR-ConvNet Cornell)
+        s_ai = 0.0
+        if ai_quality_fn is not None:
+            try:
+                s_ai = 25.0 * float(np.clip(ai_quality_fn(cxy, r["yaw_deg"]), 0.0, 1.0))
+            except Exception:
+                s_ai = 0.0
+
+        parts = {
+            "center": round(s_center, 2),
+            "side": round(s_side, 2),
+            "corridor": round(s_corridor, 2),
+            "compact": round(s_compact, 2),
+            "edge": round(s_edge, 2),
+        }
+        if s_click > 0.0:
+            parts["click"] = round(s_click, 2)
+        if s_ai > 0.0:
+            parts["ai"] = round(s_ai, 2)
+
+        total_score = round(sum(parts.values()), 2)
+        scored.append(
+            GraspCandidateScore(
+                anchor_kind=r["anchor_kind"],
+                center_xy_m=(round(float(cxy[0]), 5), round(float(cxy[1]), 5)),
+                yaw_deg=r["yaw_deg"],
+                width_m=r["width_m"],
+                clearance_width_m=r["clearance_m"],
+                side_obstacle_m=r["side_obs_m"],
+                open_width_m=r["open_m"],
+                blocked=False,
+                tilt_deg=r["tilt_deg"],
+                score=total_score,
+                parts=parts,
+            )
+        )
+
+    scored.sort(key=lambda x: x.score, reverse=True)
+    return AntipodalSelection(
+        best=scored[0],
+        total_evaluated=total_eval,
+        passed_count=len(scored),
+        rejected_reasons=dict(reasons),
+        top_candidates=scored[:5],
+    )
