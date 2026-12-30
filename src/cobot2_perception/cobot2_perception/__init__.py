@@ -7,6 +7,13 @@ from .grasp_6dof_selector import (
     generate_approach_directions,
     select_best_grasp_6dof,
 )
+from .surface_normal import (
+    SurfaceNormalConfig,
+    SurfaceNormalResult,
+    build_approach_quat,
+    estimate_press_target_from_rgbd_click,
+    fit_plane_normal_ransac,
+)
 from .grasp_math import (
     GraspEstimate,
     RefineDiagnostics,
@@ -41,7 +48,10 @@ __all__ = [
     "Pca2DConfig",
     "Pca2DResult",
     "RefineOutcome",
+    "SurfaceNormalConfig",
+    "SurfaceNormalResult",
     "backproject_pixel_to_base",
+    "build_approach_quat",
     "build_topdown_grasp_quat",
     "build_topdown_rotation",
     "compute_corridor_clearance_m",
@@ -51,6 +61,8 @@ __all__ = [
     "estimate_grasp_2d_pca",
     "estimate_grasp_from_cloud_base",
     "estimate_grasp_from_rgbd_click",
+    "estimate_press_target_from_rgbd_click",
+    "fit_plane_normal_ransac",
     "generate_approach_directions",
     "normalize_pi_yaw",
     "pointcloud2_xyz_to_numpy",

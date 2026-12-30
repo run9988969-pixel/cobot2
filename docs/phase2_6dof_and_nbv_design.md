@@ -168,4 +168,14 @@ flowchart LR
   - `colcon build --symlink-install --packages-select cobot2_perception cobot2_control` 통과.
   - `tests/test_phase2b_integration.py`: **`5 passed in 6.47s`** (`runs/phase2b_verify/summary.json`: 측면 컵 `HANDOVER` 수평 유지 `R[2,2]=0.0`, 벽면 버튼 `PRESS` `press_above X=380.0 mm` / `ForceExceed(norm=10.00N>=6.00N)`, 3회차 무오염 완료).
   - 회귀 suite(`test_phase2_6dof`, `test_phase1_infra`, `test_segment_action`, `test_pick_guards`, `test_wave1_tasks -k "not test_ros2_combined_mock_e2e_and_mcap_roundtrip"`): 직전 전체 실행 기준 **`46 passed`** *(기등록 `test_robot_tasks` 누락 1건 제외)*.
-- **다음 단계 (Phase 2 실기/Gazebo 연동 및 Step 2-C)**: 벽면 버튼 점군 국소 평면 법선(`-normal`) 추정기 추가(인식 계층), Gazebo/실기 6-DoF 동적 파라미터 실환경 검증, 이후 Phase 3 Behavior Tree 기반 NBV·`PUSH_SLIDE` 복구 루프 구현.
+- **다음 단계 (Phase 3)**: Gazebo/실기 6-DoF 동적 파라미터 실환경 검증 및 Phase 3 Behavior Tree 기반 NBV·`PUSH_SLIDE` 복구 루프 구현.
+
+### Step 2-C — 벽면·경사면 버튼 표면 법선(`-normal`) 추정기 (`2026-12-30`)
+- **모듈**: `src/cobot2_perception/cobot2_perception/surface_normal.py` (`rclpy`·`torch` 비의존 순수 Python; `grasp_math.py`/`__init__.py` 재노출)
+- **알고리즘**: 클릭 지점 주변 3D 반경(`65 mm`) 점군에 결정적 시드 RANSAC 평면 피팅(`inlier_thresh=4 mm`, `80회`) + PCA 최소 고유벡터 정밀화를 수행해 돌출 버튼·노이즈를 배제한 벽면 정면 법선(`normal`, 부호는 카메라 방향 정렬)과 진입 자세(`z_appr = -normal`, `quat_xyzw`)를 생성. 품질 미달(`inlier < 0.45` 또는 `rms > 3.5 mm`) 시 `fallback_to_ray=True`에 한해 `camera_ray_fallback`으로 전환.
+- **노드 연동**: `grasp_estimator_node.py` `_srv_estimate_grasp`에 `mode in ("surface_press", "press")` 추가(신규 토픽·JSON 없이 기존 `EstimateGrasp.srv` 재사용).
+- **검증 결과** (`ROS_DOMAIN_ID=99`, `LOCALHOST` 격리):
+  - `pytest tests/test_surface_normal.py tests/test_phase2b_integration.py tests/test_phase2_6dof.py -v`: **`18 passed in 10.44s`**
+  - 합성 35° 사선 벽면+돌출 버튼(`+12 mm`): `normal_err = 0.172°`, `ray_diff = 34.58°`, `inlier = 0.9019`, `rms = 1.205 mm`, `_skill_press` 법선 후퇴(`|Y| < 8 mm`) 및 `ForceExceed(norm)` 종료 확인
+  - 실기 D435i 테이블 패치(`02_marker_on_floor_snapshot.npz`): `tilt_from_Z = 3.64°`, `ray_diff = 17.69°`, `inlier = 0.8007`, `rms = 1.837 mm`
+  - 산출물 (`runs/surface_normal_verify/`, Git 미추적): `summary.json`, `wall_button_normal_3d.png`, `real_table_normal_3d.png`

@@ -4,6 +4,7 @@
 100% 유지하기 위해 모든 공개/호환 심볼을 그대로 재노출합니다:
   - `grasp_types.py`: `GraspEstimate`, `RefineDiagnostics`, `RefineOutcome`, 6-DoF 쿼터니언 및 ROS 메시지 변환
   - `grasp_6dof_selector.py`: TCP 로컬 6-DoF 다중 후보 샘플링 (`camera_cone`/`world_z_cone`/`hybrid`) + 7-링크 STL 충돌 필터
+  - `surface_normal.py`: 벽면·경사면 버튼 RANSAC+PCA 표면 법선 추정기 (`PRESS` 타깃 생성)
   - `grasp_geometry.py`: 3D 깊이 단차 분리, 역투영, 드래그 파지, 회랑 간극, 점군/RGB-D 파지 추정
   - `grasp_refine.py`: 2-Step 근접 재관측 (`refine_grasp_from_close_rgbd`, `refine_grasp_from_points_base`)
   - `grasp_overlay.py`: RGB 파지 오버레이 렌더링 (`render_grasp_overlay`)
@@ -50,4 +51,11 @@ from .grasp_types import (
     estimate_from_ros_msg,
     estimate_to_ros_msg,
     yaw_deg_from_quat,
+)
+from .surface_normal import (
+    SurfaceNormalConfig,
+    SurfaceNormalResult,
+    build_approach_quat,
+    estimate_press_target_from_rgbd_click,
+    fit_plane_normal_ransac,
 )

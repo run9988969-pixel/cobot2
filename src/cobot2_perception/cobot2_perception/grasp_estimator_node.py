@@ -43,6 +43,7 @@ from .grasp_geometry import (
 )
 from .grasp_overlay import render_grasp_overlay
 from .grasp_refine import refine_grasp_from_close_rgbd
+from .surface_normal import estimate_press_target_from_rgbd_click
 from .grasp_types import (
     GraspEstimate,
     RefineDiagnostics,
@@ -1153,6 +1154,31 @@ class GraspEstimatorNode(Node):
             msg = self._publish_target(est, role=role)
             response.success = est.grasp_ok
             response.message = "수동 파지 타깃이 적용되었습니다." if est.grasp_ok else est.reason
+            response.target = msg
+            return response
+
+        if mode in ("surface_press", "press"):
+            with self.lock:
+                dm = self._get_latest_depth_m()
+                intr = self.latest_intrinsics
+                cam_frame = self.latest_cam_frame
+                depth_stamp = self._latest_depth_stamp
+            T_base_cam = self._lookup_T_base_cam(cam_frame, depth_stamp) if cam_frame else None
+            if dm is None or intr is None or T_base_cam is None:
+                response.success = False
+                response.message = "깊이 영상·CameraInfo 또는 TF(base_link←camera)가 아직 수신되지 않았습니다."
+                return response
+            est, res_n = estimate_press_target_from_rgbd_click(
+                dm, int(request.u), int(request.v), intr, T_base_cam, label=label or "button"
+            )
+            msg = self._publish_target(est, role=role)
+            response.success = est.grasp_ok
+            response.message = (
+                f"표면 법선({res_n.method}): inlier={res_n.inlier_ratio:.2f}, "
+                f"rms={res_n.rms_error_m*1000:.2f}mm, ray_diff={res_n.angle_vs_ray_deg:.1f}°"
+                if est.grasp_ok
+                else est.reason
+            )
             response.target = msg
             return response
 

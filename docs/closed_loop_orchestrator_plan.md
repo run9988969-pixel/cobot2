@@ -329,3 +329,17 @@
   3. **표준 인터페이스 계약**: 통과 — 기존 `GraspTarget`(`quat_xyzw`, `grasp_z_mm`) 및 Dynamic Parameters 사용, 신규 JSON 토픽 없음.
   4. **패키지·디렉터리 구조**: 통과 — 변경은 표준 ROS 2 패키지(`cobot2_perception`, `cobot2_control`), `tests/test_phase2b_integration.py`, 미추적 `runs/phase2b_verify/`.
   5. **신규 기술 부채 (`Zero-New-Debt`)**: `0`건.
+
+### Phase 2 (Step 2-C) — 벽면·경사면 버튼 표면 법선(`-normal`) 추정기 (`2026-12-30`)
+- **구현 내용**:
+  - `cobot2_perception/surface_normal.py`: `rclpy`·`torch` 비의존 순수 Python RANSAC+PCA 평면 법선 추정기(`fit_plane_normal_ransac`, `estimate_press_target_from_rgbd_click`, `build_approach_quat`, 품질 미달 시 `camera_ray_fallback` 선택 폴백).
+  - `cobot2_perception/grasp_estimator_node.py`: 기존 `EstimateGrasp.srv`에 `mode in ("surface_press", "press")` 연동(`grasp_math.py`/`__init__.py` 재노출).
+- **검증 결과** (`ROS_DOMAIN_ID=99`, `LOCALHOST` 격리):
+  - `colcon build --symlink-install --packages-select cobot2_perception && pytest tests/test_surface_normal.py tests/test_phase2b_integration.py tests/test_phase2_6dof.py -v`: **`18 passed in 10.44s`**.
+  - 합성 35° 사선 벽면+돌출 버튼(`normal_err=0.172°`, `ray_diff=34.58°`, `rms=1.205 mm`) → `_skill_press` 법선 직진·`ForceExceed("norm")` 완료, 실기 D435i 테이블 패치(`tilt_from_Z=3.64°`, `rms=1.837 mm`).
+- **5대 항목 점검 결과**:
+  1. **계층 분리**: 통과 — `surface_normal.py` 순수 도메인 모듈 분리(`rclpy`·`torch` `0`건).
+  2. **프로세스·제어권 경계**: 통과 — 인식 계층은 법선 기반 `GraspTarget`만 발행, 버튼 누르기는 `cobot2_control` `_skill_press` 수행.
+  3. **표준 인터페이스 계약**: 통과 — 기존 `EstimateGrasp.srv` (`mode="surface_press"|"press"`) 재사용, 신규 토픽 없음.
+  4. **패키지·디렉터리 구조**: 통과 — `src/cobot2_perception/cobot2_perception/surface_normal.py`, `tests/test_surface_normal.py`, 미추적 `runs/surface_normal_verify/`.
+  5. **신규 기술 부채 (`Zero-New-Debt`)**: `0`건.
