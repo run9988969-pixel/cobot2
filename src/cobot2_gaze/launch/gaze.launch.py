@@ -1,0 +1,25 @@
+"""시선 노드와 테이블 물체 노드를 함께 켠다. 로봇에 명령하는 노드는 없다.
+
+시선 모델(torch, mediapipe, unigaze)이 있는 파이썬을 python으로 알려 준다. 가상환경을 켠 터미널이면 생략해도 된다.
+"""
+
+from launch import LaunchDescription
+from launch.actions import DeclareLaunchArgument, EmitEvent, ExecuteProcess, RegisterEventHandler
+from launch.event_handlers import OnProcessExit
+from launch.events import Shutdown
+from launch.substitutions import LaunchConfiguration
+from launch_ros.actions import Node
+from launch_ros.parameter_descriptions import ParameterValue
+
+
+def generate_launch_description() -> LaunchDescription:
+    data_dir = LaunchConfiguration("data_dir")
+    gaze = ExecuteProcess(cmd=[LaunchConfiguration("python"), "-m", "cobot2_gaze.gaze_node", "--ros-args", "-p", ["data_dir:='", data_dir, "'"]],
+                          name="gaze_node", output="screen")
+    return LaunchDescription([
+        DeclareLaunchArgument("data_dir", default_value="", description="시선 자료 폴더 (비우면 ~/.local/share/cobot2/gaze)"),
+        DeclareLaunchArgument("python", default_value="python3", description="시선 모델이 설치된 파이썬"),
+        Node(package="cobot2_gaze", executable="table_scene_node", output="screen", parameters=[{"data_dir": ParameterValue(data_dir, value_type=str)}]),
+        gaze,
+        RegisterEventHandler(OnProcessExit(target_action=gaze, on_exit=[EmitEvent(event=Shutdown(reason="시선 창을 닫음"))])),
+    ])

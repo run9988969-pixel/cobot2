@@ -1,6 +1,6 @@
 # cobot2 아키텍처 · 인터페이스 규약서 (`interface_contract.md`)
 
-본 문서는 `cobot2` 저장소의 모든 패키지(`cobot2_msgs`, `cobot2_perception`, `cobot2_control`, `cobot2_orchestrator`, `cobot2_hmi`, `cobot2_sim`) 및 외부 연동 모듈(시선 추적, 음성 인식)이 공통으로 준수하는 **계층 구조·프로세스 경계·정식 ROS 2 인터페이스 규약**입니다.
+본 문서는 `cobot2` 저장소의 모든 패키지(`cobot2_msgs`, `cobot2_gaze`, `cobot2_perception`, `cobot2_control`, `cobot2_orchestrator`, `cobot2_hmi`, `cobot2_sim`) 및 외부 연동 모듈(시선 추적, 음성 인식)이 공통으로 준수하는 **계층 구조·프로세스 경계·정식 ROS 2 인터페이스 규약**입니다.
 
 > [!IMPORTANT]
 > 본 문서의 **정식 계약은 `cobot2_msgs` 타입 인터페이스**입니다. 외부 레거시 JSON 토픽을 변환하는 **경계 어댑터(`gaze_scene_adapter_node`, `voice_gateway_node`의 레거시 구독 기능)는 기존 병렬 개발 코드를 연결하기 위한 임시 전환 계층**이며, 통합 전환이 끝나면 제거됩니다.  
@@ -81,13 +81,17 @@ flowchart LR
 | :--- | :--- | :--- | :--- |
 | `VoiceEvent.msg` | `/voice/events` | `voice_gateway_node` → `task_orchestrator_node` | `utterance_id`, `seq`, `kind`(`OBJECT=1`, `COMMAND=2`, `KEYWORD=3`, `END=4`, `CONTROL=5`), `is_deictic`, `role`, `canonical`, `raw_text`, `source` |
 | `SceneObject.msg` | *(내포 타입)* | `SceneState.objects[]` | `id`, `label`, `position_m`, `width_m`, `length_m`, `height_m`, `yaw_rad`, `age_s`, `stale`, `near_cable`, `at_edge` |
-| `SceneState.msg` | `/cobot2/scene_state` | `gaze_scene_adapter_node` → `task_orchestrator_node` | `arm_moving`, `seen_ratio`, `source`, `problem`, `objects[]` |
-| `GazeSelection.msg` | `/cobot2/gaze_selection` | `gaze_scene_adapter_node` → `task_orchestrator_node` | `confirmed`, `object_id`, `label`, `source`, `point_m`, `has_pixel`, `u`, `v`, `image_width`, `image_height`, `in_view`, `arm_moving`, `problem` |
+| `SceneState.msg` | `/cobot2/scene_state` | `table_scene_node`(`cobot2_gaze`) 또는 전환용 `gaze_scene_adapter_node` → `task_orchestrator_node` | `arm_moving`, `seen_ratio`, `source`, `problem`, `objects[]` |
+| `GazeSelection.msg` | `/cobot2/gaze_selection` | `gaze_node`(`cobot2_gaze`) 또는 전환용 `gaze_scene_adapter_node` → `task_orchestrator_node` | `confirmed`, `object_id`, `label`, `source`, `point_m`, `has_pixel`, `u`, `v`, `image_width`, `image_height`, `in_view`, `arm_moving`, `problem` |
 | `OrchestratorState.msg` | `/cobot2/orchestrator_state` | `task_orchestrator_node` → HMI/모니터 | `state`(`WATCHING_IDLE` / `PRE_CHECK` / `EXECUTING` / `RETRY` / `NEED_OPERATOR`), `active_task_id`, `active_utterance_id`, `last_action`, `last_error_code`, `retry_count`, `scene_object_count`, `has_gaze_selection`, `executor_busy`, `holding_object` |
 | `GraspTarget.msg` | `/cobot2/primary_target` | `grasp_estimator_node` → HMI/실행기 | `grasp_ok`, `name`, `source`, `grasp_pose`, `approach_distance_m`, `width_m`, `height_m`, `clearance_width_m`, `score`, `recommended_force_n` |
 | `TaskGoalSpec.msg` | *(내포 타입)* | `ExecuteTask.Goal` | `task_id`, `action`, `target`, `secondary_target`, `destination_zone`, `destination_pose`, `release_mode`(`hybrid` / `force_pull` / `confirm` / `immediate`), `enable_closed_loop_refine` |
 | `ArmTelemetry.msg` | `/cobot2/telemetry` | `task_executor_node` → HMI/오케스트레이터 | `busy`, `active_task_id`, `active_phase`, `holding_object`, `environment`, `tcp_pose`, `joint_positions_deg`, `external_wrench`, `gripper_width_m`, `telemetry_source`, `rt_hz` |
 | `ButtonEvent.msg` | `/sim/button_event` | `cobot2_sim` → 모니터/테스트 | `name`, `pressed`, `displacement_m` |
+
+- **`GazeSelection` 발행 규칙 (`gaze_node`)**: 사용자가 확정한 순간 `source="gaze_confirmed"`로 한 번, 그 뒤 `60 s` 동안 손목 카메라 화면에서의 위치를 `source="gaze_pixel"`로 초당 5번 보냅니다. 확정하지 않은 시선은 보내지 않습니다.
+- **표준 메시지 토픽 `/cobot2/table_view/compressed`** (`sensor_msgs/CompressedImage`, `table_scene_node` → `gaze_node`): 위에서 본 테이블 사진. PNG `bgra8`이며 네 번째 채널은 최신 정도(`0` 본 적 없음, `128` 예전 모습, `255` 지금 모습)입니다. 화면 표시용이라 구독자가 있을 때만 보냅니다.
+- **동시 실행 금지**: 정식 노드와 기존 외부 시선 프로그램(+`gaze_scene_adapter_node`)을 함께 켜면 같은 토픽에 둘이 발행하므로 하나만 켭니다.
 
 ### 3.2 서비스 (Services)
 | 서비스 | 이름 | 제공 노드 | 용도 |
