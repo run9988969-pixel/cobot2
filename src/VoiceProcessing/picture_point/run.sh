@@ -26,7 +26,7 @@ esac
 
 if grep -q '^FINDER = "sam2"' "$HERE/method.py"; then
     PYTHON="$HERE/../eye-tracking/eye_tracking/.venv/bin/python"
-    [ -x "$PYTHON" ] || { echo "SAM 2를 돌릴 파이썬이 없습니다: $PYTHON (method.py 를 yolo 로 바꾸면 이전 방식)"; exit 1; }
+    [ -x "$PYTHON" ] || { echo "사진 준비물이 없습니다. VoiceProcessing 폴더에서 ./install.sh --vision 을 실행하세요"; exit 1; }
     INPUT="$(mktemp -d)"
     trap 'rm -rf "$INPUT"' EXIT
     trap 'exit 130' INT TERM

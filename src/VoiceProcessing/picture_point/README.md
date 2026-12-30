@@ -70,7 +70,7 @@ SAM 2는 `eye-tracking/eye_tracking/.venv`의 파이썬으로 그래픽 카드�
 | `gaze_nearest.py` | gaze 표시 찾기, 목록에서 가장 가까운 객체 고르기 |
 | `move_point.py` | 객체 번호 순서, 말한 방향의 객체 고르기 |
 | `run.sh` | `find_objects.py`를 실행. SAM 2는 `eye-tracking`의 파이썬, YOLOE는 도커 컨테이너 `yolo-detection` |
-| `lib/` | 이름 붙이기에 쓰는 clip 과 그 부속 (컨테이너에서 복사한 것) |
+| `lib/` | 이름 붙이기에 쓰는 clip 과 그 부속 (컨테이너에서 복사한 것). 깃에는 없고, 다른 PC에서는 `install.sh --vision`이 파이썬 환경에 설치함 |
 | `picture/`, `result/` | 원본 사진, 결과 (객체 목록 `.json`, 사진 `_all.jpg`, `_near.jpg`) |
 
 코드를 고친 뒤 화면에 반영하려면 `build.sh`로 다시 빌드합니다.

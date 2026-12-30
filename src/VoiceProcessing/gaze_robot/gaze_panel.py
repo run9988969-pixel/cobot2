@@ -9,6 +9,7 @@ import importlib
 import importlib.util
 import json
 import logging
+import os
 import runpy
 import shlex
 import struct
@@ -50,28 +51,36 @@ def read_config():
     return runpy.run_path(str(SOURCE / "gaze_config.py"))       # 고친 값이 바로 적용되게 매번 새로 읽기
 
 
+def short(path):
+    """화면에 보여 줄 짧은 경로: VoiceProcessing 폴더나 홈 폴더 기준"""
+    voice = SOURCE.parent
+    for folder, name in ((voice, voice.name), (Path.home(), "~")):
+        if path.is_relative_to(folder):
+            return str(Path(name) / path.relative_to(folder))
+    return str(path)
+
+
 def missing_things():
     """실행하려면 더 준비해야 하는 것들. 모두 있으면 빈 목록"""
     c = read_config()
     webcams = [p.read_text().strip() for p in Path("/sys/class/video4linux").glob("video*/name")]
     python = c["GAZE_PYTHON"]
+    face, shape = c["EYETRACK"] / "face_landmarker.task", c["EYETRACK"] / "models/face_geometry/canonical_face_model.obj"
     checks = [
-        ((SOURCE / "robot_scan/calib_ui.py").exists(), f"gaze_robot 코드: {SOURCE / 'robot_scan'}"),
-        ((c["EYETRACK"] / "face_landmarker.task").exists(), f"얼굴 찾기 모델: {c['EYETRACK'] / 'face_landmarker.task'}"),
-        ((c["EYETRACK"] / "models/face_geometry/canonical_face_model.obj").exists(),
-         f"얼굴 모양 파일: {c['EYETRACK'] / 'models/face_geometry/canonical_face_model.obj'}"),
-        (python.exists(), f"시선 모델을 돌리는 파이썬: {python}"),
-        (c["SAM2_MODEL"].exists(), f"SAM 2 모델 파일: {c['SAM2_MODEL']}"),
-        (c["HAND_EYE_FILE"].exists(), f"손목 카메라 보정값: {c['HAND_EYE_FILE']}"),
-        ((c["ROBOT_SETUP"].parent / "dsr_msgs2").exists(), f"로봇 메시지 dsr_msgs2: {c['ROBOT_SETUP'].parent}"),
+        ((SOURCE / "robot_scan/calib_ui.py").exists(), f"gaze_robot 코드: {short(SOURCE / 'robot_scan')}"),
+        (face.exists(), f"얼굴 찾기 모델: {short(face)}"),
+        (shape.exists(), f"얼굴 모양 파일: {short(shape)}"),
+        (python.exists(), f"시선 모델을 돌리는 파이썬: {short(python)}"),
+        (c["SAM2_MODEL"].exists(), f"SAM 2 모델 파일: {short(c['SAM2_MODEL'])}"),
         (any(c["GAZE_MODELS"].glob("models--UniGaze--UniGaze-models/snapshots/*/unigaze_b16_joint.safetensors")),
-         f"시선 모델 가중치 unigaze_b16_joint.safetensors: {c['GAZE_MODELS']}"),
-        (any(c["WEBCAM"] in name for name in webcams), f"웹캠 {c['WEBCAM']} (USB 연결)"),
+         f"시선 모델 가중치 unigaze_b16_joint.safetensors: {short(c['GAZE_MODELS'])}"),
     ]
     if python.exists():
         checks += [(any((python.parent.parent / "lib").glob(f"python3*/site-packages/{name}")),
-                    f"파이썬 패키지 {name}: {python.parent.parent}") for name in ("unigaze", "mediapipe", "ultralytics")]
+                    f"파이썬 패키지 {name}: {short(python.parent.parent)}") for name in ("unigaze", "mediapipe", "ultralytics")]
     checks += [(importlib.util.find_spec(name), f"파이썬 패키지 {name}") for name in ("scipy", "open3d")]
+    checks += [(c["ROBOT_SETUP"], "로봇 메시지 dsr_msgs2 (두산 로봇 패키지를 빌드한 워크스페이스)"),
+               (any(c["WEBCAM"] in name for name in webcams), f"웹캠 {c['WEBCAM']} (USB 연결)")]
     return [text for good, text in checks if not good]
 
 
@@ -87,7 +96,7 @@ def connect_files():
             link.unlink()
         if not link.exists():
             link.parent.mkdir(parents=True, exist_ok=True)
-            link.symlink_to(target)
+            link.symlink_to(os.path.relpath(target, link.parent))   # 폴더째 옮겨도 이어지게 상대 경로로
     (SOURCE / "results").mkdir(exist_ok=True)
 
 
@@ -220,7 +229,8 @@ class GazePanel(QWidget):
         if missing:
             self.need.setText("아직 시작할 수 없습니다. 다음을 준비해 주세요.\n\n"
                               + "\n".join(f"·  {text}" for text in missing)
-                              + "\n\n위치가 다르면 gaze_robot/gaze_config.py 를 고친 뒤\n“다시 확인”을 누르세요.")
+                              + "\n\n모델과 파이썬 패키지는 VoiceProcessing 폴더에서\n./install.sh --vision 을 실행하면 준비됩니다."
+                              "\n그다음 “다시 확인”을 누르세요.")
             self.pages.setCurrentWidget(self.need_page)
             return
         if self.calib is None:

@@ -25,6 +25,9 @@ def test_messages_arrive(monkeypatch):
         deadline = time.monotonic() + 10
         while not (sender.receivers()[0] and sender.receivers()[2]) and time.monotonic() < deadline:
             executor.spin_once(timeout_sec=0.05)
+        settled = time.monotonic() + 1      # 받는 쪽도 연결을 마칠 시간 (Fast DDS 는 보내는 쪽보다 조금 늦다)
+        while time.monotonic() < settled:
+            executor.spin_once(timeout_sec=0.05)
         for number, name in enumerate(COMMANDS, 1):
             assert sender.send_command(number, name, f"해머를 {name}") == 1
         assert sender.send_this(4, "이거", "이거 옮겨줘") == 1

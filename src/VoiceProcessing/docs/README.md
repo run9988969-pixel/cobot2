@@ -69,7 +69,7 @@ main.py ─ 로그, 화면, 통신, 처리 과정을 켜고 끔
 > **gaze_robot은 실제 로봇을 움직입니다.** 프로그램을 켜거나 탭을 여는 것만으로는 아무것도 시작하지 않습니다. "시작"이나 "실시간 보기"를 누른 뒤 확인 창에서 한 번 더 답해야 움직입니다.
 
 - 처음에는 테이블 촬영, 벽 촬영, 웹캠 위치, 시선 순서로 보정하고, 그다음 "실시간 보기"를 씁니다. 로봇 브링업과 손목 카메라(RealSense)는 먼저 켜 두어야 합니다.
-- 준비물이 없으면 탭에 무엇이 없는지 나오고 시작할 수 없습니다. 파일 위치는 `gaze_robot/gaze_config.py`에서 고칩니다. 없는 모델을 자동으로 내려받지는 않습니다.
+- 준비물이 없으면 탭에 무엇이 없는지 나오고 시작할 수 없습니다. 모델과 파이썬 환경은 `./install.sh --vision`이 준비합니다. 없는 모델을 자동으로 내려받지는 않습니다.
 - 시선 화면이 켜져 있으면 누르는 키가 모두 그쪽으로 갑니다. 이동 중에는 아무 키나 누르면 멈춥니다(화살표는 받은 프로그램의 규칙을 따름). 사진 탭을 볼 때는 화살표와 Space만 사진에 쓰고, 나머지 키는 로봇 정지입니다.
 - "로봇 정지"는 어느 탭에서나 보입니다. 촬영 중이면 촬영을 멈추고, 시선 화면에서는 로봇만 멈추고 화면은 남깁니다. "끝내기"를 누르거나 음성 프로그램을 끄면 로봇을 멈춘 뒤 끝납니다. **비상정지를 대신하지는 않습니다.**
 - 받은 파일은 고치지 않았습니다. 붙이려고 추가한 파일은 `gaze_panel.py`(탭), `in_window.py`(창 대신 탭에 보여 주기), `in_app_scan_sweep.py`(음성 프로그램이 꺼지면 촬영도 멈추기), `gaze_config.py`(위치), `ros_env.sh`, `map_python.sh`, `__init__.py`입니다.
@@ -214,7 +214,7 @@ source ~/ws/install/voice_command_msgs/share/voice_command_msgs/package.bash
 
 ## 로그
 
-`~/ws/src/VoiceProcessing/logs/`의 `voice_날짜` 폴더 안에 한 시간마다 새 파일로 쌓입니다. 그 시간에 기록이 없으면 파일도 없습니다. 위치는 환경 변수 `VOICE_LOG_DIR`로 바꿀 수 있습니다.
+`logs/`의 `voice_날짜` 폴더 안에 한 시간마다 새 파일로 쌓입니다. 그 시간에 기록이 없으면 파일도 없습니다. 위치는 환경 변수 `VOICE_LOG_DIR`로 바꿀 수 있습니다.
 
 ```
 logs/
@@ -233,11 +233,11 @@ logs/
 문장마다 `#번호`가 붙습니다. 기록 파일의 `id`와 같은 번호라서 한 건의 흐름을 따라갈 수 있습니다.
 
 ```bash
-grep -r '#3 ' ~/ws/src/VoiceProcessing/logs/
+grep -r '#3 ' logs/
 ```
 
 ```bash
-grep -r -A 30 -E 'ERROR|CRITICAL' ~/ws/src/VoiceProcessing/logs/
+grep -r -A 30 -E 'ERROR|CRITICAL' logs/
 ```
 
 파일은 자동으로 지워지지 않으니, 오래된 날짜 폴더는 직접 지우면 됩니다. API 키는 로그에서 가려집니다. 말한 문장은 그대로 남으니 로그를 공유할 때 확인해 주세요.
@@ -252,51 +252,66 @@ grep -r -A 30 -E 'ERROR|CRITICAL' ~/ws/src/VoiceProcessing/logs/
 
 ## 빌드와 테스트
 
+`VoiceProcessing` 폴더 안에서 실행합니다.
+
 ```bash
-~/ws/src/VoiceProcessing/build.sh
+./build.sh
 ```
 
-`~/ws`에서 `colcon build`만 실행하면 안쪽에 있는 `msg/`는 빌드되지 않습니다. colcon은 패키지 폴더 안의 다른 패키지를 찾지 않기 때문입니다. 메시지를 고쳤을 때는 `build.sh`를 씁니다.
+워크스페이스에서 `colcon build`만 실행하면 안쪽에 있는 `msg/`는 빌드되지 않습니다. colcon은 패키지 폴더 안의 다른 패키지를 찾지 않기 때문입니다. 메시지를 고쳤을 때는 `build.sh`를 씁니다.
 
 ```bash
-cd ~/ws/src/VoiceProcessing && python3 -m pytest
+python3 -m pytest
 ```
 
 ## 다른 PC에 설치
 
 Ubuntu 24.04와 [ROS2 Jazzy](https://docs.ros.org/en/jazzy/Installation.html)가 먼저 설치되어 있어야 합니다. 마이크를 쓰는 PC 한 대에서만 음성 프로그램을 실행하고, 나머지는 받기만 하는 구성을 권합니다.
 
-**1. 이 PC에서 묶기.** API 키(`.env`), 로그, 큰 모델 파일은 빼고 묶습니다. `picture_point/`의 사진과 결과, `gaze_robot/`의 촬영 결과와 사람별 보정도 뺍니다.
+사용자 이름이나 폴더 위치가 달라도 됩니다. 파일 위치는 모두 `VoiceProcessing` 폴더를 기준으로 찾습니다. 다만 `VoiceProcessing` 폴더의 이름은 그대로 두고, `src` 폴더 안에 있어야 합니다.
+
+**1. 깃에서 받기**
 
 ```bash
-tar -C ~/ws/src --exclude=.env --exclude=logs --exclude=picture_point/picture --exclude=picture_point/result --exclude=.venv --exclude=.venv-map --exclude=gaze_robot/scans --exclude=gaze_robot/results --exclude=gaze_robot/robot_scan/surfaces.npz --exclude=gaze_robot/robot_scan/around.npz --exclude='model/*.pt' --exclude='vosk-model-*' -czf ~/voice.tar.gz VoiceProcessing
+git clone -b voice https://github.com/run9988969-pixel/cobot2.git
+```
+```bash
+cd cobot2/src/VoiceProcessing
 ```
 
-**2. 다른 PC로 `voice.tar.gz`를 옮긴 뒤 풀기.** 워크스페이스가 `~/ws`가 아니면 경로를 바꿉니다.
+이미 받았다면 그 폴더에서 `git pull`을 합니다. 아래 명령은 모두 `VoiceProcessing` 폴더 안에서 실행합니다.
+
+**2. 필요한 만큼 설치**
+
+| 명령 | 쓰는 PC | 설치하는 것 |
+|---|---|---|
+| `./install.sh` | 음성만 | 시스템 패키지(PyQt5, OpenCV, 한글 글꼴 Noto CJK), 파이썬 패키지(Vosk 포함), 한국어 실시간 글자 모델(약 87MB), 호출어 모델, 빌드 |
+| `./install.sh --vision` | 음성 + 사진 + gaze_robot | 위의 것 전부와 SAM 2, CLIP, 얼굴, 시선 모델(약 870MB), 따로 만든 파이썬 환경(약 7GB), open3d |
+| `./install.sh --receiver` | 명령을 받기만 함 | 메시지 패키지만 |
+| `./install.sh --check` | 모두 | 설치하지 않고 빠진 것만 알려 줌 |
+
+- 여러 번 실행해도 됩니다. 이미 있는 것은 건너뛰고, 끊긴 모델은 이어 받습니다.
+- 시스템 패키지를 설치할 때 비밀번호를 물어볼 수 있습니다.
+- 음성 프로그램을 쓰는 PC는 끝난 뒤 `.env`에 OpenAI API 키를 넣습니다. 음성 인식에는 인터넷이 필요합니다.
+- `--vision`에는 빈 디스크 15GB 이상과 NVIDIA 그래픽카드가 필요합니다. 그래픽카드가 없으면 CPU용으로 설치되지만 매우 느립니다. 시선 모델 UniGaze는 **비상업용 라이선스**입니다.
+- 모델은 깃에 없고 각 공식 배포처에서 받으며, 받은 뒤 원본과 같은지 확인합니다.
+- 사진 탭에 보일 사진은 깃에 없습니다. `picture_point/picture/12-28_1746/`처럼 날짜 폴더를 만들어 넣습니다.
+
+**3. 실행.** `cobot2` 폴더(`src`의 위)에서:
 
 ```bash
-mkdir -p ~/ws/src && tar -C ~/ws/src -xzf voice.tar.gz
+source install/setup.bash
 ```
-
-**3-A. 음성 프로그램을 실행하는 PC**
-
 ```bash
-cd ~/ws/src/VoiceProcessing && ./install.sh
+ros2 launch voice_processing voice.launch.py
 ```
 
-시스템 패키지를 설치할 때 비밀번호를 물어볼 수 있습니다. 끝나면 `.env`에 OpenAI API 키를 넣습니다. 음성 인식에는 인터넷이 필요합니다.
+### gaze_robot 탭을 쓰려면 더 필요한 것
 
-**3-B. 명령을 받기만 하는 PC** (예: 로봇을 움직이는 PC). 메시지 패키지만 빌드하며, Vosk와 API 키는 필요 없습니다.
-
-```bash
-cd ~/ws/src/VoiceProcessing && ./install.sh --receiver
-```
-
-**상태 확인.** 설치하지 않고 빠진 것만 알려 줍니다.
-
-```bash
-./install.sh --check
-```
+- 웹캠 Logitech C270, 손목 카메라(RealSense)와 두산 로봇 패키지를 빌드한 워크스페이스
+- 로봇 패키지(`dsr_msgs2`)와 팀 메시지(`cobot2_msgs`)는 `~/cobot2_ws`, 지금 불러온 ROS2 환경, 홈 폴더 안의 워크스페이스 순서로 저절로 찾습니다. 다른 곳에 있으면 실행하기 전에 `export GAZE_ROBOT_SETUP=/위치/install/setup.bash`처럼 알려 줍니다. 팀 메시지는 `GAZE_TEAM_SETUP`입니다.
+- **로봇 자세, 손목 카메라 값, 작업대와 벽 위치는 gaze_robot을 만든 팀의 로봇과 작업대에서 잰 값입니다.** 컴퓨터만 바꾸고 같은 로봇을 쓰면 그대로 두고, 로봇이나 작업대가 다르면 [`SETUP.md`](../gaze_robot/SETUP.md)를 보고 먼저 고칩니다. 안 고치고 움직이면 부딪칠 수 있습니다.
+- 테이블, 벽, 웹캠 위치, 시선 보정은 그 PC에서 새로 합니다.
 
 ### PC끼리 통신되게 하기
 

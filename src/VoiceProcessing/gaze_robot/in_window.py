@@ -9,13 +9,16 @@ import json
 import os
 import queue
 import runpy
+import shlex
 import signal
 import socket
 import struct
+import subprocess
 import sys
 import threading
 import time
 from pathlib import Path
+from types import SimpleNamespace
 
 FRAME_GAP = 1 / 30      # 그림을 보내는 가장 짧은 간격 (초)
 SEND_TIMEOUT = 3        # 화면 쪽이 이보다 오래 그림을 받지 않으면 끊긴 것으로 봄 (초)
@@ -130,6 +133,14 @@ def first_signal_only(*_):
     raise KeyboardInterrupt
 
 
+def start_robot(_, **options):
+    """받은 코드는 로봇 메시지를 정해진 폴더(~/cobot2_ws)에서만 찾는다. 대신 gaze_config.py 가 찾은 곳을 쓴다."""
+    here = Path(__file__).resolve().parent
+    look = Path(sys.modules["gaze_confirm"].__file__).with_name("robot_look.py")
+    command = f"source {shlex.quote(str(here / 'ros_env.sh'))} && exec /usr/bin/python3 {shlex.quote(str(look))}"
+    return subprocess.Popen(["bash", "-c", command], **options)
+
+
 def main():
     global cv2
     address, script, *options = sys.argv[1:]
@@ -148,6 +159,8 @@ def main():
     sys.path[:0] = [str(folder), str(here)]
     import gaze_confirm
     gaze_confirm.gaze_sam.Sam.LIMIT = config["SAM_LIMIT"]
+    gaze_confirm.subprocess = SimpleNamespace(Popen=start_robot, PIPE=subprocess.PIPE,
+                                              TimeoutExpired=subprocess.TimeoutExpired)
 
     class RobotLook(gaze_confirm.RobotLook):
         stopped = 0.0

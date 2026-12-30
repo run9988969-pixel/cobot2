@@ -290,3 +290,38 @@ def test_links_are_made_once_and_nothing_is_replaced(source):
     gaze_panel.connect_files()
     assert (source / "face_landmarker.task").read_text() == "mine"
     assert (source / gaze_panel.MOUNT).is_file() and (source / ".venv-map/bin/python").is_symlink()
+
+
+def workspace(folder, package):
+    (folder / package / "share" / package).mkdir(parents=True)
+    (folder / "setup.bash").write_text("")
+    return folder / "setup.bash"
+
+
+def test_robot_packages_are_found_anywhere(source, tmp_path, monkeypatch):
+    """사용자 이름과 워크스페이스 위치가 달라도 찾고, 여러 개면 팀이 정한 위치가 먼저다."""
+    monkeypatch.setenv("HOME", str(tmp_path / "home"))
+    for name in ("AMENT_PREFIX_PATH", "GAZE_ROBOT_SETUP", "GAZE_TEAM_SETUP"):
+        monkeypatch.delenv(name, raising=False)
+    find = lambda: gaze_panel.read_config()["ROBOT_SETUP"]
+    assert find() is None and any("dsr_msgs2" in text for text in gaze_panel.missing_things())
+    other = workspace(tmp_path / "home/work/robot/install", "dsr_msgs2")
+    assert find() == other
+    loaded = workspace(tmp_path / "elsewhere/install", "dsr_msgs2")
+    monkeypatch.setenv("AMENT_PREFIX_PATH", str(loaded.parent / "dsr_msgs2"))
+    assert find() == loaded
+    team = workspace(tmp_path / "home/cobot2_ws/install", "dsr_msgs2")
+    assert find() == team
+    monkeypatch.setenv("GAZE_ROBOT_SETUP", str(other))
+    assert find() == other
+
+
+def test_links_still_work_after_moving_the_folder(source, tmp_path):
+    gaze_panel.connect_files()
+    moved = source.rename(tmp_path / "moved")
+    assert (moved / gaze_panel.MOUNT).is_file()
+
+
+def test_screen_shows_short_paths(source):
+    assert gaze_panel.short(source.parent / "model/a.pt") == f"{source.parent.name}/model/a.pt"
+    assert gaze_panel.short(Path.home() / "a") == "~/a"
