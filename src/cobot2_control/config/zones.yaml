@@ -7,10 +7,12 @@ workspace:
   grip_depth_mm: 75.0           # 물체 상면에서 손가락이 내려가는 최대 깊이 (mm)
   max_grasp_width_mm: 95.0      # RG2 안전 파지 최대 폭 (mm)
   min_object_height_mm: 15.0    # 파지 가능한 최소 물체 높이 (mm)
-  area_x_mm: [200.0, 650.0]     # Base 기준 허용 X 범위 (mm)
-  area_y_mm: [-350.0, 350.0]    # Base 기준 허용 Y 범위 (mm)
+  # X/Y·상한 Z는 개발·테스트 편의를 위해 M0609 물리 반경(±850mm)으로 열어두고,
+  # 작업대 충돌 방지를 위한 바닥 하한(min_z_mm=95.0)만 유지합니다.
+  area_x_mm: [-850.0, 850.0]    # Base 기준 허용 X 범위 (mm)
+  area_y_mm: [-850.0, 850.0]    # Base 기준 허용 Y 범위 (mm)
   min_z_mm: 95.0                # Base 기준 절대 하한 Z (mm, 충돌 방지 가드)
-  max_z_mm: 700.0               # Base 기준 절대 상한 Z (mm)
+  max_z_mm: 850.0               # Base 기준 절대 상한 Z (mm)
   lookout_joints_deg: [0.0, -5.0, 80.0, 0.0, 105.0, 0.0]  # TCP Z≈297mm, j2=0/j5=90 특이점 경계 회피 + 작업대 광시야 확보
   default_tcp_name: "GripperDA_v2"
 

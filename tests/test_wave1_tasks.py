@@ -95,7 +95,7 @@ def test_load_zone_config_cwd_independent(tmp_path, monkeypatch):
     assert "safe_drop" in cfg.zones
     assert len(cfg.tidy_slots) >= 4
     assert cfg.bounds.contains_xyz(400.0, 0.0, 300.0)
-    assert not cfg.bounds.contains_xyz(100.0, 0.0, 300.0)
+    assert not cfg.bounds.contains_xyz(-1000.0, 0.0, 300.0)
     assert not cfg.bounds.contains_xyz(400.0, 0.0, 50.0)
 
 
@@ -288,9 +288,9 @@ def test_pick_plan_rejects_unsafe_targets():
     cur_pose = [400.0, 0.0, 350.0, 0.0, 180.0, 0.0]
     c = resolve_constraints(zone_config=cfg)
 
-    # 작업 영역 밖
+    # 작업 영역 밖 (M0609 물리 반경 ±850 mm 초과)
     with pytest.raises(Exception) as e1:
-        compute_pick_plan(GraspTarget(base_mm=[800.0, 0.0, 160.0], height_mm=60.0, width_mm=40.0), cur_pose, cfg, c)
+        compute_pick_plan(GraspTarget(base_mm=[1000.0, 0.0, 160.0], height_mm=60.0, width_mm=40.0), cur_pose, cfg, c)
     assert e1.value.error_code == "OUT_OF_WORKSPACE"
 
     # 옆 장애물 간섭

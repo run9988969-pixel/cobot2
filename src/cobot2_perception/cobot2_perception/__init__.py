@@ -1,5 +1,12 @@
 """cobot2_perception: GT-free RGB-D 6-DoF grasp estimation and 2-step closed-loop refinement."""
 
+from .grasp_6dof_selector import (
+    Grasp6DCandidate,
+    Grasp6DConfig,
+    Grasp6DSelection,
+    generate_approach_directions,
+    select_best_grasp_6dof,
+)
 from .grasp_math import (
     GraspEstimate,
     RefineDiagnostics,
@@ -27,6 +34,9 @@ from .urdf_self_filter import (
 )
 
 __all__ = [
+    "Grasp6DCandidate",
+    "Grasp6DConfig",
+    "Grasp6DSelection",
     "GraspEstimate",
     "Pca2DConfig",
     "Pca2DResult",
@@ -41,9 +51,11 @@ __all__ = [
     "estimate_grasp_2d_pca",
     "estimate_grasp_from_cloud_base",
     "estimate_grasp_from_rgbd_click",
+    "generate_approach_directions",
     "normalize_pi_yaw",
     "pointcloud2_xyz_to_numpy",
     "refine_grasp_from_close_rgbd",
     "render_grasp_overlay",
+    "select_best_grasp_6dof",
     "yaw_deg_from_quat",
 ]

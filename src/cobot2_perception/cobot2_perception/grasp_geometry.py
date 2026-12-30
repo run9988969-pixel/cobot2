@@ -4,10 +4,16 @@ from __future__ import annotations
 
 import math
 import time
-from typing import Any, Dict, List, Optional, Tuple
+from typing import Any, Dict, List, Optional, Sequence, Tuple
 
 import numpy as np
 
+from .grasp_6dof_selector import (
+    Grasp6DCandidate,
+    Grasp6DConfig,
+    Grasp6DSelection,
+    select_best_grasp_6dof,
+)
 from .grasp_selector import AntipodalSelection, select_best_grasp_local_antipodal
 from .grasp_types import (
     DEFAULT_APPROACH_DIST_M,
@@ -387,12 +393,16 @@ def estimate_grasp_from_cloud_base(
     click_xy_m: Optional[Tuple[float, float]] = None,
     pin_click_center: bool = False,
     selection_out: Optional[List[AntipodalSelection]] = None,
+    camera_pos_base: Optional[Sequence[float]] = None,
+    config_6d: Optional[Grasp6DConfig] = None,
+    selection_6d_out: Optional[List[Grasp6DSelection]] = None,
 ) -> GraspEstimate:
     """Estimate a canonical 6-DoF `GraspEstimate` from a `base_link` object point cloud `(N, 3)` [m].
 
     `grasp_algorithm`:
-      - `"local_antipodal"` (default): multi-anchor interior sampling + ±10 mm local cross-section width
-        + parallel-side antipodal & unobstructed corridor yaw scoring.
+      - `"local_antipodal"` (default): 4-DoF multi-anchor interior sampling + ±10 mm local cross-section width.
+      - `"local_antipodal_6dof"` (옵트인): TCP 로컬 `[x_orth, y_close, z_appr]` 6-DoF 다중 후보 + URDF 7-링크 STL 충돌 검증.
+        (`"local_antipodal_6dof_world"` / `"local_antipodal_6dof_hybrid"` 별칭 및 `config_6d` 지원)
       - `"pca_2d"`: legacy global 2D PCA minor-axis estimator (baseline / A-B comparison).
     """
     pts = np.asarray(pts_base, dtype=np.float64).reshape(-1, 3)
@@ -418,9 +428,58 @@ def estimate_grasp_from_cloud_base(
     clearance_m: Optional[float] = None
     side_obs_m: Optional[float] = None
     used_antipodal = False
+    used_6dof = False
+    quat_6d: Optional[Tuple[float, float, float, float]] = None
+    grasp_z_6d_m: Optional[float] = None
 
     alg = (grasp_algorithm or "local_antipodal").strip().lower()
-    if alg == "local_antipodal" and pts.shape[0] >= 12 and override_quat_xyzw is None:
+    if alg.startswith("local_antipodal_6dof") and pts.shape[0] >= 12 and override_quat_xyzw is None:
+        sel_click = override_center_xy_m if override_center_xy_m is not None else click_xy_m
+        sel_pin = bool(pin_click_center or (override_center_xy_m is not None))
+        if config_6d is not None:
+            eff_cfg6d = config_6d
+        elif alg.endswith("_world"):
+            eff_cfg6d = Grasp6DConfig(sampling_mode="world_z_cone")
+        elif alg.endswith("_hybrid"):
+            eff_cfg6d = Grasp6DConfig(sampling_mode="hybrid")
+        else:
+            eff_cfg6d = Grasp6DConfig(sampling_mode="camera_cone")
+        sel6d = select_best_grasp_6dof(
+            pts,
+            support_z_m=support_z_m,
+            camera_pos_base=camera_pos_base,
+            neighbor_roi_base=all_roi_base,
+            click_xy_m=sel_click,
+            pin_click_center=sel_pin,
+            open_width_fn=compute_minimal_open_width_m,
+            config=eff_cfg6d,
+        )
+        if selection_6d_out is not None:
+            selection_6d_out.append(sel6d)
+        if sel6d.best is None:
+            return GraspEstimate(
+                grasp_ok=False,
+                reason=sel6d.nbv_reason or "유효한 6-DoF 파지 후보가 없습니다(NBV 재관측 필요).",
+                name=label,
+                source=source,
+                frame_id="base_link",
+                stamp_s=time.time(),
+                height_m=round(float(height_m), 4),
+                width_m=round(float(width_m), 4),
+                score=0.0,
+            )
+        b6 = sel6d.best
+        center_xy_m = np.array([b6.grasp_center_m[0], b6.grasp_center_m[1]], dtype=np.float64)
+        grasp_z_6d_m = float(b6.grasp_center_m[2])
+        quat_6d = b6.quat_xyzw
+        yaw_deg = yaw_deg_from_quat(quat_6d)
+        width_m = float(b6.width_m)
+        clearance_m = float(b6.clearance_width_m)
+        side_obs_m = 0.0
+        score = float(b6.score)
+        used_antipodal = True
+        used_6dof = True
+    elif alg == "local_antipodal" and pts.shape[0] >= 12 and override_quat_xyzw is None:
         sel_click = override_center_xy_m if override_center_xy_m is not None else click_xy_m
         sel_pin = bool(pin_click_center or (override_center_xy_m is not None))
         sel = select_best_grasp_local_antipodal(
@@ -492,6 +551,8 @@ def estimate_grasp_from_cloud_base(
         quat = tuple(float(v) for v in override_quat_xyzw)
         yaw_deg = yaw_deg_from_quat(quat)
         manual_used = True
+    elif quat_6d is not None and not manual_used:
+        quat = quat_6d
     else:
         quat = build_topdown_grasp_quat(yaw_deg)
     if manual_used and not source.startswith("manual"):
@@ -507,6 +568,11 @@ def estimate_grasp_from_cloud_base(
             support_z_m,
             z_top_m=z_top_m,
         )
+    eff_grasp_z_override = (
+        override_grasp_z_m
+        if override_grasp_z_m is not None
+        else (grasp_z_6d_m if (used_6dof and not manual_used) else None)
+    )
     return GraspEstimate(
         grasp_ok=True,
         reason="",
@@ -521,7 +587,7 @@ def estimate_grasp_from_cloud_base(
         height_m=round(float(height_m), 4),
         clearance_width_m=clearance_m,
         side_obstacle_m=side_obs_m,
-        grasp_z_override_m=None if override_grasp_z_m is None else round(float(override_grasp_z_m), 5),
+        grasp_z_override_m=None if eff_grasp_z_override is None else round(float(eff_grasp_z_override), 5),
         score=round(float(score), 1),
     )
 
@@ -547,6 +613,7 @@ def estimate_grasp_from_rgbd_click(
     pin_click_center: bool = False,
     depth_edge_jump_m: float = 0.014,
     grasp_algorithm: str = "local_antipodal",
+    config_6d: Optional[Grasp6DConfig] = None,
     return_debug: bool = False,
 ):
     """Estimate `GraspEstimate` from a clicked pixel `(u, v)` using 3D depth-edge-aware connected components + PCA."""
@@ -706,12 +773,15 @@ def estimate_grasp_from_rgbd_click(
         else ((float(p_seed_base[0]), float(p_seed_base[1])) if pin_click_center else None)
     )
     alg = (grasp_algorithm or "local_antipodal").strip().lower()
-    src_tag = (
-        ("rgbd_click_3d_cc_antipodal" if depth_edge_jump_m > 0.0 else "rgbd_click_2d_cc_antipodal")
-        if alg == "local_antipodal"
-        else ("rgbd_click_3d_cc_pca" if depth_edge_jump_m > 0.0 else "rgbd_click_2d_cc_pca")
-    )
+    if alg.startswith("local_antipodal_6dof"):
+        src_tag = "rgbd_click_3d_cc_6dof" if depth_edge_jump_m > 0.0 else "rgbd_click_2d_cc_6dof"
+    elif alg == "local_antipodal":
+        src_tag = "rgbd_click_3d_cc_antipodal" if depth_edge_jump_m > 0.0 else "rgbd_click_2d_cc_antipodal"
+    else:
+        src_tag = "rgbd_click_3d_cc_pca" if depth_edge_jump_m > 0.0 else "rgbd_click_2d_cc_pca"
+    cam_pos_base = tuple(float(x) for x in np.asarray(T_base_cam, dtype=np.float64)[:3, 3])
     sel_holder: List[AntipodalSelection] = []
+    sel6d_holder: List[Grasp6DSelection] = []
     est = estimate_grasp_from_cloud_base(
         pts_obj,
         floor_z_m=floor_z_m,
@@ -728,6 +798,9 @@ def estimate_grasp_from_rgbd_click(
         click_xy_m=(float(p_seed_base[0]), float(p_seed_base[1])),
         pin_click_center=bool(pin_click_center),
         selection_out=sel_holder,
+        camera_pos_base=cam_pos_base,
+        config_6d=config_6d,
+        selection_6d_out=sel6d_holder,
     )
     if return_debug:
         return est, {
@@ -738,6 +811,8 @@ def estimate_grasp_from_rgbd_click(
             "cc_map": cc_map,
             "seed_lbl": seed_lbl,
             "antipodal_selection": sel_holder[0] if sel_holder else None,
+            "selection_6d": sel6d_holder[0] if sel6d_holder else None,
+            "camera_pos_base": cam_pos_base,
             "depth_edge_jump_m": float(depth_edge_jump_m),
             "cc_ms": round(t_cc_ms, 3),
         }

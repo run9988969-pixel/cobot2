@@ -293,3 +293,22 @@
   3. **표준 인터페이스 계약**: 통과 — 신규 JSON 토픽 없이 기존 `ManualMove(command_type="move_joints" | "move_pose" | "lookout")` 재사용.
   4. **패키지·디렉터리 구조**: 통과 — 사용자 저장 티칭 포즈는 XDG 설정 경로에 분리해 저장소 작업 트리 비오염.
   5. **신규 기술 부채 (`Zero-New-Debt`)**: `0`건. *(이식성 검사 통과.)*
+
+### 후속 설계 문서
+- **Phase 2~4 (6-DoF 다중 후보 파지 · 7-링크 충돌 필터 · NBV · BT/RL 확장)**: [`docs/phase2_6dof_and_nbv_design.md`](phase2_6dof_and_nbv_design.md)
+
+### Phase 2 (Step 2-A) — 순수 Python 6-DoF 다중 후보 선택기 및 7-링크 STL 충돌 필터 (`2026-12-30`)
+- **목적**: 기존 4-DoF 상방 수직 파지(`local_antipodal`) 기본값을 100% 유지하면서, 사선·측면 접근과 7-링크 RG2 URDF STL 충돌 검증을 결합한 옵트인 6-DoF 선택기(`local_antipodal_6dof`) 구현.
+- **구현 내용**:
+  - `cobot2_perception/grasp_6dof_selector.py`: `rclpy`/`torch` 비의존 순수 도메인 모듈. 방식 B(`camera_cone`, 기본)·방식 A(`world_z_cone`)·`hybrid` 접근 방향 생성, TCP 로컬 `[x_orth, y_close, z_appr]` 단면·`grip_dist` 계산, 7-링크 RG2 STL 바닥/박스(`support_collision`) 및 파지·`50 mm` 사전접근 장애물(`obstacle_collision_grasp`/`pregrasp`)·손목 너클 충돌(`palm_object_collision`) 검사, `cKDTree` 고속 거리 계산, 100점 점수화 및 `argmax|softmax` · `needs_nbv` / `ik_checker_fn` / `ai_quality_fn` 훅 제공.
+  - `cobot2_perception/grasp_geometry.py`, `grasp_math.py`, `__init__.py`: `grasp_algorithm="local_antipodal_6dof"`(`_world`, `_hybrid` 포함) 및 `camera_pos_base`·`config_6d`·`selection_6d_out` 연동(모든 후보 기각 시 `pca_2d` 무검증 폴백 없이 `grasp_ok=False` 반환).
+- **검증 결과** (`ROS_DOMAIN_ID=99`, `LOCALHOST` 격리):
+  - `colcon build --symlink-install --packages-select cobot2_perception && pytest tests/test_phase2_6dof.py tests/test_phase1_infra.py tests/test_segment_action.py tests/test_pick_guards.py -v`: **`26 passed` (`21.68 s`)**.
+  - 오프라인 Before/After & A/B 검증(`python3 tests/test_phase2_6dof.py --save-viz`): 실기 4건(바나나·마커·오렌지·망치) 안전 파지 + 바닥 막대 충돌 기울기 40건 기각 + 상단 선반 원통에서 방식 A 실패(`0/54`, `needs_nbv=True`) 대비 방식 B 측면 파지(`9/48`, `tilt=83.2°`, `sc=83.9`) 성공 확인.
+- **5대 항목 점검 결과**:
+  1. **계층 분리**: 통과 — `grasp_6dof_selector.py`는 `rclpy`·`torch`·제어 의존성 `0`건.
+  2. **프로세스·제어권 경계**: 통과 — 인식 모듈은 후보와 `needs_nbv` 신호만 계산.
+  3. **표준 인터페이스 계약**: 통과 — `GraspEstimate`(`quat_xyzw`, `grasp_z_override_m`) 계약 유지, 노드·제어 연동은 Step 2-B로 분리.
+  4. **패키지·디렉터리 구조**: 통과 — `src/cobot2_perception/cobot2_perception/`, `tests/test_phase2_6dof.py`, `runs/phase2_6dof_verify/`(미추적).
+  5. **신규 기술 부채 (`Zero-New-Debt`)**: `0`건.
+- **검증 근거**: `runs/phase2_6dof_verify/{after_6dof.json, *_6dof_overlay.png, *_3d_rg2_pose.png}`.
