@@ -1158,11 +1158,10 @@ class GraspEstimatorNode(Node):
             return response
 
         if mode in ("surface_press", "press"):
+            dm, depth_stamp = self._get_latest_depth_with_stamp()
             with self.lock:
-                dm = self._get_latest_depth_m()
-                intr = self.latest_intrinsics
+                intr = self.latest_info
                 cam_frame = self.latest_cam_frame
-                depth_stamp = self._latest_depth_stamp
             T_base_cam = self._lookup_T_base_cam(cam_frame, depth_stamp) if cam_frame else None
             if dm is None or intr is None or T_base_cam is None:
                 response.success = False
