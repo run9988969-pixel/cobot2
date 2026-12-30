@@ -1,0 +1,373 @@
+"""아이트래킹 앱: 작업 공간 그림 위의 시선 화면과, 설정 안의 캘리브레이션 창.
+
+그리고 키를 전할 뿐이다. 시선 계산과 질문은 `gaze_node`, 스캔은 `scan_node`가 하고 로봇은 작업 실행기만 움직인다.
+"로봇 정지"는 비상정지를 대신하지 않는다. 앱이 사라지면 두 노드가 스스로 로봇을 멈춘다.
+"""
+
+from __future__ import annotations
+
+import json
+import signal
+import sys
+import time
+
+from cobot2_msgs.msg import GazeInput
+import cv2
+import numpy as np
+from PyQt5 import QtCore, QtGui, QtWidgets
+from PyQt5.QtCore import Qt
+import rclpy
+from rclpy.signals import SignalHandlerOptions
+
+from .app_link import AppLink
+from .calibration_window import use_own_qt, when, Window
+from .calibration_words import ITEMS, STYLE
+from .data_store import DataStore, in_korean, read_json
+from .gaze_geometry import to_objects
+from .scene_view import CARD, CYAN, EDGE, H, INK, Picture, Scene, SOFT, W
+
+NAME = "아이트래킹"
+TABLE_BOX = (-40, 930, -320, 330)       # workspace.json이 없을 때의 테이블
+KEYS = {Qt.Key_Space: 32, Qt.Key_Return: 13, Qt.Key_Enter: 13, Qt.Key_Escape: 27}
+ARROWS = {Qt.Key_Left: "left", Qt.Key_Up: "up", Qt.Key_Right: "right", Qt.Key_Down: "down"}
+ONLY_MOD = {Qt.Key_Shift, Qt.Key_Control, Qt.Key_Alt, Qt.Key_AltGr, Qt.Key_Meta, Qt.Key_Hangul, Qt.Key_CapsLock, Qt.Key_NumLock}
+TITLES = dict(question=("여기가 맞나요?", "네, 맞아요  (스페이스)", "아니요  (Esc)"), lens=("시선 보정", "계속  (스페이스)", "그만하기  (Esc)"))
+DARK = f"""
+QWidget#dark {{ background: #0f131b; }}
+QWidget#dark QLabel#big {{ color: {INK}; font-size: 30px; font-weight: 700; }}
+QPushButton#b {{ background: #2a3140; color: {INK}; border: none; border-radius: 14px; padding: 14px 26px; font-size: 21px; font-weight: 700; }}
+QPushButton#b:hover {{ background: #364056; }}
+QPushButton#b:disabled {{ color: {SOFT}; }}
+QPushButton#yes {{ background: {CYAN}; color: #07202a; border: none; border-radius: 14px; padding: 14px 26px; font-size: 21px; font-weight: 700; }}
+QPushButton#red {{ background: #dc2626; color: white; border: none; border-radius: 14px; padding: 14px 26px; font-size: 21px; font-weight: 700; }}
+QMenu {{ background: {CARD}; border: 1px solid {EDGE}; border-radius: 10px; padding: 8px; font-size: 18px; color: {INK}; }}
+QMenu::item {{ padding: 11px 30px; border-radius: 7px; }}
+QMenu::item:selected {{ background: #30405a; }}
+QMenu::item:disabled {{ color: {SOFT}; }}
+QMenu::separator {{ height: 1px; background: {EDGE}; margin: 7px 12px; }}
+"""
+
+
+class Calibration(Window):
+    """앱 안의 캘리브레이션 창. 시선 노드에게 창을 띄우지 말고 앱으로 보내라고 시키고, 하는 일을 앱에 알린다."""
+
+    def __init__(self, link, store, python, app):
+        self.app = app
+        super().__init__(link, store, python)
+        self.setWindowFlags(Qt.Widget)
+        self.setStyleSheet(STYLE + "QMainWindow { border-radius: 10px; }")
+
+    def gaze_cmd(self, *params):
+        return super().gaze_cmd("app_screen:=true", *params)
+
+    def run(self, kind, *cmds):
+        super().run(kind, *cmds)
+        if self.busy():
+            self.app.started(kind)
+
+    def on_end(self, program, code):
+        kind = self.kind
+        super().on_end(program, code)
+        if not self.busy():
+            self.app.ended(kind, code)
+
+    def on_result(self, r):
+        super().on_result(r)
+        self.app.new_picture()
+
+    def say(self, text, kind="info"):
+        super().say(text, kind)
+        self.app.said(text, kind)
+
+
+class App(QtWidgets.QMainWindow):
+    def __init__(self, link, store, python):
+        super().__init__()
+        self.link, self.store, self.calib, self.shown, self.state = link, store, None, None, None
+        self.saved = store.results / "gaze_app.json"
+        self.setWindowTitle(NAME)
+        self.setStyleSheet(DARK)
+        self.pages = QtWidgets.QStackedWidget()
+        self.setCentralWidget(self.pages)
+        self.scene = Scene()
+        self.pages.addWidget(self.scene)
+        self.pages.addWidget(self.build_ask())
+        self.calib = Calibration(link, store, python, self)
+        self.pages.addWidget(self.build_calibration())
+        s = self.scene
+        s.start.connect(self.begin)
+        s.stop.connect(self.stop_robot)
+        s.off.connect(self.calib.stop)
+        s.look.connect(lambda: self.key(32))
+        s.menu.connect(self.menu)
+        s.table.connect(self.switch_scores)
+        s.show_scores = bool((read_json(self.saved) or {}).get("scores"))
+        link.view.connect(self.on_view)
+        link.scene.connect(self.on_scene)
+        link.table.connect(self.on_table)
+        link.picture.connect(self.on_picture)
+        link.voice.connect(self.on_voice)
+        self.alive = QtCore.QTimer(self, interval=200, timeout=lambda: self.gaze_on() and link.tell(GazeInput.ALIVE))
+        self.alive.start()
+        QtWidgets.QApplication.instance().installEventFilter(self)
+        self.new_picture()
+        self.calib.refresh()
+        self.calib.suggest()
+
+    # ------------------------------------------------------------ 화면 ---
+    def button(self, words, name, do):
+        b = QtWidgets.QPushButton(words)
+        b.setObjectName(name)
+        b.clicked.connect(lambda _: do())
+        b.setFocusPolicy(Qt.NoFocus)                      # 잘못 누른 스페이스가 버튼을 누르지 않게
+        return b
+
+    def dark(self):
+        w = QtWidgets.QWidget()
+        w.setObjectName("dark")
+        w.setAttribute(Qt.WA_StyledBackground)
+        return w
+
+    def build_ask(self):
+        """시선 노드가 보낸 그림(질문, 렌즈 보정)과 대답"""
+        self.ask = self.dark()
+        lay = QtWidgets.QVBoxLayout(self.ask)
+        lay.setContentsMargins(30, 22, 30, 26)
+        self.title = QtWidgets.QLabel()
+        self.title.setObjectName("big")
+        self.pic = Picture()
+        self.pic.clicked.connect(lambda x, y: self.link.tell(GazeInput.CLICK, picture=self.shown or "", x=x, y=y))
+        row = QtWidgets.QHBoxLayout()
+        self.yes, self.no = self.button("", "yes", lambda: self.key(32)), self.button("", "b", lambda: self.key(27))
+        for b, wide in ((self.yes, 3), (self.no, 2), (self.button("로봇 정지", "red", self.stop_robot), 2)):
+            row.addWidget(b, wide)
+        lay.addWidget(self.title)
+        lay.addWidget(self.pic, 1)
+        lay.addLayout(row)
+        return self.ask
+
+    def build_calibration(self):
+        self.calib_page = self.dark()
+        lay = QtWidgets.QVBoxLayout(self.calib_page)
+        lay.setContentsMargins(24, 18, 24, 18)
+        row = QtWidgets.QHBoxLayout()
+        row.addWidget(self.button("←  시선 화면으로", "b", self.show_scene))
+        row.addStretch(1)
+        lay.addLayout(row)
+        area, middle = QtWidgets.QScrollArea(widgetResizable=True, frameShape=QtWidgets.QFrame.NoFrame), self.dark()
+        area.setStyleSheet("QScrollArea { background: #0f131b; }")
+        side = QtWidgets.QHBoxLayout(middle)
+        side.addStretch(1)
+        side.addWidget(self.calib, 6)
+        side.addStretch(1)
+        self.calib.setMinimumWidth(760)
+        area.setWidget(middle)
+        lay.addWidget(area, 1)
+        return self.calib_page
+
+    def show_scene(self):
+        self.pages.setCurrentWidget(self.scene)
+
+    def open_calibration(self, keys=None):
+        if keys and not self.calib.busy():
+            self.calib.tick(keys)
+        self.pages.setCurrentWidget(self.calib_page)
+
+    def switch_scores(self):
+        self.scene.show_scores = not self.scene.show_scores
+        self.scene.update()
+        try:
+            self.saved.parent.mkdir(exist_ok=True)
+            self.saved.write_text(json.dumps(dict(scores=self.scene.show_scores)) + "\n")
+        except OSError:
+            pass
+
+    def new_picture(self):
+        """가장 새로운 배경 그림"""
+        folders = sorted((d for k in ("*_sweep", "*_gaps") for d in (self.store.root / "scans").glob(k)), key=lambda d: d.name, reverse=True)
+        for d in folders:
+            info, pic = read_json(d / "mosaic" / "scene.json"), QtGui.QPixmap(str(d / "mosaic" / "scene.png"))
+            if info and not pic.isNull():
+                self.scene.load(pic, info, self.store.workspace().get("table_box_mm", TABLE_BOX),
+                                f"배경: {when(d.name)} {'빈 곳까지 찍은' if d.name.endswith('gaps') else '스캔'} 사진")
+                return
+
+    def menu(self):
+        c, m = self.calib, QtWidgets.QMenu(self)
+        idle, s = not c.busy(), c.now
+        good = dict(table=bool(s["table"]), wall=bool(s["wall"]), webcam=bool(s["webcam"] and not s["failed"] and not s["unconfirmed"]), gaze=c.gaze_ok)
+        m.addAction("캘리브레이션").setEnabled(False)
+        for key, name, _ in ITEMS:
+            m.addAction(f"{name}      {'완료' if good[key] else '필요함'}", lambda k=key: self.open_calibration([k])).setEnabled(idle)
+        m.addAction("여러 개 골라 한 번에 하기", self.open_calibration)
+        m.addAction("빈 곳 더 찍기 (로봇이 갈 곳을 스스로 정함)", self.fill_gaps).setEnabled(idle)
+        m.addSeparator()
+        who = m.addMenu(f"보는 사람: {in_korean(self.store.user())}")
+        who.setEnabled(idle)
+        for code in self.store.person()["codes"]:
+            for glasses, words in ((False, "안경 안 씀"), (True, "안경 씀")):
+                who.addAction(f"{code}, {words}", lambda a=code, b=glasses: self.choose(a, b))
+        m.addAction("점수표 끄기" if self.scene.show_scores else "점수표 켜기", self.switch_scores)
+        m.addAction("사용 방법 (캘리브레이션)", c.show_help)
+        m.addSeparator()
+        m.addAction("앱 끄기", self.close)
+        k, x, y = self.scene.frame()
+        m.exec_(self.scene.mapToGlobal(QtCore.QPoint(int(x + k * (W - 40)) - m.sizeHint().width(), int(y + k * H * 0.105))))
+
+    def choose(self, code, glasses):
+        if not self.calib.busy():
+            self.store.set_person(code, glasses)
+            self.calib.fill_who()
+            self.calib.refresh()
+            self.calib.suggest()
+
+    def fill_gaps(self):
+        self.open_calibration()
+        self.calib.fill_gaps()
+
+    # ------------------------------------------------------------ 하는 일 ---
+    def gaze_on(self):
+        """시선 노드를 켜 둔 동안"""
+        return self.calib.kind in ("live", "gaze")
+
+    def begin(self):
+        """검사와 로봇을 쓸지 묻는 것은 캘리브레이션 창의 것이다."""
+        c = self.calib
+        c.refresh()
+        c.live()
+        if not c.busy() and not c.gaze_ok:
+            self.open_calibration()
+
+    def started(self, kind):
+        if kind in ("live", "gaze"):
+            self.state = self.shown = None
+            self.scene.set_live(True)
+            self.scene.said = "여는 중입니다. 처음에는 조금 걸립니다"
+            self.show_scene()
+
+    def ended(self, kind, code):
+        if kind in ("live", "gaze"):
+            self.state = self.shown = None
+            self.scene.set_live(False)
+            self.open_calibration() if kind == "gaze" or code != 0 else self.show_scene()
+
+    def said(self, text, kind):
+        """시선 화면의 아래 칸: 잘못된 것이나 지금 하는 일, 아니면 여기서 다음에 할 일"""
+        c = self.calib
+        if c is None:                                     # 캘리브레이션 창을 만드는 중
+            return
+        if kind != "bad" and not c.busy():
+            need = [n for k, n, _ in ITEMS if c.box[k].isChecked()]
+            text = f"먼저 '설정'에서 캘리브레이션을 하세요: {', '.join(need)}" if need else "준비됐습니다. '시작'을 누르세요"
+        self.scene.said = " ".join(text.split("\n"))
+        self.scene.update()
+
+    # ------------------------------------------------- 시선 노드의 소식 ---
+    def on_view(self, m):
+        if not self.gaze_on():                            # 끝낸 뒤 늦게 온 소식
+            return
+
+        def mm(p):
+            return [1000 * p.x, 1000 * p.y, 1000 * p.z]
+        self.state = self.scene.d = dict(
+            face=m.face, eye=mm(m.eye_m) if m.face else None, way=[m.direction.x, m.direction.y, m.direction.z], hit=(m.surface, mm(m.hit_m)) if m.surface else None,
+            target=m.target_id, robot=m.robot, away=m.away, asking=m.asking, text=m.text, level=m.level, sure=mm(m.confirmed_m) if m.confirmed else None)
+        self.scene.update()
+        self.shown = None
+        if self.pages.currentWidget() is self.ask:        # 질문이 끝나고 다시 실시간 화면이다
+            self.show_scene()
+
+    def on_scene(self, m):
+        self.scene.objects = to_objects(m)
+
+    def on_table(self, data):
+        a = cv2.imdecode(np.frombuffer(data, np.uint8), cv2.IMREAD_UNCHANGED)
+        if a is not None and a.ndim == 3 and a.shape[2] == 4:
+            self.scene.show_table(a)
+
+    def on_voice(self, state):
+        self.scene.voice = state, time.monotonic()
+
+    def on_picture(self, name, data):
+        if not self.gaze_on() or name not in TITLES:
+            return
+        if name != self.shown:
+            self.shown = name
+            for w, text in zip((self.title, self.yes, self.no), TITLES[name]):
+                w.setText(text)
+        self.pic.put(data)
+        if self.pages.currentWidget() is self.scene:
+            self.pages.setCurrentWidget(self.ask)
+
+    # -------------------------------------------------------------- 키 ---
+    def key(self, key):
+        self.link.tell(GazeInput.KEY, key=key)
+
+    def stop_robot(self):
+        self.link.tell(GazeInput.STOP)
+
+    def eventFilter(self, target, e):  # noqa: N802  Qt가 부르는 이름
+        """시선 노드가 켜져 있으면 키를 그쪽으로 보낸다. 지금 화면에서 뜻이 있는 것만 보낸다."""
+        kinds = QtCore.QEvent.KeyPress, QtCore.QEvent.ShortcutOverride
+        if e.type() not in kinds or not self.gaze_on() or not isinstance(target, QtWidgets.QWidget) or target.window() is not self:
+            return False
+        page, k, d = self.pages.currentWidget(), e.key(), self.state or {}
+        moving = d.get("robot") == "moving"
+        if k in ONLY_MOD or page is self.calib_page and not moving:
+            return False
+        e.accept()
+        if e.type() == QtCore.QEvent.ShortcutOverride:
+            return True
+        if k in ARROWS and page is self.ask:
+            if not e.isAutoRepeat():
+                self.link.tell(GazeInput.ARROW, direction=ARROWS[k])
+            return True
+        if e.isAutoRepeat():
+            return True
+        key = KEYS.get(k, ord(e.text()) if len(e.text()) == 1 and ord(e.text()) < 128 else 0)
+        if page is self.ask or moving or d.get("asking"):       # 로봇이 움직이는 동안에는 어떤 키든 멈춘다
+            self.key(key)
+        elif key == 32 or key == 27 and d.get("robot") == "planning":
+            self.key(key)
+        return True
+
+    def closeEvent(self, e):  # noqa: N802  Qt가 부르는 이름
+        c = self.calib
+        if c.robot_running():
+            QtWidgets.QMessageBox.information(self, NAME, "로봇을 쓰는 동안에는 닫을 수 없습니다.\n먼저 '시선 보기 끄기'를 누르거나 캘리브레이션을 정지하세요.")
+            e.ignore()
+            return
+        c.stop()
+        c.cam.stop()
+        e.accept()
+
+
+def main(args=None):
+    use_own_qt()
+    rclpy.init(args=args, signal_handler_options=SignalHandlerOptions.NO)
+    app = QtWidgets.QApplication(sys.argv[:1])
+    app.setApplicationName(NAME)
+    link, code = AppLink(), 1
+    try:
+        store = DataStore(link.node.declare_parameter("data_dir", "").value)
+        w = App(link, store, link.node.declare_parameter("python", "python3").value)
+
+        def leave(*_):
+            """Ctrl+C나 launch의 종료: 하던 일을 멈추고, 끝나면 닫는다."""
+            w.calib.stop()
+            QtCore.QTimer(w, interval=100, timeout=lambda: None if w.calib.busy() else app.quit()).start()
+        for s in (signal.SIGINT, signal.SIGTERM, signal.SIGHUP):
+            signal.signal(s, leave)
+        w.resize(1440, 860)
+        w.showMaximized()
+        code = app.exec_()
+    except FileNotFoundError as e:
+        raise SystemExit(str(e)) from e
+    finally:
+        link.close()
+        rclpy.try_shutdown()
+    return code
+
+
+if __name__ == "__main__":
+    sys.exit(main())

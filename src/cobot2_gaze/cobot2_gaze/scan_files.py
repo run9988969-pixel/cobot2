@@ -26,6 +26,8 @@ class Snap:
     K: np.ndarray
     T: np.ndarray               # 카메라 → base_link (mm)
     folder: Path
+    joints: Optional[list] = None       # 빈 곳 촬영에서만 적는다
+    body: Optional[tuple] = None        # (점, 두께): 사진에 찍혔을 수 있는 로봇 자신
 
     def webcam(self):
         """(사진, 웹캠 정보) 또는 None"""
@@ -39,7 +41,7 @@ def new_session(scans, kind="sweep") -> Path:
     return folder
 
 
-def save_snap(session, k, label, photo, webcam=None):
+def save_snap(session, k, label, photo, webcam=None, joints=None):
     """webcam: (사진, 정보)"""
     d = Path(session) / "snaps" / f"{k:02d}_{label.replace(' ', '_').replace('/', '_')}"
     d.mkdir(parents=True)
@@ -48,7 +50,10 @@ def save_snap(session, k, label, photo, webcam=None):
     h, w = photo.depth.shape
     info = dict(stamp_ns=int(1e9 * photo.t), size=[w, h], camera_info=dict(width=w, height=h, k=np.ravel(photo.K).tolist()))
     (d / "frames.json").write_text(json.dumps(dict(color=info, depth_aligned=info, missing=[])))
-    (d / "pose.json").write_text(json.dumps(dict(k=k, label=label, still=True, T_base_camera=np.asarray(photo.T).tolist())))
+    pose = dict(k=k, label=label, still=True, T_base_camera=np.asarray(photo.T).tolist())
+    if joints is not None:
+        pose["joints_deg"] = [float(v) for v in joints]
+    (d / "pose.json").write_text(json.dumps(pose))
     if webcam is not None:
         cv2.imwrite(str(d / "webcam.png"), webcam[0])
         (d / "webcam.json").write_text(json.dumps(webcam[1]))
@@ -89,7 +94,7 @@ def load_snaps(session):
         color, depth = cv2.imread(str(d / "color.png")), cv2.imread(str(d / "depth_aligned.png"), cv2.IMREAD_UNCHANGED)
         if color is None or depth is None:
             continue
-        out.append(Snap(d.name, pose["label"], color, depth, np.array(frames["color"]["camera_info"]["k"], float).reshape(3, 3), T, d))
+        out.append(Snap(d.name, pose["label"], color, depth, np.array(frames["color"]["camera_info"]["k"], float).reshape(3, 3), T, d, pose.get("joints_deg")))
     return out
 
 

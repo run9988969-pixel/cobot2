@@ -85,6 +85,9 @@ flowchart LR
 | `GazeSelection.msg` | `/cobot2/gaze_selection` | `gaze_node`(`cobot2_gaze`) 또는 전환용 `gaze_scene_adapter_node` → `task_orchestrator_node` | `confirmed`, `object_id`, `label`, `source`, `point_m`, `has_pixel`, `u`, `v`, `image_width`, `image_height`, `in_view`, `arm_moving`, `problem` |
 | `GazeRequest.msg` | `/cobot2/gaze_request` | `voice_gateway_node`(`gaze_dialog`) → `gaze_node`(`voice`) | `action`(`LOOK`, `YES`, `NUMBER`, `DIRECTION`, `CANCEL`, `STOP`, `KEEP`, `HOME`, `OPEN`), `heard`(말하기 시작한 시각), `number`, `direction` |
 | `GazeStatus.msg` | `/cobot2/gaze_status` | `gaze_node`(`voice`) → `voice_gateway_node`(`gaze_dialog`) | `stage`(`idle` / `moving` / `masking` / `ask` / `cut` / `stopped` / `keyboard` 등), `number`, `count`, `problem`, `result_id`, `result` |
+| `GazeView.msg` | `/cobot2/gaze_view` | `gaze_node` → `gaze_app` | 앱이 그릴 지금 시선, 보는 물건, 로봇 상태, 안내 글. **보여 주기 전용** (행동은 `/cobot2/gaze_selection`으로만) |
+| `GazeInput.msg` | `/cobot2/gaze_input` | `gaze_app` → `gaze_node` | 앱의 키, 클릭, 로봇 정지. `move_robot`이면 로봇이 움직일 수 있음. 0.2초마다 오는 `ALIVE`가 끊기면 로봇을 멈추고 끝냄 |
+| `sensor_msgs/CompressedImage` | `/cobot2/gaze_picture/compressed` | `gaze_node` → `gaze_app` | 앱에 보여 줄 질문·렌즈 보정 그림 (`frame_id` = 그림 이름) |
 | `VoiceStatus.msg` | `/cobot2/voice_status` | `voice_gateway_node` → `voice_window`(`cobot2_hmi`) | `state`, `speaking`, `bars[]`, `live_text`. 보는 창이 있을 때만 보냄 |
 | `VoiceSentence.msg` | `/cobot2/voice_sentence` | `voice_gateway_node` → `voice_window`(`cobot2_hmi`) | `id`, `text`, `source`, `status`, `receivers`, `events[]`, `error`. **표시 전용**이며 동작은 `/voice/events`로만 함 |
 | `OrchestratorState.msg` | `/cobot2/orchestrator_state` | `task_orchestrator_node` → HMI/모니터 | `state`(`WATCHING_IDLE` / `PRE_CHECK` / `EXECUTING` / `RETRY` / `NEED_OPERATOR`), `active_task_id`, `active_utterance_id`, `last_action`, `last_error_code`, `retry_count`, `scene_object_count`, `has_gaze_selection`, `executor_busy`, `holding_object` |

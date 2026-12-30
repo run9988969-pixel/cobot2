@@ -19,6 +19,7 @@ from .mosaic import gripper_mask, make_mosaic
 from .scan_files import load_snaps, new_session, save_snap
 from .scan_plan import USER
 from .scan_run import COUNTDOWN_S, MOVED_DEG, RETURN_S, ScanRun
+from .scene_picture import make_scene
 from .wrist_camera import in_words, NoPicture
 
 WATCH_S = 0.15                  # 가는 동안 이 간격으로 길을 살핀다
@@ -167,7 +168,7 @@ class GapRun(ScanRun):
             if self._along(hops) and self._go(q):
                 self.planner.add(parent, q)
                 self.tell("PHOTO", step=count + 1, total=room["photos"], word="gap")
-                save_snap(self.session, count, f"gap {count + 1}", self._shoot()[0])
+                save_snap(self.session, count, f"gap {count + 1}", self._shoot()[0], joints=self.at)
                 count += 1
             else:
                 stops += 1
@@ -215,8 +216,10 @@ class GapRun(ScanRun):
         """스캔과 새 사진을 합친 테이블·벽 그림. 시선 계산이 쓰는 원래 스캔은 바꾸지 않고 새 폴더에 만든다."""
         self.tell("COMPUTING", message="새 사진을 더해 테이블과 벽 사진을 만드는 중")
         snaps = [s for s in load_snaps(self.base) if not s.label.startswith(USER)] + load_snaps(self.session)
+        for s in snaps:
+            s.body = None if s.joints is None else self.body.own(s.joints)
         try:
-            make_mosaic(self.session, snaps, self.store.workspace())
+            make_scene(self.session, snaps, make_mosaic(self.session, snaps, self.store.workspace()))
         except (ValueError, KeyError, cv2.error) as e:
             return f"새 그림은 만들지 못했습니다: {e}"
         return ""

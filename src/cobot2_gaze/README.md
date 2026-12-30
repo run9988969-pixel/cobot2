@@ -9,6 +9,7 @@
 | `gaze_node` | 웹캠 시선 계산, 물건 번호로 확인 | `/cobot2/gaze_selection` (`move_robot`이면 `/cobot2/manual_move` 요청) |
 | `scan_node` | 테이블·벽 스캔, 웹캠 위치 보정 (`/cobot2/run_scan`) | `/cobot2/manual_move` 요청 |
 | `calibration_window` | 위 일을 시키고 시선 화면을 켜는 창 | `/cobot2/run_scan` 요청 |
+| `gaze_app` | 아이트래킹 앱: 작업 공간 그림 위의 시선 화면 + 캘리브레이션 창 | `/cobot2/gaze_input`, `/cobot2/run_scan` 요청 |
 | `table_scene_node` | 손목 카메라로 테이블 물체 찾기 | `/cobot2/scene_state`, `/cobot2/table_view/compressed` |
 
 ## 준비물
@@ -17,6 +18,20 @@
 - 로봇이 움직이게 하려면 작업 실행기(`cobot2_control`의 `task_executor_node`)
 - `torch`, `mediapipe`, `unigaze`가 있는 파이썬 환경. UniGaze 가중치는 비상업용 라이선스입니다.
 - 시선 자료 폴더(`data_dir`): 스캔, 사람별 보정, 얼굴 모델 파일. 구성은 `data_store.py` 맨 위를 보세요. 개인 자료이므로 저장소에 올리지 않습니다.
+
+## 아이트래킹 앱
+시선 화면과 캘리브레이션 창을 한 창에서 씁니다. 준비물과 주의할 점은 아래 캘리브레이션 창과 같습니다.
+
+```bash
+source scripts/ros_env.sh local 4     # 로봇을 unicast로 켰으면 unicast 4
+ros2 launch cobot2_gaze app.launch.py data_dir:=<시선 자료 폴더> python:=<가상환경>/bin/python
+```
+
+- '시작'을 누르고 로봇도 움직일지 고르면 시선이 작업 공간 그림 위에 원뿔로 나옵니다. 스페이스나 '여기 확인하기'로 본 곳을 확인합니다.
+- 캘리브레이션, 빈 곳 더 찍기, 보는 사람 고르기, 점수표는 오른쪽 위 '설정'에 있습니다. 점수표의 숫자는 어림값입니다.
+- 로봇이 움직이는 동안에는 아무 키나 누르면 멈춥니다. 앱이 꺼지면 시선 노드와 스캔 노드가 로봇을 멈춥니다. **비상정지를 대신하지 않습니다.**
+- 배경 그림은 스캔할 때 함께 만들어집니다. 예전 스캔은 `python3 -m cobot2_gaze.scene_picture <스캔 폴더>`로 만듭니다. 사람이 찍혔을 수 있으니 남에게 보이기 전에 확인합니다.
+- 정확도 검사(`T`)와 손 조절 키는 앱에서 받지 않습니다. 아래 '실행'의 시선 창을 쓰세요.
 
 ## 캘리브레이션 창
 작업 실행기와 손목 카메라를 켠 뒤 실행합니다. **로봇이 움직이므로 비상정지를 손에 듭니다.** 창에서 고르고, 확인 창을 모두 체크해야 움직입니다.

@@ -30,8 +30,8 @@ from .webcam_frames import webcam_problem
 CHECK_VALID_S = 600             # 안전 검사는 10분 동안만 믿는다
 GAZE_S = 120
 GOAL = RunScan.Goal
-# 로봇이나 웹캠을 함께 쓸 수 없는 프로그램 {노드: 이름}. 뒤의 셋은 이 패키지로 옮기기 전의 프로그램
-OTHERS = dict(gaze_node="시선 화면", gaze_live="예전 시선 화면", scan_sweep="예전 스캔", live_table="예전 실시간 테이블")
+# 로봇이나 웹캠을 함께 쓸 수 없는 프로그램 {노드: 이름}. gaze_live부터는 이 패키지로 옮기기 전의 프로그램
+OTHERS = dict(gaze_node="시선 화면", gaze_app="아이트래킹 앱", calibration_window="캘리브레이션 창", gaze_live="예전 시선 화면", scan_sweep="예전 스캔", live_table="예전 실시간 테이블")
 LOST_S = 3
 HOME, GAPS = "home", "gaps"
 COLORS = dict(info=("#e8f0fe", "#174ea6"), good=("#e3f5e8", "#17663a"), bad=("#fde7e9", "#9c1c26"), look=("#ffd43b", "#1d2330"))
@@ -529,7 +529,7 @@ class Window(QtWidgets.QMainWindow):
         return out
 
     def blocked(self):
-        names = [OTHERS[n] for n in self.link.running(OTHERS)]
+        names = [OTHERS[n] for n in self.link.running(OTHERS) if n != self.link.node.get_name()]
         if names:
             self.say(f"먼저 꺼 주세요: {', '.join(names)}", "bad")
         return bool(names)

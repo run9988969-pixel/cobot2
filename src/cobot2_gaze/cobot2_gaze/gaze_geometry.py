@@ -139,3 +139,9 @@ class LastLook:
     def get(self, now):
         """(wall look, object) that are over but still worth showing"""
         return [x if x and 0.5 < now - x[0] < self.KEEP else None for x in (self.wall, self.obj)]
+
+
+def to_objects(msg):
+    """SceneState(SI) → 화면과 계산에 쓰는 mm, 도"""
+    return [dict(id=o.id, x=1000 * o.position_m.x, y=1000 * o.position_m.y, height=1000 * o.height_m, size=(1000 * o.length_m, 1000 * o.width_m),
+                 angle=np.degrees(o.yaw_rad), stale=o.stale, at_edge=o.at_edge) for o in msg.objects]

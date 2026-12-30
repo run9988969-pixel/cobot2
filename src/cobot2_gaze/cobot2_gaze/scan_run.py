@@ -15,6 +15,7 @@ from .look_plan import near, Refused
 from .mosaic import make_mosaic
 from .scan_files import load_snaps, new_session, save_snap, upright
 from .scan_plan import USER
+from .scene_picture import make_scene
 from .table_learning import learn_cables
 from .webcam_pose import find_webcam_pose, NoWebcam
 from .wrist_camera import in_words, NoPicture
@@ -191,7 +192,11 @@ class ScanRun:
         snaps = load_snaps(self.session)
         if "table" in parts or "wall" in parts:
             self.tell("COMPUTING", message="테이블과 벽 사진을 만드는 중")
-            make_mosaic(self.session, snaps, self.store.workspace())
+            info = make_mosaic(self.session, snaps, self.store.workspace())
+            try:
+                make_scene(self.session, snaps, info)
+            except (ValueError, KeyError, cv2.error) as e:      # 앱의 배경일 뿐이라 없어도 된다
+                log(f"앱의 배경 그림은 만들지 못했습니다: {e}")
         if self.stop():
             raise Failed("촬영은 끝났지만 계산을 중단했습니다")
         if "webcam" in parts and not self.face_failed:

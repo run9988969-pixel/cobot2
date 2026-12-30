@@ -19,8 +19,10 @@
 | `photo_mosaic.py`, `webcam_calib.py` | `mosaic.py`, `webcam_pose.py` |
 | `calib_ui.py` | `calibration_window` |
 | `gaze_live.py`, `gaze_confirm.py`, `robot_look.py`, `gaze_zero.py` | `gaze_node` |
+| `gaze_app.py`, `app_link.py` | `gaze_app` (아이트래킹 앱) |
+| `scene_map.py` | `scene_picture.py` |
 | `live_table.py` | `table_scene_node` |
 | `gaze_sam.py` | `cobot2_perception`의 `segment_action_server_node` |
 | `gaze_collect.py`, `evaluate.py` | `collect.py`, `accuracy.py`, `daily_report.py` |
 
-아직 옮기지 않은 것: 새 앱 화면(`gaze_app.py`, `app_link.py`), 정밀 지도와 전체 지도 그림(`fine_map.py`, `scene_map.py`), 3D 지도와 전체 녹화(`build_map.py`, `view_map.py`, `scan_record.py`의 rosbag), 사람 찾기와 얼굴 가리기(`people.py`, `face_mask.py`). 옛 코드는 깃 기록 `0a2c64a`에 있습니다.
+아직 옮기지 않은 것: 정밀 지도(`fine_map.py`), 3D 지도와 전체 녹화(`build_map.py`, `view_map.py`, `scan_record.py`의 rosbag), 사람 찾기와 얼굴 가리기(`people.py`, `face_mask.py`). 옛 코드는 깃 기록 `0a2c64a`에 있습니다.

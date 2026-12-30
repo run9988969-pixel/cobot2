@@ -26,9 +26,9 @@ class ScanLink(QtCore.QObject):
     camera, face, said = QtCore.pyqtSignal(bytes), QtCore.pyqtSignal(bytes), QtCore.pyqtSignal(str)
     asked_live = QtCore.pyqtSignal()
 
-    def __init__(self, **kwargs):
+    def __init__(self, name="calibration_window", **kwargs):
         super().__init__()
-        self.node = Node("calibration_window", **kwargs)
+        self.node = Node(name, **kwargs)
         self.client = ActionClient(self.node, RunScan, ACTION)
         self.node.create_subscription(CompressedImage, FACE_VIEW, lambda m: self.face.emit(bytes(m.data)), 1)
         self.node.create_subscription(GazeRequest, REQUEST, self._on_request, 10)

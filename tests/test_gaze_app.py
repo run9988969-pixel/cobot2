@@ -1,0 +1,241 @@
+"""아이트래킹 앱 검증. 화면 없는 Qt와 실제 `GazeNode`, 작업 실행기, 가짜 팔을 토픽으로 잇는다. 실제 로봇과 웹캠은 쓰지 않는다."""
+
+from __future__ import annotations
+
+import json
+import os
+from pathlib import Path
+import threading
+import time
+from types import SimpleNamespace
+
+import cv2
+import numpy as np
+import pytest
+
+os.environ["QT_QPA_PLATFORM"] = "offscreen"
+QtWidgets = pytest.importorskip("PyQt5.QtWidgets")
+
+from cobot2_msgs.action import SegmentAll  # noqa: E402
+from cobot2_msgs.msg import GazeInput, GazeSelection  # noqa: E402
+from PyQt5 import QtCore, QtGui, QtTest  # noqa: E402
+from rclpy.action import ActionServer  # noqa: E402
+from rclpy.parameter import Parameter  # noqa: E402
+from sensor_msgs.msg import CompressedImage  # noqa: E402
+
+from cobot2_gaze import calibration_window as cw, gaze_app, gaze_node, scene_view  # noqa: E402
+from cobot2_gaze.data_store import DataStore  # noqa: E402
+from test_gaze_robot import H, LOOK, robot, Tracker, W  # noqa: E402, F401
+
+PACKAGE = Path(__file__).resolve().parents[1] / "src/cobot2_gaze"
+Qt = QtCore.Qt
+
+
+@pytest.fixture(scope="session")
+def qt():
+    yield QtWidgets.QApplication.instance() or QtWidgets.QApplication(["test"])
+
+
+@pytest.fixture
+def app(qt, robot, monkeypatch):  # noqa: F811
+    """앱과, 앱이 켠 것처럼 도는 시선 노드"""
+    _, back, world, _, _ = robot
+    monkeypatch.setattr(cw, "get_package_share_directory", lambda _: str(PACKAGE))
+
+    def segment(handle):
+        m = np.zeros((H, W), np.uint8)
+        m[200:280, 280:360] = 255
+        handle.succeed()
+        return SegmentAll.Result(success=True, masks=[CompressedImage(data=cv2.imencode(".png", m)[1].tobytes())])
+    server, got = ActionServer(world["node"], SegmentAll, "/cobot2/segment_all", segment), []
+    world["node"].create_subscription(GazeSelection, "/cobot2/gaze_selection", lambda m: got.append((m, list(back.joints))), 10)
+    link = gaze_app.AppLink()
+    w = gaze_app.App(link, DataStore(str(world["folder"])), "python3")
+    w.resize(1280, 720)
+    w.show()
+    params = [Parameter(k, value=v) for k, v in dict(data_dir=str(world["folder"]), move_robot=True, app_screen=True, look_config=str(LOOK)).items()]
+    gaze, ended = gaze_node.GazeNode(Tracker(), parameter_overrides=params), []
+    world["executor"].add_node(gaze)
+
+    def run():
+        try:
+            gaze_node.run_window(gaze)
+        except KeyboardInterrupt:
+            ended.append("lost")
+        ended.append("end")
+        gaze.robot.close()
+
+    def wait(what, seconds=30.0):
+        end = time.monotonic() + seconds
+        while not what():
+            assert time.monotonic() < end, (w.state, w.scene.said, gaze.hint, gaze.flow and gaze.flow.phase)
+            qt.processEvents()
+            time.sleep(0.005)
+    w.calib.kind, w.calib.live_robot, w.calib.programs = "live", True, [SimpleNamespace(interrupt=lambda: None)]
+    w.started("live")
+    thread = threading.Thread(target=run, daemon=True)
+    thread.start()
+    try:
+        wait(lambda: w.state and w.state["robot"] == "ready" and w.state["face"])
+        yield w, gaze, wait, world, back, got, ended
+    finally:
+        gaze.screen.lost = True
+        gaze.robot.close()
+        thread.join(timeout=5)
+        w.calib.kind, w.calib.programs = None, []
+        w.close()
+        QtWidgets.QApplication.instance().removeEventFilter(w)
+        world["executor"].remove_node(gaze)
+        gaze.destroy_node()
+        server.destroy()
+        link.close()
+
+
+def press(w, key):
+    QtTest.QTest.keyClick(w.pages.currentWidget(), key)
+
+
+def test_look_ask_and_answer_through_the_app(app):
+    w, gaze, wait, world, back, got, _ = app
+    w.scene.grab()                                                          # 그리면서 누를 수 있는 곳이 정해진다
+    assert "look" in w.scene.hot and "off" in w.scene.hot
+    time.sleep(0.3)
+    press(w, Qt.Key_T)                                                      # 뜻이 없는 키와 조절 키는 아무것도 하지 않는다
+    press(w, Qt.Key_0)
+    wait(lambda: len(gaze.looks) > 10)
+    assert not world["moves"] and gaze.test.run is None
+    press(w, Qt.Key_Space)
+    wait(lambda: w.state["robot"] == "moving")
+    w.scene.grab()
+    assert "stop" in w.scene.hot and "look" not in w.scene.hot
+    wait(lambda: w.pages.currentWidget() is w.ask and gaze.question and gaze.question.phase == "ask" and time.time() - gaze.question.t0 > 0.8)
+    assert not w.pic.pic.isNull() and "맞나요" in w.title.text()
+    press(w, Qt.Key_Space)
+    wait(lambda: any(m.source == "gaze_confirmed" for m, _ in got))
+    m, q = next(x for x in got if x[0].source == "gaze_confirmed")
+    assert np.allclose(q, gaze.robot.plan.wait, atol=0.5) and abs(m.point_m.x - 0.52) < 0.09
+    wait(lambda: w.pages.currentWidget() is w.scene and w.state["sure"])
+    w.scene.grab()
+
+
+def test_stop_button_and_any_key_stop_at_once(app):
+    w, gaze, wait, world, back, _, _ = app
+    world["pace"] = 0.2
+    wait(lambda: len(gaze.looks) > 10)
+    press(w, Qt.Key_Space)
+    wait(lambda: w.state["robot"] == "moving" and np.abs(np.subtract(back.joints, gaze.robot.plan.wait)).max() > 4)
+    w.stop_robot()
+    wait(lambda: back._target_joints is None, 2.0)
+    wait(lambda: w.state["asking"])
+    moves = len(world["moves"])
+    w.scene.grab()
+    assert "look" not in w.scene.hot                                        # 스페이스가 하는 일이 다를 때는 '여기 확인하기'를 보이지 않는다
+    time.sleep(1.6)
+    press(w, Qt.Key_Space)                                                  # 사람이 다시 시켜야 돌아간다
+    wait(lambda: len(world["moves"]) == moves + 1 and w.state["robot"] == "moving")
+    press(w, Qt.Key_X)
+    wait(lambda: back._target_joints is None, 2.0)
+
+
+def test_lost_app_stops_the_robot(app):
+    w, gaze, wait, world, back, _, ended = app
+    world["pace"] = 0.05
+    wait(lambda: len(gaze.looks) > 10)
+    press(w, Qt.Key_Space)
+    wait(lambda: back._target_joints is not None)
+    w.alive.stop()
+    wait(lambda: back._target_joints is None and ended, 5.0)
+    assert ended[0] == "lost"
+
+
+def test_old_keys_are_dropped(app):
+    _, gaze, wait, _, _, _, _ = app
+    m = GazeInput(kind=GazeInput.KEY, key=32)
+    gaze.screen.inputs.put((time.monotonic() - 1.0, m))
+    wait(lambda: gaze.screen.inputs.empty())
+    assert gaze.flow is None
+
+
+def test_scene_draws_everything(qt):
+    s = scene_view.Scene()
+    s.resize(1280, 720)
+    from cobot2_gaze.scene_picture import P
+    pic = QtGui.QPixmap(1600, 900)
+    pic.fill(Qt.gray)
+    s.load(pic, dict(P=P.tolist()), (-40, 930, -320, 330), "배경")
+    s.set_live(True)
+    s.show_table(np.full((65, 97, 4), 200, np.uint8))
+    things = [dict(id=str(k), x=x, y=0.0, height=60.0, size=(80.0, 40.0), angle=20.0, stale=False, at_edge=False) for k, x in enumerate((400.0, 520.0))]
+    s.objects, s.show_scores, s.voice = things, True, ("listening", time.monotonic())
+    eye = np.array([300.0, -900.0, 600.0])
+    way = np.array([400.0, 0.0, 30.0]) - eye
+    d = dict(face=True, eye=eye.tolist(), way=(way / np.linalg.norm(way)).tolist(), hit=("table", [420.0, 60.0, 0.0]), target="0", robot="ready", away=False,
+             asking=False, text="앞.   뒤", level="info", sure=[400.0, 0.0, 0.0])
+    for hit in (d["hit"], ("wall", [927.0, 100.0, 300.0]), None):
+        s.d = dict(d, hit=hit)
+        assert not s.grab().isNull()
+    got = scene_view.scores(eye, np.array(d["way"]), things, 0.0)
+    assert got[0][2]["id"] == "0" and abs(sum(g[0] for g in got) - 1) < 1e-6
+
+
+def test_background_picture_from_a_scan(tmp_path):
+    """평평한 테이블을 위에서 찍은 사진으로 만든 그림에서 테이블이 제자리에 있다."""
+    from cobot2_gaze.mosaic import make_mosaic
+    from cobot2_gaze.scan_files import load_snaps, save_snap
+    from cobot2_gaze.scene_picture import H as PH, make_scene, project, W as PW
+    K = np.array([[600.0, 0, 320], [0, 600, 240], [0, 0, 1]])
+
+    class Photo:
+        image, depth, t = np.full((480, 640, 3), (40, 160, 90), np.uint8), np.full((480, 640), 700.0), 0.0
+    Photo.K = K
+    for k, x in enumerate((300.0, 450.0, 600.0)):
+        Photo.T = np.array([[1.0, 0, 0, x], [0, -1, 0, 0], [0, 0, -1, 700], [0, 0, 0, 1]])
+        save_snap(tmp_path, k, f"p{k}", Photo, joints=[0.0] * 6 if k == 2 else None)
+    snaps = load_snaps(tmp_path)
+    assert snaps[0].joints is None and snaps[2].joints == [0.0] * 6
+    fixed = dict(table_box_mm=[100, 800, -250, 250], wall_box_mm=[-300, 300, 0, 300], wall_x_mm=927)
+    make_scene(tmp_path, snaps, make_mosaic(tmp_path, snaps, fixed, px=4.0))
+    d, img = json.loads((tmp_path / "mosaic/scene.json").read_text()), cv2.imread(str(tmp_path / "mosaic/scene.png"))
+    u, v = project(np.array(d["P"]), [[450.0, 0.0, 0.0]])[0][0]
+    assert img.shape == (PH, PW, 3) and np.abs(img[int(v), int(u)].astype(int) - (40, 160, 90)).max() < 25
+
+
+def test_launching_the_gaze_node_for_the_app(qt, robot, monkeypatch):  # noqa: F811
+    """'시작'이 켜는 명령: 창을 띄우지 않고 앱으로 보내게 한다. 끝나면 시선 화면이 꺼진다."""
+    _, _, world, _, _ = robot
+    monkeypatch.setattr(cw, "get_package_share_directory", lambda _: str(PACKAGE))
+    monkeypatch.setattr(cw, "webcam_problem", lambda: "")
+    run = []
+
+    class Fake(QtCore.QObject):
+        line, ended = QtCore.pyqtSignal(str), QtCore.pyqtSignal(object, int)
+
+        def __init__(self, cmd):
+            super().__init__()
+            run.append((cmd, self))
+
+        def interrupt(self):
+            QtCore.QTimer.singleShot(0, lambda: self.ended.emit(self, 0))
+    monkeypatch.setattr(cw, "Program", Fake)
+    link = gaze_app.AppLink()
+    w = gaze_app.App(link, DataStore(str(world["folder"])), "python3")
+    try:
+        c = w.calib
+        monkeypatch.setattr(c, "ask_live", lambda: True)
+        monkeypatch.setattr(c, "who_ready", lambda: True)
+        monkeypatch.setattr(c, "ready_to_look", lambda: True)
+        monkeypatch.setattr(c, "refresh", lambda: None)
+        c.gaze_ok = True
+        w.begin()
+        gaze = " ".join(run[1][0])
+        assert "app_screen:=true" in gaze and "move_robot:=true" in gaze and w.scene.live
+        c.stop()
+        end = time.monotonic() + 5
+        while c.busy() and time.monotonic() < end:
+            qt.processEvents()
+        assert not c.busy() and not w.scene.live
+    finally:
+        w.calib.kind = None
+        w.close()
+        qt.removeEventFilter(w)
+        link.close()
