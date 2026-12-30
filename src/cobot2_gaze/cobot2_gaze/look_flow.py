@@ -60,6 +60,21 @@ class LookFlow:
         elif self.phase == "end":
             self.over = key != -1 and now - self.t0 > 0.7
 
+    def go_back(self, now):
+        """말로 "대기 자세로": 질문은 그만두고, 멈춘 뒤라면 다시 움직인다. 움직이거나 사람이 길을 봐야 할 때는 듣지 않는다."""
+        if self.phase == "ask":
+            self.question.over, self.question.answer = True, None
+        elif self.phase == "stopped":
+            self.send("back", now, cmd="back")
+        else:
+            return False
+        return True
+
+    @property
+    def stage(self):
+        """질문 말고의 상태를 GazeStatus의 말로"""
+        return {"near": "keyboard", "stopped": "stopped", "end": "keyboard"}.get(self.phase, "moving")
+
     def _failed(self, d, now):
         self.t0, self.note = now, d["why"]
         if d["blocked"] and self.last["cmd"] in ("look", "back", "home"):

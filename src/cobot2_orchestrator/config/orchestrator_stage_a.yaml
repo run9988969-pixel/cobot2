@@ -21,6 +21,11 @@ voice_gateway_node:
     stt_api_key_env: "OPENAI_API_KEY"
     enable_llm_fallback: false
     llm_model: "gpt-4o-mini"
+    # 시선 대화 ("로키" → "이 물체가 맞나요?" → "맞아"). voice_dialog.launch.py로 켠다
+    gaze_dialog: false
+    gaze_request_topic: "/cobot2/gaze_request"
+    gaze_status_topic: "/cobot2/gaze_status"
+    mic_near_peak: 4500          # 주변 소리에 반응하면 높이고, 내 말을 못 들으면 낮춘다
 
 gaze_scene_adapter_node:
   ros__parameters:

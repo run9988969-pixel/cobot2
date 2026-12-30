@@ -274,6 +274,7 @@ def robot(tmp_path):
                                                         (CameraInfo, "/camera/aligned_depth_to_color/camera_info"))]
     image = np.full((H, W, 3), 180, np.uint8)
     image[200:280, 280:360] = (40, 40, 200)                            # 늘 사진 가운데에 있는 물건
+    image[200:280, 180:260] = image[200:280, 400:480] = (200, 60, 40)  # 그 양옆의 물건
     jpg = cv2.imencode(".png", image)[1].tobytes()
 
     def pose():

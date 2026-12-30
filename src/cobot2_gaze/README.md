@@ -37,4 +37,25 @@ ros2 launch cobot2_gaze gaze.launch.py data_dir:=<시선 자료 폴더> python:=
 
 움직이는 도중에 작업 실행기가 꺼지면 이 프로그램으로는 멈출 수 없습니다. 이때는 비상정지를 누르세요.
 
+### 말로 하기
+실행 줄에 `voice:=true`를 더하고, 다른 터미널에서 음성 노드를 켭니다. `move_robot:=true`와 함께면 **말로 실제 로봇이 움직입니다.**
+
+```bash
+ros2 launch cobot2_orchestrator voice_dialog.launch.py wake_word_model:=<호출어.tflite> live_text_model:=<Vosk 한국어 모델 폴더> speech_dir:=<안내 음성 폴더>
+```
+
+| 말 | 하는 일 |
+| :--- | :--- |
+| "로키" / "로키, 이거 옮겨줘" | 말하기 시작한 때 보던 곳을 확인하고 "이 물체가 맞나요?" 하고 묻기 |
+| "맞아" | 정하기. 로봇이 돌아온 뒤 미리 말한 명령을 `/voice/events`로 보냄. 없으면 무엇을 할지 묻기 |
+| "왼쪽", "3번" | 다른 물건으로 바꾸기 |
+| "대기 자세로" | 로봇을 기다리는 자세로 돌려보내기 |
+| "취소" / "멈춰" | 그만두기 / 카메라를 보내는 로봇 멈추기. **비상정지를 대신하지 않습니다** |
+
+- 길 가까이에 물건이 보일 때는 화면을 보고 키보드로만 답합니다. 멈춘 뒤에는 "대기 자세로"만 받습니다.
+- 문장은 `OPENAI_API_KEY`로 OpenAI에 보내 알아듣습니다. 짧은 말은 이 컴퓨터 안에서 알아듣습니다.
+- `task_orchestrator_node`까지 켜져 있으면 확인한 물건으로 실제 작업이 시작됩니다.
+- 마이크 없이 시험: `gaze_dialog:=true`로 켠 음성 노드에 `/voice/submit_utterance`로 문장을 넣습니다.
+- 안내 문장을 바꾸면 `ros2 run cobot2_orchestrator make_speech <Supertonic 3 모델 폴더> <안내 음성 폴더>`로 다시 만듭니다. AI 목소리임을 숨기면 안 됩니다(OpenRAIL-M).
+
 기존 시선 프로그램과 함께 켜지 마세요. 웹캠을 함께 쓸 수 없고 같은 토픽에 둘이 보내게 됩니다.

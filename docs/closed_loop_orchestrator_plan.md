@@ -350,3 +350,22 @@
   3. **표준 인터페이스 계약**: 통과 — 새 메시지 없음.
   4. **패키지·디렉터리 구조**: 통과 — `src/cobot2_gaze/`, `config/`.
   5. **신규 기술 부채 (`Zero-New-Debt`)**: `0`건.
+
+### 시선 대화: 말로 물건 확인하고 시키기 (`2026-12-30`)
+- **구현 내용**:
+  - `voice_gateway_node`에 `gaze_dialog`(기본 꺼짐)를 추가. 순수 Python: `gaze_words.py`(말), `gaze_dialog.py`(대화 순서), `dialog_listener.py`(호출어·말소리 판정·짧은 말·녹음), `speaker.py`(안내 음성), `make_speech.py`(안내 음성 만들기).
+  - `gaze_node`에 `voice`(기본 꺼짐)를 추가: `voice_link.py`. 말로 한 요청은 키보드와 같은 길(`LookFlow`, `Question`)을 지남.
+  - 새 메시지 `GazeRequest.msg`, `GazeStatus.msg`. 명령 해석은 `voice_parser.py`를 그대로 쓰고, STT는 `voice_audio.py`의 것을 씀.
+- **안전 규칙**: 확정하고 로봇이 돌아온 뒤에만 명령 발행. 정지 요청은 화면과 상관없이 받는 즉시 처리하고 앞의 요청·명령을 모두 버림. 멈춘 뒤에는 "대기 자세로"만, 길이 위험할 때는 키보드만 받음. 오래된 요청은 버림.
+- **검증 결과**:
+  - `tests/test_voice_dialog.py` `81 passed` — 실제 `VoiceGatewayNode`·`GazeNode`·`TaskExecutorNode`(가짜 팔)를 이어 확정 뒤 발행 순서, 이동 중 정지, 다시 부르기, 취소를 확인.
+  - 만든 목소리를 실제 호출어·VAD·Vosk 모델에 넣어 확인: 관계없는 말 6개에서 로봇 요청 `0`건.
+  - 미검증: 실제 마이크로 하는 전체 대화, 실제 로봇, 실제 Whisper 호출.
+- **알게 된 문제 (`voice_parser.py`, 고치지 않음)**: "멈춰줘", "이거 안 옮겨줘"의 "줘"를 `HANDOVER`로, "두 번째"의 "두"를 `PLACE_AT`으로 해석함. 시선 대화는 `gaze_words.commands()`로 먼저 거르지만, `gaze_dialog`를 끈 마이크·CLI 경로에는 그대로 남아 있음.
+- **아직 옮기지 않은 것**: 음성 창(PyQt 화면), 스캔·웹캠 위치 보정 도구, 정확도 검사.
+- **5대 항목 점검 결과**:
+  1. **계층 분리**: 통과 — 새 순수 모듈의 ROS·GUI 비의존을 시험으로 검사.
+  2. **프로세스·제어권 경계**: 통과 — 음성 노드는 로봇을 움직이지 않고 요청만 보냄. `subprocess` `0`건.
+  3. **표준 인터페이스 계약**: 통과 — 새 메시지 2개를 `docs/interface_contract.md`에 등록, JSON 토픽 `0`건. **메시지 추가는 팀 합의 필요.**
+  4. **패키지·디렉터리 구조**: 통과 — `src/cobot2_orchestrator/`, `src/cobot2_gaze/`. 모델·소리 파일 미포함.
+  5. **신규 기술 부채 (`Zero-New-Debt`)**: `0`건.

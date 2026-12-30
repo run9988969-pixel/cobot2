@@ -7,6 +7,7 @@ endif()
 
 find_package(ament_cmake REQUIRED)
 find_package(rosidl_default_generators REQUIRED)
+find_package(builtin_interfaces REQUIRED)
 find_package(std_msgs REQUIRED)
 find_package(geometry_msgs REQUIRED)
 find_package(sensor_msgs REQUIRED)
@@ -21,6 +22,8 @@ rosidl_generate_interfaces(${PROJECT_NAME}
   "msg/SceneObject.msg"
   "msg/SceneState.msg"
   "msg/GazeSelection.msg"
+  "msg/GazeRequest.msg"
+  "msg/GazeStatus.msg"
   "msg/OrchestratorState.msg"
   "srv/EstimateGrasp.srv"
   "srv/RefineGrasp.srv"
@@ -30,7 +33,7 @@ rosidl_generate_interfaces(${PROJECT_NAME}
   "action/ManualMove.action"
   "action/SegmentAtPixel.action"
   "action/SegmentAll.action"
-  DEPENDENCIES std_msgs geometry_msgs sensor_msgs action_msgs
+  DEPENDENCIES builtin_interfaces std_msgs geometry_msgs sensor_msgs action_msgs
 )
 
 ament_export_dependencies(rosidl_default_runtime)

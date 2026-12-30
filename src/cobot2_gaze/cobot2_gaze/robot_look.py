@@ -86,13 +86,14 @@ class RobotLook:
         try:
             getattr(self, "_do_" + cmd)(**more)
         except (Refused, NoPicture) as e:
-            self._fail(in_words(str(e)), blocked=isinstance(e, Blocked), stopped=isinstance(e, Stopped) and self.moved)
+            self._fail(in_words(str(e)), blocked=isinstance(e, Blocked), stopped=isinstance(e, Stopped) and self.moved,
+                       camera=isinstance(e, NoPicture))
         except Exception as e:  # noqa: BLE001  화면이 기다리므로 이유를 알려야 한다
             self._fail(f"로봇을 보내다가 오류가 났습니다: {e}"[:160])
 
-    def _fail(self, why, blocked=False, stopped=False):
+    def _fail(self, why, blocked=False, stopped=False, camera=False):
         self.log(f"로봇: {self.status['cmd']} 하지 못함: {why}")
-        self._say("failed", why=why, blocked=blocked, stopped=stopped or self.moved)
+        self._say("failed", why=why, blocked=blocked, stopped=stopped or self.moved, camera=camera)
 
     # ------------------------------------------------------------ 동작 ---
     def _here(self):

@@ -17,6 +17,20 @@ WAIT = 0.7                  # 질문이 뜬 뒤 이만큼은 확정 키를 받�
 FAR_DEG = 10.0              # 가장 가까운 물건도 시선에서 이보다 멀면 알려 준다
 CUT_TRIES = 2               # 잘린 물건을 다시 찍어 보는 횟수
 ESC, ENTER, SPACE = 27, (10, 13), 32
+SIDES = {"left": (-1, 0), "right": (1, 0), "up": (0, -1), "down": (0, 1)}
+
+
+def beside(spots, now, side):
+    """화면에서 now번째 물건의 그쪽 옆에 있는 물건의 순서. 없으면 None. spots: [(x, y) 또는 None]"""
+    (dx, dy), best = SIDES[side], None
+    for i, p in enumerate(spots):
+        if i == now or p is None:
+            continue
+        x, y = float(p[0] - spots[now][0]), float(p[1] - spots[now][1])
+        along, across = x * dx + y * dy, abs(x * dy - y * dx)
+        if along > 10 and across < 2.0 * along and (best is None or along + across < best[0]):
+            best = along + across, i
+    return None if best is None else best[1]
 
 
 class Question:
@@ -32,13 +46,14 @@ class Question:
         self.view, self.hit = UprightView(photo), photo.hit(eye, way)
         self.surface = photo.surface
         self.found, self.sel, self.note = [], 0, ""
+        self.problem = ""                               # 말로 답할 때 알려 줄 문제 (GazeStatus.problem)
         self.phase, self.over, self.answer = "finding", False, None
 
     def result(self, things, now):
         """things: thing_finder.things()의 목록, 또는 찾지 못한 이유."""
         self.phase, self.t0 = "ask", now
         if isinstance(things, str):
-            self.note = things + ". 물건을 직접 클릭하세요"
+            self.note, self.problem = things + ". 물건을 직접 클릭하세요", "segment_failed"
             return
         if self.whole is not None:                      # 앞에서 본 자리를 덮는 조각이 같은 물건이다
             at = tuple(map(float, self.photo.pixel(self.whole["point"])))
@@ -49,7 +64,7 @@ class Question:
             self.note = "다시 찍었습니다. 이 물건이 맞나요?" if same else "다시 찍은 사진에서 같은 물건을 찾지 못했습니다. 번호나 클릭으로 고르세요"
             return
         if not self.found:
-            self.note = "이 사진에서 물건을 찾지 못했습니다. 물건을 클릭하세요"
+            self.note, self.problem = "이 사진에서 물건을 찾지 못했습니다. 물건을 클릭하세요", "not_found"
         elif self.found[0]["off"] > FAR_DEG:
             self.note = "본 곳 가까이에는 물건이 없습니다. 맞는 번호를 누르거나 클릭하세요"
 
@@ -93,9 +108,43 @@ class Question:
             if q["cut"] and self.movable and self.tries < CUT_TRIES:
                 self.phase, self.t0 = "cut", now
             elif q["cut"]:            # 보이는 부분의 가운데는 물건의 가운데가 아니다
+                self.problem = "cut"
                 self.note = "화면 끝에서 잘려 위치를 보낼 수 없습니다. 로봇을 조금 옮긴 뒤 다시 하세요"
             else:
                 self.answer, self.over = q, True
+
+    def hear(self, action, now, number=0, side=""):
+        """말로 한 답. 키와 같은 일을 하지만, 말로는 번호가 붙은 물건만 고른다. action: YES, NUMBER, DIRECTION, CANCEL, KEEP"""
+        self.problem = ""
+        things = [q if q["kind"] == "thing" else None for q in self.found]
+        if action == "CANCEL":
+            self.over = True
+        elif self.phase == "cut" and action in ("YES", "KEEP"):
+            self.t0 = min(self.t0, now - 1.0)           # 질문을 듣고 한 답이라 기다릴 필요가 없다
+            self.key(SPACE if action == "YES" else ESC, now)
+        elif self.phase != "ask" or not self.found:
+            return
+        elif action == "YES" and things[self.sel]:
+            self.t0 = min(self.t0, now - 1.0)
+            self.key(SPACE, now)
+        elif action == "NUMBER":
+            if 1 <= number <= len(things) and things[number - 1]:
+                self.sel, self.note = number - 1, ""
+            else:
+                self.note, self.problem = f"{number}번 물건은 없습니다", "no_number"
+        elif action == "DIRECTION" and side in SIDES and things[self.sel]:
+            i = beside([q and self.view.seen(*q["pixel"]) for q in things], self.sel, side)
+            if i is None:
+                self.note, self.problem = "그쪽에는 다른 물건이 없습니다", "no_neighbor"
+            else:
+                self.sel, self.note = i, ""
+
+    def state(self):
+        """음성 노드에 알릴 지금 상태 (GazeStatus의 stage부터 note까지)"""
+        count = sum(q["kind"] == "thing" for q in self.found)
+        chosen = count and self.found[self.sel]["kind"] == "thing"
+        return dict(stage={"finding": "masking"}.get(self.phase, self.phase), number=self.sel + 1 if chosen else 0, count=count,
+                    problem=self.problem, note=self.note)
 
     def draw(self):
         img = self.view.img.copy()

@@ -1,0 +1,747 @@
+"""시선 대화 검증: 말 → 물어보기 → 확정 → `/voice/events`. 마이크, OpenAI, 실제 로봇은 쓰지 않는다."""
+
+from __future__ import annotations
+
+import ast
+import os
+from pathlib import Path
+import threading
+import time
+
+import numpy as np
+import pytest
+
+from cobot2_orchestrator.dialog_listener import DialogListener, FRAME, FRAME_S, frames, QuickWords, Recorder
+from cobot2_orchestrator.gaze_dialog import ASK, GazeDialog, SAY
+from cobot2_orchestrator.gaze_words import commands, find_answer, is_home, is_stop, split_end, split_look, sure, team_command, to_team
+from cobot2_orchestrator.speaker import file_name, Speaker
+from test_gaze_robot import robot  # noqa: F401  가짜 팔을 끼운 작업 실행기
+
+SRC = Path(__file__).resolve().parents[1] / "src/cobot2_orchestrator/cobot2_orchestrator"
+PURE = ("gaze_dialog", "gaze_words", "dialog_listener", "speaker", "make_speech")
+
+
+# ------------------------------------------------------------------ 구조 ---
+def test_layers():
+    for name in PURE:
+        text = (SRC / f"{name}.py").read_text(encoding="utf-8")
+        for bad in ("/dev/shm", "/home/", ".venv", "sys.path", "ExecuteTask", "ManualMove", "emergency_stop\"", "sk-"):
+            assert bad not in text, f"{name}: {bad}"
+        assert "subprocess" not in text
+        tree = ast.parse(text)
+        roots = {n.name.split(".")[0] for x in ast.walk(tree) if isinstance(x, ast.Import) for n in x.names}
+        roots |= {(x.module or "").split(".")[0] for x in ast.walk(tree) if isinstance(x, ast.ImportFrom)}
+        assert not roots & {"rclpy", "cobot2_msgs", "std_msgs", "PyQt5", "cobot2_gaze"}, name
+
+
+# ------------------------------------------------------------------ 대화 ---
+
+
+class World:
+    def __init__(self, team=True):
+        self.now, self.sent, self.said, self.team, self.woken = 100.0, [], [], [], 0
+        self.dialog = GazeDialog(
+            lambda action, number=0, direction="", heard=None: self.sent.append((action, number or direction or None)),
+            self.said.append, lambda text: (self.team.append(text), team)[1],
+            self.wake, clock=lambda: self.now)
+        self.id = 0
+
+    def wake(self):
+        self.woken += 1
+
+    def status(self, stage, number=0, count=0, problem="", result=None):
+        if result:
+            self.id += 1
+            self.result = result
+        self.now += 0.5
+        self.dialog.on_status(dict(stage=stage, number=number, count=count, problem=problem, note="",
+                                   result_id=self.id, result=getattr(self, "result", "")))
+        self.dialog.run_waiting()
+
+    def quick(self, text):
+        done = self.dialog.quick(text, self.now)
+        self.dialog.run_waiting()
+        return done
+
+    def sentence(self, text, quick=""):
+        done = self.dialog.sentence(text, self.now, quick)
+        self.dialog.run_waiting()
+        return done
+
+    def asking(self, *command):
+        self.status("idle")
+        assert self.sentence(*command) if command else self.quick("로 키")
+        self.status("moving")
+        self.status("masking")
+        self.said.clear()
+        self.status("ask", 1, 3)
+        self.sent.clear()
+
+
+def test_hello_says_when_the_gaze_window_is_closed():
+    world = World()
+    world.dialog.hello()
+    world.dialog.hello()
+    assert world.said == [SAY["closed"]]
+    world.status("start")
+    world.status("idle")
+    world.dialog.hello()
+    assert world.said[1:] == [SAY["ready"]]
+
+
+def test_command_is_sent_only_after_yes():
+    world = World()
+    world.asking("로키, 이거 옮겨줘")
+    assert world.said == [f"1번, {ASK}"] and world.team == []
+    world.quick("맞아")
+    assert world.sent == [("YES", None)] and world.team == []       # 로봇이 돌아온 다음에 보낸다
+    world.status("moving")
+    assert world.team == []
+    world.status("idle", result="confirmed")
+    assert world.team == ["이거 옮겨줘"] and world.said[-1] == SAY["sent"]
+
+
+def test_command_can_follow_later():
+    world = World()
+    world.asking()
+    world.quick("맞아")
+    world.status("moving")
+    world.status("idle", result="confirmed")
+    assert world.said[-1] == SAY["what"] and world.team == []
+    assert world.sentence("눌러줘") and world.team == ["이거 눌러줘"]
+    assert not world.sentence("이거 옮겨줘")            # 그다음 말은 평소처럼 처리한다
+
+
+def test_change_the_thing():
+    world = World()
+    world.asking()
+    for said, sent, number in [("왼쪽", ("DIRECTION", "left"), 2), ("삼 번", ("NUMBER", 3), 3), ("아니 오른쪽", ("DIRECTION", "right"), 1)]:
+        assert world.quick(said) and world.sent[-1] == sent
+        world.status("ask", number, 3)
+        assert world.said[-1] == f"{number}번, {ASK}"
+    world.quick("아니")
+    assert world.said[-1] == SAY["other"]
+    world.quick("왼쪽")
+    world.status("ask", 1, 3, "no_neighbor")
+    assert world.said[-1] == SAY["way"]
+    world.quick("왼쪽")
+    count = len(world.said)
+    world.status("ask", 1, 3, "no_neighbor")       # 같은 대답이라도 다시 알려 준다
+    assert len(world.said) == count + 1
+    world.sentence("2번 맞아")
+    assert world.sent[-1] == ("NUMBER", 2)
+    world.status("ask", 2, 3)
+    world.sentence("2번 맞아")
+    assert world.sent[-1] == ("YES", None)
+
+
+@pytest.mark.parametrize("result", ["cancelled", "refused", "no_camera"])
+def test_nothing_is_sent_without_yes(result):
+    world = World()
+    world.asking("로키, 이거 옮겨줘")
+    world.status("idle", result=result)
+    world.status("idle", result="confirmed")        # 나중에 키보드로 확정한 것에 옛 명령을 쓰지 않는다
+    assert world.team == []
+
+
+def test_old_command_is_forgotten():
+    world = World()
+    world.asking("로키, 이거 옮겨줘")
+    for _ in range(200):
+        world.status("ask", 1, 3)
+    world.status("idle", result="confirmed")
+    assert world.team == []
+
+
+def test_go_back_to_the_waiting_pose():
+    world = World()
+    world.status("idle")
+    assert world.quick("대기 자세") and world.sent == [("HOME", None)] and world.said[-1] == SAY["home"]
+    world.status("moving")
+    assert world.sentence("대기 자세로 가줘") and len(world.sent) == 1 and world.said[-1] == SAY["busy"]
+    world.status("idle", result="home")
+    assert world.said[-1] == SAY["home_end"]
+    world.asking("로키, 이거 옮겨줘")
+    world.sentence("대기 자세로 돌아가.")
+    assert world.sent == [("HOME", None)]
+    world.status("idle", result="home")
+    assert world.team == []
+    world.status("keyboard")
+    world.sentence("대기 자세")
+    assert world.sent == [("HOME", None)] and world.said[-1] == SAY["keyboard"]
+
+
+def test_home_words():
+    for text in ("대기 자세", "대기자세로 돌아가줘.", "대기 자세로 가", "제자리로 돌아가", "로봇 대기 자세로 이동해줘", "원위치", "돌아가"):
+        assert is_home(text), text
+    for text in ("", "대기 자세가 뭐야?", "제자리에 놔줘", "이거 제자리로 옮겨줘", "집에 돌아가고 싶다", "대기", "가"):
+        assert not is_home(text), text
+    assert sure("대기 자세", "대기 자세") and not sure("대기 자세", "기분") and not sure("대기 자세", "")
+
+
+def test_stop_while_moving():
+    world = World()
+    world.status("idle")
+    world.sentence("로키, 이거 옮겨줘")
+    world.status("moving")
+    assert world.dialog.urgent("멈춰", "넘침") and world.sent[-1] == ("STOP", None)
+    world.status("stopped")
+    assert world.said[-1] == SAY["stopped"]
+    for text in ("맞아", "로 키", "일 번"):
+        world.quick(text)
+    assert world.sent[-1] == ("STOP", None)
+    world.quick("대기 자세로")                    # 멈춘 뒤에는 이 말만 받는다
+    assert world.sent[-1] == ("HOME", None)
+    world.status("idle", result="confirmed")
+    assert world.team == []
+
+
+def test_noise_does_not_stop_the_robot():
+    world = World()
+    world.status("moving")
+    for text, free in [("멈춰", ""), ("멈춰", ""), ("오 육 정지 멈춰", "어휴 저"), ("멈춰", "저희"), ("멈춰", "저희"), ("위 멈춰", "")] * 3:
+        assert not world.dialog.urgent(text, free)
+    assert [world.dialog.urgent("멈춰", "") for _ in range(3)] == [False, False, True]
+    world.sentence("멈춰.")                    # 바로 듣지 못했으면 Whisper 문장으로라도
+    assert [x[0] for x in world.sent] == ["STOP", "STOP"]
+
+
+def test_dangerous_questions_need_the_keyboard():
+    world = World()
+    world.status("idle")
+    world.quick("로 키")
+    world.status("keyboard")
+    world.sent.clear()
+    for text in ("맞아", "네", "로 키", "왼쪽", "일 번"):
+        world.quick(text)
+        world.sentence(text, text)
+    assert world.sent == [] and world.said.count(SAY["keyboard"]) == 1
+
+
+def test_short_yes_needs_both():
+    world = World()
+    world.asking()
+    world.sentence("네.")                      # Whisper 는 잡음을 "네" 로 듣기도 한다
+    assert world.sent == []
+    assert not world.quick("네")
+    world.sentence("네.", "네")
+    assert world.sent == [("YES", None)]
+
+
+def test_cut_thing():
+    world = World()
+    world.asking()
+    world.quick("맞아")
+    world.status("cut", 1, 3)
+    assert world.said[-1] == SAY["cut"]
+    world.quick("아니")
+    assert world.sent[-1] == ("KEEP", None)
+
+
+def test_nothing_happens_while_the_program_is_off():
+    world = World()
+    assert not world.quick("로 키") and not world.sentence("이거 옮겨줘") and not world.sentence("맞아")
+    world.status("idle")
+    world.now += 10                           # 상태가 끊기면 꺼진 것으로 본다
+    assert not world.quick("로 키")
+    assert world.sent == []
+
+
+@pytest.mark.parametrize("quick, free, good", [
+    ("맞아", "맞아", True), ("로 키", "록 이", True), ("왼쪽", "", True), ("삼 번", "3번", True),
+    ("맞아", "", False), ("맞아", "밥 와", False), ("로 키", "", False), ("로 키", "오늘 점심 로비", False),
+    ("이 로 키 그래 맞아 육", "이 물체가 맞나요", False), ("번 로 키 구 이 사", "그건 노트북 옆에 있어", False)])
+def test_quick_words_are_checked_twice(quick, free, good):
+    assert sure(quick, free) is good
+
+
+@pytest.mark.parametrize("text", ["이 물체가 맞나요?", "맞나요", "오른쪽 맞아", "고맙습니다", "위로가 필요해", "3번으로 옮겨줘"])
+def test_not_an_answer(text):
+    assert find_answer(text) == (None, None)
+
+
+def test_words():
+    assert all(split_look(text) == (True, "") for text in ("로킹", "아 로킴", "로켓이야", "로키."))        # 실제로 받아쓴 것
+    assert not any(split_look(text)[0] for text in ("로켓을 발사해", "로킹 체어 가져와", "키스", "MBC 뉴스 이덕영입니다."))
+    assert split_look("로키산맥")[0] is False and split_look("헬로 로키")[0] is False
+    assert team_command("맞아 해머 가져와줘") == "이거 해머 가져와줘"
+    assert team_command("저거 치워줘") == "저거 치워줘" and team_command("이거 맞아") == ""
+    assert is_stop("멈춰") and not is_stop("정지선")
+
+
+def test_every_sentence_has_its_own_file():
+    from cobot2_orchestrator.make_speech import SENTENCES
+    names = [file_name(text) for text in SENTENCES]
+    assert len(set(names)) == len(names) and file_name(f"1번, {ASK}") == "1번 이 물체가 맞나요.wav"
+
+
+def test_says_when_the_photo_could_not_be_separated():
+    world = World()
+    world.status("idle")
+    world.quick("로 키")
+    world.status("masking")
+    world.status("ask", problem="segment_failed")
+    assert world.said[-1] == SAY["sam"]
+
+
+def test_cut_thing_that_cannot_be_moved():
+    world = World()
+    world.asking()
+    world.quick("맞아")
+    world.status("ask", 1, 3, "cut")
+    assert world.said[-1] == SAY["cut_end"] and world.team == []
+
+
+def test_nobody_takes_the_command():
+    world = World(team=False)
+    world.asking("로키, 이거 옮겨줘")
+    world.quick("맞아")
+    world.status("idle", result="confirmed")
+    assert world.said[-1] == SAY["off"]
+
+
+# -------------------------------------------------------------------- 말 ---
+@pytest.mark.parametrize("text", ["멈춰줘", "이거 멈춰줘", "이거 안 옮겨줘", "이거 안옮겨줘", "이거 못 가져와", "이거 옮기지 마", "이거 가져오지 말아줘",
+                                  "두 번째", "맞아 두 번째", "다시 말해줘", "오른쪽으로 이동해줘", "왼쪽 거 줘", "이거 뭐야", "", "안녕하세요"])
+def test_not_a_command_for_the_robot(text):
+    assert commands(text) == [] and team_command(text) == "" and not to_team(text)
+
+
+@pytest.mark.parametrize("text, wanted", [("이거 옮겨줘", "PLACE_AT"), ("이거 3번으로 옮겨줘", "PLACE_AT"), ("이거 눌러줘", "PRESS"), ("저거 가져와", "HANDOVER"),
+                                          ("저거 집어줘", "HANDOVER"), ("해머 가져다줘", "HANDOVER"), ("이거 안으로 옮겨줘", "PLACE_AT")])
+def test_commands(text, wanted):
+    assert commands(text)[:1] == [wanted] and to_team(text) and team_command(text)
+
+
+def test_return_command_and_end_word():
+    assert to_team("복귀") and team_command("복귀") == ""
+    assert split_end("해머 옮겨줘, 스톱") == ("해머 옮겨줘", True) and split_end("이거 옮겨줘") == ("이거 옮겨줘", False)
+
+
+# ------------------------------------------------------------------ 듣기 ---
+class FakeEars:
+    """소리 크기로 말소리를 정하고, 짧은 말은 words에 넣어 둔 것을 들은 것으로 한다."""
+
+    def __init__(self):
+        self.detector = self.quick = self
+        self.words, self.wake, self.resets = ("", ""), False, 0
+
+    def is_speech(self, frame):
+        return bool(np.abs(frame.astype(int)).max() > 500)
+
+    def add(self, frame):
+        return self.words[0]
+
+    def everything(self):
+        return self.words[1]
+
+    def finish(self):
+        return self.words
+
+    def woken(self, frame):
+        wake, self.wake = self.wake, False
+        return wake
+
+    def forget_wake(self):
+        self.resets += 1
+
+
+class Hearing:
+    def __init__(self, *texts):
+        self.world, self.texts, self.sounds, self.forwarded, self.said = World(), list(texts), [], [], False
+        self.listener = DialogListener(None, self.world.dialog, self.transcribe, self.forwarded.append, lambda: self.said, clock=lambda: self.world.now)
+        self.world.wake = self.listener.wake
+        self.ears = self.listener.ears = FakeEars()
+
+    def transcribe(self, segment):
+        self.sounds.append(segment)
+        return self.texts.pop(0)
+
+    def say(self, seconds=0.8, loud=9000, quick="", free=None, after=1.6):
+        self.ears.words = quick, quick if free is None else free
+        for _ in range(frames(seconds)):
+            self.listener.hear(np.full(FRAME, loud, np.int16))
+        for _ in range(frames(after)):
+            self.listener.hear(np.zeros(FRAME, np.int16))
+        while not self.listener.jobs.empty():
+            self.listener.sentence(*self.listener.jobs.get())
+        self.listener.busy.clear()
+        self.world.dialog.run_waiting()
+
+
+def test_nothing_leaves_this_computer_before_the_wake_word():
+    h = Hearing()
+    h.world.status("idle")
+    h.say(quick="맞아 왼쪽", free="점심에 뭐 먹을까")
+    h.say(quick="", free="")
+    assert h.sounds == [] and h.world.sent == []
+
+
+def test_short_words_are_done_here():
+    h = Hearing()
+    h.world.status("idle")
+    h.say(quick="로 키")
+    assert h.world.sent == [("LOOK", None)] and h.sounds == []
+    h.world.status("moving")
+    h.world.status("ask", 1, 3)
+    h.say(loud=2000, quick="맞아")                      # 멀리서 난 소리
+    assert len(h.world.sent) == 1 and h.sounds == []
+    h.say(quick="맞아")
+    assert h.world.sent[-1] == ("YES", None) and h.sounds == []
+
+
+def test_call_with_a_command():
+    h = Hearing("로키, 이거 옮겨줘", "그건 저기 있어")
+    h.world.status("idle")
+    h.say(quick="로 키 이 네", free="록 이 이거 옮겨 줘")
+    assert h.world.sent == [("LOOK", None)] and len(h.sounds) == 1 and h.sounds[0].wav_bytes[:4] == b"RIFF"
+    h = Hearing("그건 저기 있어")
+    h.world.status("idle")
+    h.say(quick="로 키 이 네", free="그건 저기 있어")       # Whisper가 로키를 듣지 못하면 버린다
+    assert h.world.sent == [] and h.forwarded == []
+
+
+def test_stop_is_sent_while_still_speaking_and_from_far():
+    h = Hearing()
+    h.world.status("moving")
+    h.ears.words = "멈춰", "멈춰"
+    h.listener.hear(np.full(FRAME, 1000, np.int16))
+    assert h.world.sent == [("STOP", None)]
+
+
+@pytest.mark.parametrize("text, sent", [("멈춰.", [("STOP", None)]), ("뭐 해", [])])
+def test_unclear_stop_is_checked_again(text, sent):
+    h = Hearing(text)
+    h.world.status("moving")
+    h.ears.words = "멈춰", "저희"
+    h.listener.hear(np.full(FRAME, 9000, np.int16))
+    for _ in range(6):
+        h.listener.hear(np.zeros(FRAME, np.int16))
+    assert h.world.sent == [] and h.listener.jobs.qsize() == 1
+    h.listener.sentence(*h.listener.jobs.get())
+    assert h.world.sent == sent and h.forwarded == []
+
+
+def test_wake_word_session_and_end_word():
+    h = Hearing("해머 가져와줘", "이거 옮겨줘, 스톱", "이거 눌러줘")
+    h.ears.wake = True
+    h.listener.hear(np.zeros(FRAME, np.int16))
+    assert h.listener.listening and h.world.said == [SAY["closed"]]
+    h.say(after=2.0)
+    h.say(loud=2000)                                   # 작은 소리는 보내지 않는다
+    h.say(after=2.0)
+    h.listener.hear(np.zeros(FRAME, np.int16))
+    assert h.forwarded == ["해머 가져와줘", "이거 옮겨줘"] and len(h.sounds) == 2 and not h.listener.listening
+    h.say()
+    assert len(h.sounds) == 2 and h.ears.resets == 1
+
+
+def test_own_voice_is_not_heard_and_silence_ends_listening():
+    h = Hearing()
+    h.world.status("idle")
+    h.said = True
+    h.say(quick="로 키")
+    assert h.world.sent == []
+    h.said = False
+    h.listener.wake()
+    h.say(seconds=0.0, after=61.0)
+    assert not h.listener.listening and h.listener.session == 1
+
+
+def test_wake_is_not_lost_while_a_sentence_is_read():
+    h = Hearing()
+    h.listener.busy.set()
+    h.listener.wake()
+    h.listener.hear(np.zeros(FRAME, np.int16))
+    assert not h.listener.listening
+    h.listener.busy.clear()
+    h.listener.hear(np.zeros(FRAME, np.int16))
+    assert h.listener.listening
+
+
+def test_recorder():
+    loud, quiet, r = np.full(FRAME, 9000, np.int16), np.zeros(FRAME, np.int16), Recorder()
+    assert not any(r.add(quiet, False) for _ in range(50)) and len(r.frames) == frames(0.5)
+    assert not any(r.add(loud, True) for _ in range(6))
+    done = [r.add(quiet, False) for _ in range(20)]
+    assert done.index(True) == frames(1.2) - 1
+    assert not r.has_sentence() or len(r.take()) * FRAME_S / FRAME < 3.0
+
+
+def test_microphone_error_is_retried_and_stopped(monkeypatch):
+    from cobot2_orchestrator import dialog_listener as d
+    monkeypatch.setattr(d, "RETRY_S", 0.05)
+    tries = []
+
+    def broken():
+        tries.append(1)
+        raise OSError("마이크 없음")
+    listener = DialogListener(broken, World().dialog, None, None, lambda: False)
+    listener.start()
+    time.sleep(0.4)
+    listener.stop()
+    assert len(tries) > 2 and not any(t.is_alive() for t in listener.threads)
+
+
+def test_quick_words_clean():
+    class R:
+        text = '{"text": "로 키 [4]", "partial": "로 [4] 키"}'
+        AcceptWaveform = Reset = lambda *_: None
+        FinalResult = PartialResult = lambda self: self.text
+    q = QuickWords(R(), R())
+    assert q.finish() == ["로 키", "로 키"] and q.everything() == "로 키"
+
+
+def test_speaker_uses_the_file_or_a_chime(tmp_path):
+    (tmp_path / file_name(ASK)).write_bytes(b"x")
+    played = []
+    s = Speaker(tmp_path, play=played.append)
+    s.say(ASK)
+    s.say("없는 문장")
+    assert s.talking()
+    end = time.time() + 3
+    while len(played) < 2 and time.time() < end:
+        time.sleep(0.01)
+    assert played == [tmp_path / file_name(ASK), None]
+
+
+def test_speech_file_round_trip(tmp_path):
+    from cobot2_orchestrator.make_speech import save
+    from cobot2_orchestrator.speaker import read
+    save(tmp_path / "a.wav", np.sin(np.arange(4410) / 10), 44100)
+    sound, rate = read(tmp_path / "a.wav")
+    assert rate == 44100 and len(sound) == 4410 and 22000 < np.abs(sound).max() < 23500
+
+
+# ------------------------------------------------------------ 시선 쪽 순서 ---
+def test_answers_by_voice_in_the_question():
+    from test_gaze_package import ask
+    q, found = ask()
+    q.hear("YES", 0.1)
+    assert q.phase == "finding" and not q.over
+    q.result(found, 1.0)
+    assert q.state()["stage"] == "ask" and q.state()["number"] == 1 and q.state()["count"] == len(found)
+    q.hear("NUMBER", 1.1, number=9)
+    assert q.state()["problem"] == "no_number" and q.sel == 0
+    q.hear("NUMBER", 1.1, number=2)
+    assert q.sel == 1 and q.state()["problem"] == ""
+    a, b = (q.view.seen(*x["pixel"]) for x in q.found[:2])
+    side = ("right" if a[0] > b[0] else "left") if abs(a[0] - b[0]) > abs(a[1] - b[1]) else ("down" if a[1] > b[1] else "up")
+    q.hear("DIRECTION", 1.2, side=side)
+    assert q.sel == 0
+    q.hear("DIRECTION", 1.2, side=dict(left="right", right="left", up="down", down="up")[side])
+    q.hear("DIRECTION", 1.2, side="bad")
+    q.movable, q.found[0]["cut"], q.sel = True, True, 0
+    q.hear("YES", 1.3)
+    assert q.state()["stage"] == "cut"
+    q.hear("KEEP", 1.4)
+    assert q.phase == "ask" and not q.over
+    q.hear("YES", 1.5)
+    q.hear("YES", 1.6)
+    assert q.request["cmd"] == "whole"
+    q.request, q.phase, q.tries = None, "ask", 2
+    q.hear("YES", 1.7)
+    assert q.state()["problem"] == "cut" and not q.over
+    q.sel = 1
+    q.found[1]["cut"] = False
+    q.hear("YES", 1.8)
+    assert q.over and q.answer is q.found[1]
+    q, found = ask()
+    q.hear("CANCEL", 0.1)
+    assert q.over and q.answer is None
+
+
+# --------------------------------------------------------------- ROS까지 ---
+@pytest.fixture
+def ros():
+    os.environ.setdefault("ROS_AUTOMATIC_DISCOVERY_RANGE", "LOCALHOST")
+    import rclpy
+    rclpy.init()
+    yield rclpy
+    rclpy.try_shutdown()
+
+
+def gateway(**params):
+    from cobot2_orchestrator.voice_gateway_node import VoiceGatewayNode
+    from rclpy.parameter import Parameter
+    make = VoiceGatewayNode.__bases__[0].__init__
+
+    def init(self, name, **kw):
+        make(self, name, parameter_overrides=[Parameter(k, value=v) for k, v in params.items()], **kw)
+    VoiceGatewayNode.__bases__[0].__init__ = init
+    try:
+        return VoiceGatewayNode()
+    finally:
+        VoiceGatewayNode.__bases__[0].__init__ = make
+
+
+def test_dialog_is_off_by_default_and_needs_no_microphone(ros):
+    node = gateway()
+    try:
+        assert node._dialog is None and node._listener is None and node._mic_worker is None
+    finally:
+        node.destroy_node()
+    node = gateway(gaze_dialog=True)
+    try:
+        assert node._dialog is not None and node._listener is None
+    finally:
+        node.destroy_node()
+
+
+class Talk:
+    """실제 음성 노드, 실제 시선 노드, 실제 작업 실행기(가짜 팔)를 이은 것. 말은 CLI 입력 서비스로 넣는다."""
+
+    def __init__(self, world, back, gaze, node):
+        from cobot2_msgs.msg import GazeSelection, GazeStatus, VoiceEvent
+        from cobot2_msgs.srv import SubmitUtterance
+        self.world, self.back, self.gaze, self.node, self.log, self.stages, self.said = world, back, gaze, node, [], [], []
+        n, self.Srv = world["node"], SubmitUtterance
+        n.create_subscription(GazeSelection, "/cobot2/gaze_selection", lambda m: m.source == "gaze_confirmed" and self.log.append("selection"), 10)
+        n.create_subscription(VoiceEvent, "/voice/events", lambda m: self.log.append(m.canonical), 30)
+        n.create_subscription(GazeStatus, "/cobot2/gaze_status", lambda m: self.stages.append((m.stage, m.number, m.result_id, m.result)), 50)
+        self.client = n.create_client(SubmitUtterance, "/voice/submit_utterance")
+        node._speaker.play = lambda path: None
+        say = node._dialog.say
+        node._dialog.say = lambda text: (self.said.append(text), say(text))
+        assert self.client.wait_for_service(timeout_sec=5.0)
+
+    def say(self, text):
+        done = threading.Event()
+        future = self.client.call_async(self.Srv.Request(text=text))
+        future.add_done_callback(lambda _: done.set())
+        assert done.wait(3.0)
+        return future.result()
+
+    def wait(self, what, seconds=15.0):
+        end = time.time() + seconds
+        while not what():
+            assert time.time() < end, (self.stages[-5:], self.said, self.log, self.gaze.hint)
+            time.sleep(0.02)
+
+
+@pytest.fixture
+def talk(robot, monkeypatch):  # noqa: F811
+    import cv2
+    from cobot2_gaze import gaze_node
+    from cobot2_msgs.action import SegmentAll
+    from rclpy.action import ActionServer
+    from rclpy.parameter import Parameter
+    from sensor_msgs.msg import CompressedImage
+    from test_gaze_robot import H, LOOK, no_windows, Tracker, W
+    _, back, world, _, _ = robot
+
+    def segment(handle):
+        masks = []
+        for left in (180, 280, 400):                                   # 사진 가운데의 물건과 양옆
+            m = np.zeros((H, W), np.uint8)
+            m[200:280, left:left + 80] = 255
+            masks.append(CompressedImage(data=cv2.imencode(".png", m)[1].tobytes()))
+        handle.succeed()
+        return SegmentAll.Result(success=True, masks=masks)
+    server = ActionServer(world["node"], SegmentAll, "/cobot2/segment_all", segment)
+    params = [Parameter(k, value=v) for k, v in dict(data_dir=str(world["folder"]), move_robot=True, voice=True, look_config=str(LOOK)).items()]
+    gaze, node, keys = gaze_node.GazeNode(Tracker(), parameter_overrides=params), gateway(gaze_dialog=True), []
+    for n in (gaze, node):
+        world["executor"].add_node(n)
+    no_windows(monkeypatch, lambda _ms: keys.pop() if keys else -1)
+    window = threading.Thread(target=gaze_node.run_window, args=(gaze,), daemon=True)
+    window.start()
+    t = Talk(world, back, gaze, node)
+    t.keys = keys
+    try:
+        t.wait(lambda: SAY["ready"] in t.said and t.stages and len(gaze.voice.past) > 40)
+        yield t
+    finally:
+        keys.append(27)
+        end = time.time() + 10
+        while window.is_alive() and time.time() < end:                 # 질문이나 멈춤 화면이면 Esc가 여러 번 필요하다
+            time.sleep(0.8)
+            keys.append(27)
+        gaze.robot.close()
+        for n in (gaze, node):
+            world["executor"].remove_node(n)
+            n.destroy_node()
+        server.destroy()
+        assert not window.is_alive()
+
+
+def test_talk_command_goes_out_only_after_yes_and_return(talk):
+    t = talk
+    answer = t.say("로키, 이거 옮겨줘")
+    assert answer.accepted and answer.event_count == 0
+    t.wait(lambda: t.stages[-1][0] == "ask")
+    t.wait(lambda: any(ASK in s for s in t.said))
+    assert t.log == [] and t.gaze.robot.away
+    first = t.stages[-1][1]
+    t.say("3번")
+    t.wait(lambda: t.stages[-1][1] == 3)
+    t.say("9번")
+    t.wait(lambda: SAY["number"] in t.said)
+    assert first == 1
+    t.say("맞아")
+    t.wait(lambda: "END" in t.log)
+    assert t.log == ["selection", "THIS", "PLACE_AT", "END"]           # 고른 물건이 먼저, 명령이 나중
+    assert np.allclose(t.back.joints, t.gaze.robot.plan.wait, atol=0.5) and SAY["sent"] in t.said
+
+
+def test_talk_stop_then_only_home(talk):
+    t = talk
+    t.world["pace"] = 0.05
+    t.say("로키, 이거 옮겨줘")
+    t.wait(lambda: t.back._target_joints is not None)
+    t.wait(lambda: t.node._dialog.stage == "moving")
+    t.say("멈춰")
+    t.wait(lambda: t.back._target_joints is None, 2.0)
+    t.wait(lambda: t.stages[-1][0] == "stopped")
+    q, moves = list(t.back.joints), len(t.world["moves"])
+    for text in ("맞아", "로키", "이거 옮겨줘"):
+        t.say(text)
+    time.sleep(0.6)
+    assert t.back.joints == q and len(t.world["moves"]) == moves and t.log == []
+    t.world["pace"] = 1.0
+    t.say("대기 자세로 돌아가줘")
+    t.wait(lambda: t.stages[-1][3] == "home")
+    assert np.allclose(t.back.joints, t.gaze.robot.plan.wait, atol=0.5)
+    time.sleep(0.3)
+    assert t.log == []                                                 # 멈추기 전에 말한 명령은 잊는다
+
+
+def test_talk_call_again_and_cancel(talk):
+    t = talk
+    t.say("로키")
+    t.wait(lambda: t.stages[-1][0] == "ask")
+    photo = t.gaze.question.photo
+    t.wait(lambda: any(ASK in s for s in t.said))
+    t.say("로키")                                                      # 다른 곳을 보고 다시: 돌아왔다가 다시 간다
+    t.wait(lambda: t.gaze.question is not None and t.gaze.question.photo is not photo and t.stages[-1][0] == "ask")
+    assert any(np.allclose(q, t.gaze.robot.plan.wait) for q, _ in t.world["moves"])
+    t.wait(lambda: t.node._dialog.stage == "ask")
+    t.say("취소")
+    t.wait(lambda: t.stages[-1][3] == "cancelled")
+    assert t.log == [] and np.allclose(t.back.joints, t.gaze.robot.plan.wait, atol=0.5)
+    t.gaze.voice.past.clear()                                          # 얼굴이 안 보일 때
+    t.gaze.voice.seen = lambda *_: None
+    n = len(t.world["moves"])
+    t.say("로키")
+    t.wait(lambda: t.stages[-1][3] == "refused")
+    assert len(t.world["moves"]) == n and SAY["refused"] in t.said
+
+
+def test_old_requests_are_dropped_but_stop_is_not(ros):
+    from cobot2_gaze.voice_link import VoiceLink
+    from cobot2_msgs.msg import GazeRequest
+    node, stops = ros.create_node("link"), []
+    try:
+        link, now = VoiceLink(node, lambda: stops.append(1)), int(time.time())
+
+        def make(action, ago):
+            m = GazeRequest(action=action)
+            m.header.stamp.sec = now - ago
+            return m
+        link._got(make(GazeRequest.LOOK, 10))
+        assert link.take() is None
+        link._got(make(GazeRequest.LOOK, 0))
+        link._got(make(GazeRequest.STOP, 10))
+        assert stops == [1] and link.take() is None                    # 멈추라고 하면 앞의 요청도 없어진다
+    finally:
+        node.destroy_node()
