@@ -3,7 +3,7 @@
 as its child: commands come only over stdin (one JSON per line), answers go to stdout, so no other PC can send it moves.
 
     {"cmd": "look", "surface": "wall", "point": [927, 175, 551], "clear_z": 200}   -> moving, then arrived (picture) or failed
-    {"cmd": "look", "surface": "box", "point": [600, 550, 95], "clear_z": 350}    -> the same for the drawer box beside the table
+    {"cmd": "look", "surface": "box", "eye": [..], "way": [..], "clear_z": 200}   -> the box beside the table: first a photo from OVERLOOK, see survey()
     {"cmd": "lens", "name": "left_bottom"}                                       -> moving, then arrived with the lens position
     {"cmd": "back"}                                                               -> moving to the home pose (REST), then back
 Ctrl+C (SIGINT) stops the robot at once and the program stays ready; stdin closing (gaze_live gone) stops it too and ends.
@@ -37,6 +37,7 @@ from scipy.spatial.transform import Rotation
 from sensor_msgs.msg import CameraInfo, CompressedImage
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+import gaze_ray  # noqa: E402
 import scan_sweep as ss  # noqa: E402
 from scan_sweep import GetCurrentSolutionSpace, Stop  # noqa: E402
 
@@ -47,8 +48,10 @@ WALL_X, KEEP_Y = 927.0, -300.0
 WALL_FRONT, WALL_CLEAR, WALL_GAP = 895.0, 150.0, 80.0     # x; tip, flange, camera; thick arm and gripper (mm)
 # Beside the table: the drawer box (from y 402, less half a gripper = SIDE_Y; from x BOX_X on), up to 125 mm high where the scans saw it, but its inside was never
 # seen, and unknown things left of it. So over there: nothing of the arm at x < BOX_X, tip, flange and camera over SIDE_Z, the arm's own
-# underside over SIDE_FREE. gaze_live.py asks the user first whether anything stands higher than that.
+# underside over SIDE_FREE. Before it goes there, a photo from OVERLOOK measures how high things stand (survey); both limits rise with them.
 SIDE_Y, BOX_X, SIDE_Z, SIDE_FREE = 300.0, 300.0, 350.0, 250.0
+OVERLOOK = [-34.1, 7.4, 63.9, 64.3, 110.3, -2.3]         # over the table; its photo shows all of the space over the box up to 480 mm
+SIDE_ROOM, MOST_OVER = 110.0, 150.0                      # mm over the highest thing there; not nearer when the limits would rise by more
 SHOT = Path(os.environ.get("XDG_RUNTIME_DIR", "/tmp")) / "eyetrack_look.jpg"
 SHOT_DEPTH = SHOT.with_name("eyetrack_look_depth.png")     # mm, same pixels as the photo
 START = SHOT.with_name("eyetrack_look_start.json")        # exists while the arm is away from REST (also over a restart)
@@ -269,6 +272,9 @@ def views(surface, point):
 
 
 class Look:
+    over = 0.0                                            # mm: higher than SIDE_Z and SIDE_FREE over the box (measured by survey)
+    out = ()                                              # joints on the way from the overlook to the box
+
     def __init__(self, jvel):
         self.robot, self.X, self.jvel = ss.Robot(), mount(), jvel
         self.arm, self.webcam = Arm(self.robot.node), webcam_at()
@@ -288,6 +294,7 @@ class Look:
         old = json.loads(START.read_text()) if START.exists() else {}
         if np.max(np.abs(np.array(REST) - q)) > 1.0:
             self.start = (REST, old.get("clear_z", 200.0))
+            self.over = float(old.get("over", 0.0))
             self.box = old.get("box", False) or bool(max(flange[1, 3], self.robot.posx()[1]) > SIDE_Y)
         else:
             START.unlink(missing_ok=True)
@@ -317,7 +324,7 @@ class Look:
                 there = first is not None and (first @ v)[1] > SIDE_Y      # already over there: at least not lower
                 if p[0] < BOX_X:
                     return f"{name} over the things beside the box"
-                if p[2] < (min(SIDE_Z, (first @ v)[2] - 1) if there else SIDE_Z):
+                if p[2] < (min(SIDE_Z + self.over, (first @ v)[2] - 1) if there else SIDE_Z + self.over):
                     return f"{name} too low over the box (z {p[2]:.0f})"
         return None
 
@@ -336,7 +343,7 @@ class Look:
         d = np.hypot(np.hypot(*(P[:, :2] - self.webcam[:2]).T), np.maximum(0, P[:, 2] - self.webcam[2]))
         out = np.hypot(P[:, 0], P[:, 1]) > 250            # the robot's own foot stands on the table
         over = P[:, 1] > SIDE_Y
-        side = 999.0 if not self.box or not over.any() else -999.0 if P[over, 0].min() < BOX_X else float((P[:, 2] - R)[over].min() - SIDE_FREE)
+        side = 999.0 if not self.box or not over.any() else -999.0 if P[over, 0].min() < BOX_X else float((P[:, 2] - R)[over].min() - SIDE_FREE - self.over)
         return {"box": side, "webcam": float((d - R).min() - WEBCAM_R), "table": float((P[:, 2] - R)[out].min(initial=999.0)),
                 "wall": float((WALL_FRONT - P[:, 0] - R).min()), "user": float((P[:, 1] - R).min() - (KEEP_Y - 150))}
 
@@ -494,6 +501,67 @@ class Look:
         say(state="moving", seconds=turn / self.jvel + 2)
         self.robot.move(pose, 20.0, 10.0, joints=joints, jvel=self.jvel, at_rest=(lambda: say(state="settling")) if last else None)
 
+    def leave(self, clear):
+        """Just before the first move away: where "back" goes, also after a restart."""
+        if self.start is None:
+            self.start = (REST, clear)
+        START.write_text(json.dumps(dict(joints=list(map(float, self.start[0])), clear_z=self.start[1], box=self.box, over=self.over)))
+
+    def survey(self, c, clear):
+        """The box: nobody is asked what stands on it. First a photo from over the table: how high are the things there, and what does the
+        gaze meet? Then nearer to that, over the highest thing. When that is not possible, the first photo is the answer."""
+        self.out = []
+        if np.max(np.abs(np.array(OVERLOOK) - self.robot.posj())) > 1.0:
+            stops = self.route(OVERLOOK, clear)
+            self.told_free(stops)
+            self.leave(clear)
+            for i, q in enumerate(stops):
+                self.go(q, self.robot.fkin(q), i == len(stops) - 1)
+        shot = self.picture()
+        say(state="planning", step="survey")
+        depth = cv2.imread(shot["depth"], cv2.IMREAD_UNCHANGED) if shot.get("depth") else None
+        if depth is None:
+            return say(state="arrived", far="no depth picture", **shot)
+        K, T = np.array(shot["K"]).reshape(3, 3), np.array(shot["T_base_camera"])
+        high, glass, seen = gaze_ray.highest(depth, K, T)
+        eye = np.array(c["eye"], float)
+        hit = gaze_ray.meets(depth, K, T, eye, np.array(c["way"], float))
+        if hit is not None and not (SIDE_Y < hit[1] < 820 and hit[2] > 30):
+            hit = None                                    # past the box: the wall, the room
+        over = max(0.0, max(high, glass) + SIDE_ROOM - SIDE_Z)
+        found = dict(high=round(high), glass=round(glass), seen=round(seen, 2), hit=None if hit is None else hit.round().tolist())
+        why = ("the gaze meets nothing" if hit is None else "space over the box not all seen" if seen < 0.97 else
+               f"things {max(high, glass):.0f} mm high" if over > MOST_OVER else None)
+        stops = None
+        if why is None:
+            before, self.over = self.over, max(over, self.over)
+            try:
+                stops = self.plan("box", hit, clear)
+            except Stop as e:
+                why, self.over = str(e), before
+        if stops is None:
+            return say(state="arrived", far=why, **found, **shot)
+        self.leave(clear)
+        self.out = [list(map(float, self.robot.posj()))] + [list(q) for q, _ in stops[:-1]]
+        say(state="planning", step="nearer", over=round(self.over), **found)
+        for i, (joints, pose) in enumerate(stops):
+            self.go(joints, pose, i == len(stops) - 1)
+        say(state="arrived", **found, **self.picture())
+
+    def home(self, joints, clear):
+        """The way home; from the box, when seen things are near every way: back the way it came, if nothing new stands there."""
+        try:
+            return self.route(joints, clear)
+        except Near:
+            for i in range(len(self.out)):
+                stops = self.out[i:][::-1]
+                whole = [self.robot.posj(), *stops]
+                if self.seen.near(self.hand_way(whole), True) is None and not any(self.way(a, b, clear) for a, b in zip(whole, whole[1:])):
+                    rest, why = self.free(stops[-1], joints, clear, True, "all")
+                    if rest:
+                        return stops + rest
+            raise
+
     def do(self, c):
         self.force = bool(c.get("force"))
         if c["cmd"] == "look":
@@ -502,11 +570,12 @@ class Look:
             self.snap()
             clear = max(200.0, float(c.get("clear_z", 0)))
             self.box = c["surface"] == "box" or self.box and self.start is not None
+            if c["surface"] == "box":
+                return self.survey(c, clear)
             stops = self.plan(c["surface"], c["point"], clear)
             self.told_free([q for q, _ in stops])
             if self.start is None:
-                self.start = (REST, clear)
-                START.write_text(json.dumps(dict(joints=list(map(float, self.start[0])), clear_z=clear, box=self.box)))
+                self.leave(clear)
             for i, (joints, pose) in enumerate(stops):
                 self.go(joints, pose, i == len(stops) - 1)
             say(state="arrived", **self.picture())
@@ -517,8 +586,7 @@ class Look:
             self.box = self.box and self.start is not None
             stops = self.route(LENS[c["name"]], clear, seen=False)      # known poses, tried many times; nobody at the keys to ask
             if self.start is None:
-                self.start = (REST, clear)
-                START.write_text(json.dumps(dict(joints=list(map(float, self.start[0])), clear_z=clear, box=self.box)))
+                self.leave(clear)
             for i, joints in enumerate(stops):
                 self.go(joints, self.robot.fkin(joints), i == len(stops) - 1)
             say(state="arrived", name=c["name"], lens=(ss.pose_matrix(self.robot.posx()) @ self.X)[:3, 3].tolist())
@@ -532,7 +600,7 @@ class Look:
                 clear = max(clear, float(c.get("clear_z", 0)))
                 clear = max(clear - 60, min(clear, self.robot.fkin(joints)[2] - 1))
                 self.snap()
-                stops = self.route(joints, clear)
+                stops = self.home(joints, clear)
                 self.told_free(stops)
             except Near:
                 raise
@@ -540,7 +608,7 @@ class Look:
                 raise Stop(str(e).replace("way there", "way back"))
             for i, q in enumerate(stops):
                 self.go(q, self.robot.fkin(q), i == len(stops) - 1)
-            self.start, self.box = None, False
+            self.start, self.box, self.over, self.out = None, False, 0.0, []
             START.unlink(missing_ok=True)
             say(state="back")
 

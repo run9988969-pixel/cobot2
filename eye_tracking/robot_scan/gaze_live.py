@@ -135,6 +135,7 @@ def scale_from_session(gaze, session, T_bw):
     return float(np.median(ratios)) if ratios else None
 
 
+NEAR_BOX = 8.0                               # deg: a gaze that meets nothing and passes the box by less than this counts as meant for the box
 LOW = 15.0                                   # lower than this above the table plane = the floor or noise, not a thing beside the table (mm)
 
 
@@ -175,6 +176,23 @@ class Beside:
         i = int(np.argmax(ok)) if ok.any() else None
         return None if i is None else (float(t[i]), "box", p[i])
 
+    def near(self, o, g):
+        """For a gaze that meets nothing: dict(off: degrees it passes the box by, point: on the gaze, over the middle of the box,
+        lid: height), or None. A thing put on the box after the scan is not on the map:
+        the robot looks along the gaze, and its depth picture tells what the gaze meets."""
+        best = None
+        for x0, x1, y0, y1, top in self.found:
+            if x1 - x0 < 300 or y1 - y0 < 200 or g[1] < 1e-6:         # only the box itself
+                continue
+            x, y = np.meshgrid(np.linspace(x0, x1, 25), np.linspace(y0, y1, 17))
+            lid = float(np.nanmedian(self.high[:, int((x0 - self.x0) / self.px):int((x1 - self.x0) / self.px)]))
+            v = np.stack([x, y, np.full(x.shape, lid)], -1) - o
+            off = math.degrees(math.acos(min(1.0, float((v @ g / np.linalg.norm(v, axis=-1)).max()))))
+            p = o + g * ((y0 + y1) / 2 - o[1]) / g[1]
+            if off < NEAR_BOX and p[2] > lid and (best is None or off < best["off"]):
+                best = dict(off=off, point=p, lid=lid)
+        return best
+
 
 def hit(o, g, table_z, table_box, wall_x, wall_box, beside=None):
     """Nearest of: things beside the table, table plane z = table_z inside table_box, wall plane x = wall_x inside wall_box."""
@@ -213,8 +231,6 @@ def in_the_way(wait, objs):
 def wait_text(wait, objs, now):
     """The question before the robot goes: (text, BGR background)."""
     orange, red = (0, 90, 200), (0, 0, 190)
-    if wait["ask"][0] == "box":
-        return "박스 위로 15cm 넘게 솟은 것이 없나요?   스페이스 = 없음, 보러 가기 (로봇이 움직입니다)   Esc = 취소", orange
     high = in_the_way(wait, objs)
     here = [x for x in high if not x["stale"]]
     if here:
@@ -283,7 +299,7 @@ class LiveTable:
         return self.pic
 
 
-def advice(face, h, target, objs, problem, old_pose, calibrated, feed=None):
+def advice(face, h, target, objs, problem, old_pose, calibrated, feed=None, over=None):
     """What the user should know or do right now: (text, BGR background). h = where the gaze ray meets something."""
     red, blue, green, brown = (60, 40, 200), (150, 90, 30), (70, 120, 30), (20, 100, 170)
     if not face:
@@ -296,6 +312,8 @@ def advice(face, h, target, objs, problem, old_pose, calibrated, feed=None):
         return f"{target['id']}번 물체를 보고 있습니다", green
     if feed and not problem and feed.get("seen", 1) < 0.05 and not feed.get("arm_moving"):
         return "로봇 카메라가 테이블을 보고 있지 않아 실시간 영상이 없습니다. 조그로 테이블을 내려다보게 하세요", brown
+    if h is None and over:
+        return "박스 위쪽을 보고 있습니다. 스페이스 = 그 방향을 로봇으로 확인", blue
     if h is None:
         return "테이블과 벽이 아닌 곳을 보고 있습니다", blue
     if h[1] == "wall":
@@ -629,7 +647,8 @@ def main():
                            f"정확도 검사: {min(hole + 1, len(test.targets))}번 점" + ("을 계속 보세요" if taking else "으로 눈을 옮기세요")), (150, 90, 30))
         else:
             text, back = advice(face is not None, h, target, objs, obj_problem, failed is not None,
-                                model is not None or zero is not None or yaw_off != 0 or pitch_off != 0, feed.data)
+                                model is not None or zero is not None or yaw_off != 0 or pitch_off != 0, feed.data,
+                                over=beside.near(om, gm) if beside and h is None and rays and face is not None else None)
             if sure and now - sure[0] < 5:
                 text, back = f"확정했습니다: {sure[2]['name']}", (40, 130, 40)
             if robot and robot.away:
@@ -678,8 +697,6 @@ def main():
                     dropped |= {x["id"] for x in high}
                     objs = [x for x in objs if x["id"] not in dropped]
                     note(f"answer: nothing there, forgotten: {high}")
-                else:
-                    note("answer: nothing high over the box")
                 wait["ask"].pop(0)
                 wait["t"] = now
                 if not wait["ask"]:
@@ -694,8 +711,14 @@ def main():
                 om, gm = np.median([x[1] for x in looked], 0), np.median([x[5] for x in looked], 0)
                 gm /= np.linalg.norm(gm)
                 hh = hit(om, gm, table_z, (lx0, lx1, ly0, ly1), wall_x, (wy0, wy1, wz0, wz1), beside)
+                over = beside.near(om, gm) if beside and hh is None else None
                 if hh:
                     surface, point = hh[1], hh[2]
+                elif over:
+                    surface, point = "box", over["point"]
+                    note(f"gaze passes the box by {over['off']:.1f} deg: looks along it at {point.round().tolist()}")
+                else:
+                    note(f"space, but the gaze meets nothing: eye {om.round(0).tolist()} way {gm.round(3).tolist()}")
             if surface is None or (surface == "wall" and wall_img is None):
                 hint = (now, "테이블이나 벽을 보면서 스페이스를 누르세요")
             else:
@@ -711,15 +734,15 @@ def main():
                 src = cv2.resize(live.get(now) if surface == "table" else wall_img, size)
                 corner = (tx0, ty1) if surface == "table" else (wy1, wz1)
                 if box:
-                    near[-1]["name"] = "박스에서 시선이 닿은 곳"
+                    near[-1]["name"] = "시선이 지나가는 곳" if over else "박스에서 시선이 닿은 곳"
                     near = near[-1:]                      # nothing of the table: the robot looks where the gaze hits the box
-                plane = wall_x if surface == "wall" else float(point[2]) if box else table_z
+                plane = wall_x if surface == "wall" else over["lid"] if over else float(point[2]) if box else table_z
 
                 def go_look(objs, a=(surface, near, sample), pic=(src, surface, corner), plane=plane, to="box" if box else None):
                     tall = max([x["height"] for x in objs], default=0.0)
                     return gc.Confirm(*a, lambda q: gc.MapView(pic[0], pic[1], q["point"], pic[2]), robot, table_z + tall + 100, plane, sam=sam, to=to)
                 last_go = go_look
-                first = [] if robot is None else (["old"] if any(x["height"] > TOO_TALL for x in objs) else []) + (["box"] if box else [])
+                first = [] if robot is None else (["old"] if any(x["height"] > TOO_TALL for x in objs) else [])
                 if first:                                 # the user looks and answers, then the robot goes and takes a new picture
                     wait = dict(t=now, ask=first, go=go_look, low=TOO_TALL)
                     note(f"asks first: {first} {[x for x in objs if x['height'] > TOO_TALL]}")

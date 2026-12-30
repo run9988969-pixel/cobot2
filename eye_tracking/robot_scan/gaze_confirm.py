@@ -14,6 +14,7 @@ import cv2
 import numpy as np
 
 import gaze_objects as go
+import gaze_ray
 import gaze_sam
 from ktext import put
 
@@ -206,7 +207,7 @@ class Confirm:
         """picture(place) -> MapView. robot: RobotLook or None. plane: wall x or table z.
         home: no question, only bring the robot to its home pose. sam: gaze_sam.Sam, finds the things in the robot's photo.
         to: what the robot is told to look at when that is not the surface of the picture ("box": drawn on the table's picture)."""
-        self.sam = sam
+        self.sam, self.to = sam, to
         self.surface, self.found, self.sample, self.robot, self.plane = surface, found, sample, robot, plane
         self.sel, self.clear, self.note, self.answer, self.over = 0, clear_z, "", None, False
         self.view, self.shown, self.t0 = picture(found[0]), None, time.time()
@@ -217,7 +218,9 @@ class Confirm:
             self._send("back", cmd="back", clear_z=clear_z)
         elif robot is not None:
             if robot.state in ("ready", "back", "failed", "arrived"):
-                self._send("go", cmd="look", surface=to or surface, point=list(map(float, found[0]["point"])), clear_z=clear_z)
+                eye = np.array(sample["eye"], float)      # the box: the robot itself finds out what the gaze meets there
+                more = dict(eye=eye.tolist(), way=(np.array(sample["gaze_point"], float) - eye).tolist()) if to == "box" else {}
+                self._send("go", cmd="look", surface=to or surface, point=list(map(float, found[0]["point"])), clear_z=clear_z, **more)
             else:
                 self.over, self.refused = True, "로봇이 아직 준비되지 않았습니다. 잠시 뒤에 다시 누르세요"
 
@@ -241,6 +244,8 @@ class Confirm:
             return f"{self.note}.   로봇 상태를 확인한 뒤 아무 키나 누르세요", red
         if self.robot.state == "failed":                  # the next step() says why
             return "로봇을 멈추는 중입니다", red
+        if self.robot.state == "planning" and self.robot.d.get("step"):
+            return "박스 위에 무엇이 얼마나 높은지 재고 있습니다. 곧 로봇이 더 움직입니다   Esc = 멈추기", orange
         where = "보러 갑니다" if self.phase == "go" else "홈 위치로 갑니다"
         return {"moving": f"로봇이 {where}!   아무 키나 누르면 바로 멈춥니다. 비상정지를 손에 드세요",
                 "settling": "로봇이 도착했습니다. 키를 누르지 말고 잠깐 기다리세요"}.get(
@@ -267,10 +272,14 @@ class Confirm:
                 self.view = PhotoView(r.d, self.surface, self.plane)
                 for q in self.found:
                     self._measure(q, objs)
+                if self.to == "box" and r.d.get("depth"):
+                    self._meet(r.d)
                 if self.sam is not None:
                     if r.d.get("depth"):
                         eye = np.array(self.sample["eye"], float)
                         self.phase = "sam"
+                        if r.d.get("far"):
+                            self.note = "가까이 갈 수 없어 멀리서 찍은 사진입니다" if r.d["far"] != "the gaze meets nothing" else self.note
                         self.sam.ask(picture=r.d["picture"], depth=r.d["depth"], K=r.d["K"], T=r.d["T_base_camera"], eye=eye.tolist(),
                                      way=(np.array(self.sample["gaze_point"], float) - eye).tolist())
                     else:
@@ -348,7 +357,21 @@ class Confirm:
             self.found, self.gaze = new, self.found[-1]["point"]
         self.sel = 0
         if not new:
-            self.note = "시선 근처에서 물건을 찾지 못했습니다. 물건을 클릭하거나 시선이 닿은 곳을 쓰세요"
+            self.note = self.note or "시선 근처에서 물건을 찾지 못했습니다. 물건을 클릭하거나 시선이 닿은 곳을 쓰세요"
+
+    def _meet(self, d):
+        """Put the gaze point where the gaze first meets something in the robot's depth picture."""
+        eye = np.array(self.sample["eye"], float)
+        way = np.array(self.sample["gaze_point"], float) - eye
+        p = gaze_ray.meets(cv2.imread(d["depth"], cv2.IMREAD_UNCHANGED), np.array(d["K"]).reshape(3, 3), np.array(d["T_base_camera"]), eye, way)
+        if p is not None:
+            if p[1] > 820 or p[2] < 30:
+                p = None                                  # past the box: the room
+        if p is not None:
+            self.found[-1].update(point=p, name="시선이 닿은 곳", measured=True)
+            print(f"the gaze meets something at {p.round().tolist()}", flush=True)
+        else:
+            self.note = "시선 방향에서 닿는 것을 찾지 못했습니다. 물건을 클릭하세요"
 
     def _measure(self, q, objs):
         if q["kind"] == "sticker":
