@@ -1,0 +1,83 @@
+<?xml version="1.0"?>
+<!-- cobot2 실기 사진 기반 통합 테스트 씬 (scene:=mixed_lab) -->
+<sdf version="1.9">
+  <world name="cobot2_scene_mixed_lab">
+    <physics name="dart_1ms" type="dart">
+      <max_step_size>0.001</max_step_size>
+      <real_time_factor>1.0</real_time_factor>
+      <real_time_update_rate>1000</real_time_update_rate>
+    </physics>
+
+    <plugin filename="gz-sim-physics-system" name="gz::sim::systems::Physics"/>
+    <plugin filename="gz-sim-user-commands-system" name="gz::sim::systems::UserCommands"/>
+    <plugin filename="gz-sim-scene-broadcaster-system" name="gz::sim::systems::SceneBroadcaster"/>
+    <plugin filename="gz-sim-sensors-system" name="gz::sim::systems::Sensors">
+      <render_engine>ogre2</render_engine>
+    </plugin>
+    <plugin filename="gz-sim-contact-system" name="gz::sim::systems::Contact"/>
+    <plugin filename="gz-sim-forcetorque-system" name="gz::sim::systems::ForceTorque"/>
+
+    <scene>
+      <ambient>0.58 0.58 0.58 1</ambient>
+      <background>0.84 0.88 0.92 1</background>
+      <shadows>true</shadows>
+    </scene>
+    <light type="directional" name="sun_main">
+      <cast_shadows>true</cast_shadows>
+      <pose>0.4 -0.3 3.0 0 0 0</pose>
+      <diffuse>0.94 0.92 0.88 1</diffuse>
+      <specular>0.25 0.25 0.25 1</specular>
+      <direction>-0.35 0.18 -0.92</direction>
+    </light>
+    <light type="point" name="room_fill">
+      <cast_shadows>false</cast_shadows>
+      <pose>0.3 0.4 1.6 0 0 0</pose>
+      <diffuse>0.48 0.48 0.50 1</diffuse>
+      <attenuation><range>6.0</range><linear>0.2</linear><constant>0.5</constant></attenuation>
+    </light>
+
+    <model name="room_floor">
+      <static>true</static><pose>0 0 -0.60 0 0 0</pose>
+      <link name="floor_link">
+        <collision name="col"><geometry><plane><normal>0 0 1</normal><size>8 8</size></plane></geometry></collision>
+        <visual name="vis"><geometry><plane><normal>0 0 1</normal><size>8 8</size></plane></geometry><material><ambient>0.49 0.42 0.36 1.00</ambient><diffuse>0.58 0.50 0.42 1.00</diffuse></material></visual>
+      </link>
+    </model>
+    <model name="robot_pedestal">
+      <static>true</static><pose>0 0 -0.30 0 0 0</pose>
+      <link name="pedestal_link">
+        <collision name="col"><geometry><box><size>0.30 0.30 0.60</size></box></geometry></collision>
+        <visual name="vis"><geometry><box><size>0.30 0.30 0.60</size></box></geometry><material><ambient>0.26 0.27 0.31 1.00</ambient><diffuse>0.30 0.32 0.36 1.00</diffuse></material></visual>
+      </link>
+    </model>
+    <!-- 흰색 작업대 (상면 Z = 0.099 m = config/zones.yaml floor_z_mm) -->
+    <model name="work_table">
+      <static>true</static>
+      <link name="table_link">
+        <collision name="top_col"><pose>0.48 0 0.084 0 0 0</pose><geometry><box><size>0.72 0.98 0.030</size></box></geometry><surface><friction><ode><mu>0.55</mu><mu2>0.55</mu2></ode></friction></surface></collision>
+        <visual name="top_vis"><pose>0.48 0 0.084 0 0 0</pose><geometry><box><size>0.72 0.98 0.030</size></box></geometry><material><ambient>0.78 0.78 0.77 1.00</ambient><diffuse>0.92 0.92 0.91 1.00</diffuse></material></visual>
+      </link>
+    </model>
+    <!-- 정면 흰색 테스트 벽면 (X = 0.61 m, 법선 -X) -->
+    <model name="front_task_wall">
+      <static>true</static>
+      <pose>0.61 0.0 0.38 0 0 0</pose>
+      <link name="wall_link">
+        <collision name="col"><geometry><box><size>0.024 0.72 0.56</size></box></geometry></collision>
+        <visual name="vis"><geometry><box><size>0.024 0.72 0.56</size></box></geometry><material><ambient>0.78 0.79 0.80 1.00</ambient><diffuse>0.92 0.93 0.94 1.00</diffuse></material></visual>
+      </link>
+    </model>
+    <include><uri>model://elevator_panel</uri><pose>0.590 -0.18 0.34 0 0 0</pose></include>
+    <include><uri>model://wall_hook</uri><pose>0.598 0.02 0.37 0 0 0</pose></include>
+    <include><uri>model://storage_box</uri><pose>0.43 0.31 0.099 0 0 0</pose></include>
+    <include><uri>model://banana</uri><pose>0.39 0.25 0.195 0 0 0.20</pose></include>
+    <include><uri>model://apple</uri><pose>0.48 0.34 0.217 0 0 0</pose></include>
+    <include><uri>model://pineapple</uri><pose>0.42 0.36 0.217 0 0 0</pose></include>
+    <include><uri>model://orange</uri><pose>0.31 0.10 0.136 0 0 0</pose></include>
+    <include><uri>model://screwdriver</uri><pose>0.36 0.03 0.110 0 0 0.55</pose></include>
+    <include><uri>model://whiteboard_marker</uri><pose>0.40 -0.05 0.109 0 0 0.25</pose></include>
+    <include><uri>model://hammer</uri><pose>0.43 -0.16 0.112 0 0 -0.35</pose></include>
+    <include><uri>model://watermelon_slice</uri><pose>0.32 -0.13 0.114 0 0 0.45</pose></include>
+    <include><uri>model://tape_dispenser</uri><pose>0.49 -0.31 0.099 0 0 -0.20</pose></include>
+  </world>
+</sdf>

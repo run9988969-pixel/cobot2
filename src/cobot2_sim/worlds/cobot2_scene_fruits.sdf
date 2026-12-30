@@ -1,0 +1,69 @@
+<?xml version="1.0"?>
+<!-- cobot2 과일·일상물건·박스 지지면 씬 (scene:=fruits) -->
+<sdf version="1.9">
+  <world name="cobot2_scene_fruits">
+    <physics name="dart_1ms" type="dart">
+      <max_step_size>0.001</max_step_size>
+      <real_time_factor>1.0</real_time_factor>
+      <real_time_update_rate>1000</real_time_update_rate>
+    </physics>
+
+    <plugin filename="gz-sim-physics-system" name="gz::sim::systems::Physics"/>
+    <plugin filename="gz-sim-user-commands-system" name="gz::sim::systems::UserCommands"/>
+    <plugin filename="gz-sim-scene-broadcaster-system" name="gz::sim::systems::SceneBroadcaster"/>
+    <plugin filename="gz-sim-sensors-system" name="gz::sim::systems::Sensors">
+      <render_engine>ogre2</render_engine>
+    </plugin>
+    <plugin filename="gz-sim-contact-system" name="gz::sim::systems::Contact"/>
+    <plugin filename="gz-sim-forcetorque-system" name="gz::sim::systems::ForceTorque"/>
+
+    <scene>
+      <ambient>0.58 0.58 0.58 1</ambient>
+      <background>0.84 0.88 0.92 1</background>
+      <shadows>true</shadows>
+    </scene>
+    <light type="directional" name="sun_main">
+      <cast_shadows>true</cast_shadows>
+      <pose>0.4 -0.3 3.0 0 0 0</pose>
+      <diffuse>0.94 0.92 0.88 1</diffuse>
+      <specular>0.25 0.25 0.25 1</specular>
+      <direction>-0.35 0.18 -0.92</direction>
+    </light>
+    <light type="point" name="room_fill">
+      <cast_shadows>false</cast_shadows>
+      <pose>0.3 0.4 1.6 0 0 0</pose>
+      <diffuse>0.48 0.48 0.50 1</diffuse>
+      <attenuation><range>6.0</range><linear>0.2</linear><constant>0.5</constant></attenuation>
+    </light>
+
+    <model name="room_floor">
+      <static>true</static><pose>0 0 -0.60 0 0 0</pose>
+      <link name="floor_link">
+        <collision name="col"><geometry><plane><normal>0 0 1</normal><size>8 8</size></plane></geometry></collision>
+        <visual name="vis"><geometry><plane><normal>0 0 1</normal><size>8 8</size></plane></geometry><material><ambient>0.49 0.42 0.36 1.00</ambient><diffuse>0.58 0.50 0.42 1.00</diffuse></material></visual>
+      </link>
+    </model>
+    <model name="robot_pedestal">
+      <static>true</static><pose>0 0 -0.30 0 0 0</pose>
+      <link name="pedestal_link">
+        <collision name="col"><geometry><box><size>0.30 0.30 0.60</size></box></geometry></collision>
+        <visual name="vis"><geometry><box><size>0.30 0.30 0.60</size></box></geometry><material><ambient>0.26 0.27 0.31 1.00</ambient><diffuse>0.30 0.32 0.36 1.00</diffuse></material></visual>
+      </link>
+    </model>
+    <!-- 흰색 작업대 (상면 Z = 0.099 m = config/zones.yaml floor_z_mm) -->
+    <model name="work_table">
+      <static>true</static>
+      <link name="table_link">
+        <collision name="top_col"><pose>0.48 0 0.084 0 0 0</pose><geometry><box><size>0.72 0.98 0.030</size></box></geometry><surface><friction><ode><mu>0.55</mu><mu2>0.55</mu2></ode></friction></surface></collision>
+        <visual name="top_vis"><pose>0.48 0 0.084 0 0 0</pose><geometry><box><size>0.72 0.98 0.030</size></box></geometry><material><ambient>0.78 0.78 0.77 1.00</ambient><diffuse>0.92 0.92 0.91 1.00</diffuse></material></visual>
+      </link>
+    </model>
+    <include><uri>model://storage_box</uri><pose>0.44 0.29 0.099 0 0 0</pose></include>
+    <include><uri>model://banana</uri><pose>0.39 0.23 0.195 0 0 0.25</pose></include>
+    <include><uri>model://apple</uri><pose>0.49 0.32 0.217 0 0 0</pose></include>
+    <include><uri>model://pineapple</uri><pose>0.43 0.34 0.217 0 0 0</pose></include>
+    <include><uri>model://orange</uri><pose>0.34 0.02 0.136 0 0 0</pose></include>
+    <include><uri>model://watermelon_slice</uri><pose>0.43 -0.12 0.114 0 0 0.35</pose></include>
+    <include><uri>model://smartphone</uri><pose>0.34 -0.22 0.104 0 0 0.10</pose></include>
+  </world>
+</sdf>

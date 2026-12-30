@@ -343,3 +343,44 @@
   3. **표준 인터페이스 계약**: 통과 — 기존 `EstimateGrasp.srv` (`mode="surface_press"|"press"`) 재사용, 신규 토픽 없음.
   4. **패키지·디렉터리 구조**: 통과 — `src/cobot2_perception/cobot2_perception/surface_normal.py`, `tests/test_surface_normal.py`, 미추적 `runs/surface_normal_verify/`.
   5. **신규 기술 부채 (`Zero-New-Debt`)**: `0`건.
+
+### Gazebo 멀티 씬 프리셋 및 재사용 모델 자산 (`cobot2_sim`, `2026-12-30`)
+- **목적**: 공구·과일·벽면 버튼·혼합 실환경 등 테스트 목적별 Gazebo Harmonic 씬을 런치 인자(`scene:=...`)만으로 전환해 4-DoF/6-DoF 파지 및 법선 기반 `PRESS`를 반복 검증할 수 있도록 모듈화.
+- **재사용 SDF 1.9 모델 14종** (`src/cobot2_sim/models/<name>/`):
+  - 과일·일상: `apple`, `banana`, `orange`, `pineapple`, `watermelon_slice`, `smartphone`, `storage_box`(높이 `82 mm`, 정적)
+  - 공구·문구: `hammer`, `screwdriver`, `wrench`, `whiteboard_marker`, `tape_dispenser`
+  - 벽면 기구: `elevator_panel`(스프링 `prismatic` 버튼 2종, `/sim/elevator_panel/joint_states` 발행, 법선 `-X`), `wall_hook`
+- **런치 프리셋 (`src/cobot2_sim/launch/cobot2_gazebo.launch.py`)**:
+
+| `scene:=` 값 | 월드 파일 | 주요 구성 |
+| :--- | :--- | :--- |
+| `assistive` *(기본)* | `cobot2_assistive_room.sdf` | 기존 보조 로봇 방 환경 |
+| `tabletop` | `cobot2_tabletop.sdf` | 기존 기본 탁상 환경 |
+| `real_scan` | `cobot2_real_scan_conservative.sdf` | 실측 스캔 기반 보수적 월드(`floor_z_m:=0.0295`) |
+| `tools` | `cobot2_scene_tools.sdf` | 전면 벽(`elevator_panel`·`wall_hook` 2개) + 망치·드라이버·렌치·마커·테이프 |
+| `fruits` | `cobot2_scene_fruits.sdf` | `storage_box`(바나나·사과·파인애플 적재) + 오렌지·수박조각·스마트폰 |
+| `wall_press` | `cobot2_scene_wall_press.sdf` | `elevator_panel` + `wall_hook` + 경사 버튼 패널 + 상단 선반(`overhang_shelf`·`shelf_cylinder`) |
+| `mixed_lab` | `cobot2_scene_mixed_lab.sdf` | 전면 벽·`storage_box`·과일·공구·마커·테이프 통합 배치 |
+
+- **실행 예시**:
+  ```bash
+  source scripts/ros_env.sh local
+  ros2 launch cobot2_sim cobot2_gazebo.launch.py scene:=wall_press grasp_algorithm:=local_antipodal_6dof grasp_6dof_max_approach_z:=1.0
+  ros2 launch cobot2_sim cobot2_gazebo.launch.py scene:=mixed_lab grasp_algorithm:=local_antipodal_6dof
+  # 명시적 월드 경로가 필요한 경우 world:= 인자가 scene:= 를 우선 덮어씀
+  ```
+- **검증 결과** (`ROS_DOMAIN_ID=99`, `LOCALHOST` 격리):
+  - 정적 SDF 검증: 모델 `14`종 및 신규 월드 `4`종 모두 `SDF_PATH=<share>/cobot2_sim/models gz sdf -k` 오류·경고 `0`건.
+  - 헤드리스 `gz sim --iterations 5` 로딩: 신규 월드 `4`종 모두 `rc=0`, 리소스·물리 오류 `0`건.
+  - 실물리 런치 스모크(`auto_move_lookout:=true`, `grasp_algorithm:=local_antipodal_6dof`, `grasp_6dof_max_approach_z:=1.0`):
+    - 초기 실행에서 `elevator_panel` 버튼 캡 관통(`1 mm`) 및 자식 링크 `pitch=90°`로 인한 프리즘 축 `-Z` 편향(`0.00033 m` 자중 처짐) 확인 → `x: -0.014 → -0.016` 및 `<xyz expressed_in="plate">1 0 0</xyz>`로 교정 후 재빌드·재검증.
+    - 시각 점검에서 확인된 `hammer` 헤드 회전 오타(`roll=1.5708 → 0`, 타격부 분리 해소), `wall_press` `slanted_button_panel` 기울기 방향(`pitch=-0.52 → +0.52`, 지지대 추가), `overhang_shelf` 후면 지지 기둥 접지(`z=0.099 m`) 보정 후 SDF·헤드리스 재검증 통과.
+    - `wall_press`: `btn_up_joint=0.0`, `btn_down_joint=0.0`, RGB/Depth `76`프레임(`depth_valid=91.7%`, `0.12~1.102 m`), `/cobot2/estimate_grasp` 서비스 활성, 치명 오류 `0`건.
+    - `mixed_lab`: `btn_up_joint=0.0`, `btn_down_joint=0.0`, RGB/Depth `70`프레임(`depth_valid=91.71%`, `0.12~1.102 m`), `/cobot2/estimate_grasp` 서비스 활성, 치명 오류 `0`건.
+- **5대 항목 점검 결과**:
+  1. **계층 분리**: 통과 — 시뮬레이션 자산·월드는 `cobot2_sim` 내부에 격리.
+  2. **프로세스·제어권 경계**: 통과 — 로봇 제어 경로 무변경, 기존 `ros_gz_bridge` 패턴 유지.
+  3. **표준 인터페이스 계약**: 통과 — `/sim/elevator_panel/joint_states` (`sensor_msgs/JointState`), `grasp_algorithm`/`grasp_6dof_*` 기존 Dynamic Parameters 전달.
+  4. **패키지·디렉터리 구조**: 통과 — `src/cobot2_sim/models/`·`worlds/` 표준 배치 및 `setup.py` 설치 규칙 동기화 완료.
+  5. **신규 기술 부채 (`Zero-New-Debt`)**: `0`건. *(이식성 검사 통과: `/home/`, `/dev/shm`, `subprocess`, `sys.path`, `exec(`/`eval(` 0건.)*
+- **검증 근거**: `runs/gazebo_multiscene_verify/{wall_press_summary.json, wall_press_rgb.png, wall_press_depth.png, mixed_lab_summary.json, mixed_lab_rgb.png, mixed_lab_depth.png}`.

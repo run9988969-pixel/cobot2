@@ -1,0 +1,47 @@
+<?xml version="1.0"?>
+<sdf version="1.9">
+<model name="elevator_panel">
+    <link name="plate">
+      <inertial><mass>1.0</mass><inertia><ixx>0.005</ixx><iyy>0.005</iyy><izz>0.002</izz></inertia></inertial>
+      <collision name="col"><geometry><box><size>0.016 0.140 0.240</size></box></geometry></collision>
+      <visual name="vis"><geometry><box><size>0.016 0.140 0.240</size></box></geometry><material><ambient>0.58 0.59 0.63 1.00</ambient><diffuse>0.68 0.70 0.74 1.00</diffuse></material></visual>
+    </link>
+    <joint name="plate_world_fix" type="fixed"><parent>world</parent><child>plate</child></joint>
+
+    <link name="btn_up_cap">
+      <pose>-0.016 0 0.045 0 1.5708 0</pose>
+      <inertial><mass>0.03</mass><inertia><ixx>1e-05</ixx><iyy>1e-05</iyy><izz>1e-05</izz></inertia></inertial>
+      <collision name="col"><geometry><cylinder><radius>0.018</radius><length>0.014</length></cylinder></geometry></collision>
+      <visual name="vis"><geometry><cylinder><radius>0.018</radius><length>0.014</length></cylinder></geometry><material><ambient>0.78 0.29 0.10 1.00</ambient><diffuse>0.92 0.34 0.12 1.00</diffuse></material></visual>
+    </link>
+    <joint name="btn_up_joint" type="prismatic">
+      <parent>plate</parent><child>btn_up_cap</child>
+      <axis>
+        <xyz expressed_in="plate">1 0 0</xyz>
+        <limit><lower>0.0</lower><upper>0.010</upper><effort>20</effort><velocity>0.4</velocity></limit>
+        <dynamics><damping>3.5</damping><spring_reference>0.0</spring_reference><spring_stiffness>900.0</spring_stiffness></dynamics>
+      </axis>
+    </joint>
+
+    <link name="btn_down_cap">
+      <pose>-0.016 0 -0.025 0 1.5708 0</pose>
+      <inertial><mass>0.03</mass><inertia><ixx>1e-05</ixx><iyy>1e-05</iyy><izz>1e-05</izz></inertia></inertial>
+      <collision name="col"><geometry><cylinder><radius>0.018</radius><length>0.014</length></cylinder></geometry></collision>
+      <visual name="vis"><geometry><cylinder><radius>0.018</radius><length>0.014</length></cylinder></geometry><material><ambient>0.15 0.48 0.75 1.00</ambient><diffuse>0.18 0.56 0.88 1.00</diffuse></material></visual>
+    </link>
+    <joint name="btn_down_joint" type="prismatic">
+      <parent>plate</parent><child>btn_down_cap</child>
+      <axis>
+        <xyz expressed_in="plate">1 0 0</xyz>
+        <limit><lower>0.0</lower><upper>0.010</upper><effort>20</effort><velocity>0.4</velocity></limit>
+        <dynamics><damping>3.5</damping><spring_reference>0.0</spring_reference><spring_stiffness>900.0</spring_stiffness></dynamics>
+      </axis>
+    </joint>
+
+    <plugin filename="gz-sim-joint-state-publisher-system" name="gz::sim::systems::JointStatePublisher">
+      <topic>/sim/elevator_panel/joint_states</topic>
+      <joint_name>btn_up_joint</joint_name>
+      <joint_name>btn_down_joint</joint_name>
+    </plugin>
+  </model>
+</sdf>

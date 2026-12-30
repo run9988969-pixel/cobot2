@@ -51,6 +51,12 @@ def _build_gz_resource_path() -> str:
                 roots.append(parent)
         except Exception:
             pass
+    try:
+        models_dir = str(Path(get_package_share_directory("cobot2_sim")) / "models")
+        if models_dir not in roots:
+            roots.append(models_dir)
+    except Exception:
+        pass
     existing = os.environ.get("GZ_SIM_RESOURCE_PATH", "")
     if existing:
         roots.append(existing)
@@ -59,14 +65,32 @@ def _build_gz_resource_path() -> str:
 
 def generate_launch_description() -> LaunchDescription:
     sim_share = Path(get_package_share_directory("cobot2_sim"))
-    default_world = str(sim_share / "worlds" / "cobot2_assistive_room.sdf")
+    worlds_dir = sim_share / "worlds"
+    scene_map = {
+        "assistive": str(worlds_dir / "cobot2_assistive_room.sdf"),
+        "tabletop": str(worlds_dir / "cobot2_tabletop.sdf"),
+        "real_scan": str(worlds_dir / "cobot2_real_scan_conservative.sdf"),
+        "tools": str(worlds_dir / "cobot2_scene_tools.sdf"),
+        "fruits": str(worlds_dir / "cobot2_scene_fruits.sdf"),
+        "wall_press": str(worlds_dir / "cobot2_scene_wall_press.sdf"),
+        "mixed_lab": str(worlds_dir / "cobot2_scene_mixed_lab.sdf"),
+    }
     gz_xacro = str(sim_share / "urdf" / "m0609_rg2_camera_gz.urdf.xacro")
     gz_ctrl_yaml = str(sim_share / "config" / "m0609_gz_controllers.yaml")
     dsr_gz_override_yaml = str(sim_share / "config" / "dsr_controller2_gz_override.yaml")
     conservative_yaml = str(sim_share / "config" / "sim_noise_conservative.yaml")
 
     args = [
-        DeclareLaunchArgument("world", default_value=default_world, description="Gazebo SDF world file"),
+        DeclareLaunchArgument(
+            "scene",
+            default_value="assistive",
+            description="Preset scene: assistive | tabletop | real_scan | tools | fruits | wall_press | mixed_lab",
+        ),
+        DeclareLaunchArgument(
+            "world",
+            default_value="",
+            description="Optional explicit SDF world file (overrides scene preset when non-empty)",
+        ),
         DeclareLaunchArgument("sim_profile", default_value="ideal", description="ideal | conservative (worst-case noise/friction/latency)"),
         DeclareLaunchArgument("floor_z_m", default_value="0.099", description="Table surface Z in base_link (m): 0.099 default, 0.0295 real_scan"),
         DeclareLaunchArgument("zones_config", default_value="", description="Optional zones YAML path passed to task_executor_node"),
@@ -80,6 +104,9 @@ def generate_launch_description() -> LaunchDescription:
         DeclareLaunchArgument("start_estimator", default_value="true", description="Launch cobot2_perception grasp_estimator_node"),
         DeclareLaunchArgument("start_legacy_bridge", default_value="false", description="Launch /selected_object JSON bridge"),
         DeclareLaunchArgument("perception_mode", default_value="auto", description="auto | remote_seg | local_rgbd_pca"),
+        DeclareLaunchArgument("grasp_algorithm", default_value="local_antipodal", description="local_antipodal | local_antipodal_6dof(_world|_hybrid) | pca_2d"),
+        DeclareLaunchArgument("grasp_6dof_sampling_mode", default_value="", description="Optional override: camera_cone | world_z_cone | hybrid"),
+        DeclareLaunchArgument("grasp_6dof_max_approach_z", default_value="-0.08", description="Max approach_axis.z (-0.08 pick default, 1.0 wall/horizontal)"),
         DeclareLaunchArgument("self_filter_mode", default_value="urdf_mesh", description="urdf_mesh | z_slice"),
         DeclareLaunchArgument("enable_closed_loop_refine", default_value="true", description="Enable 2-step Pre-grasp Look-again"),
         DeclareLaunchArgument("record_bag", default_value="false", description="Record MCAP episode bags"),
@@ -202,10 +229,14 @@ def generate_launch_description() -> LaunchDescription:
         output="log",
     )
 
+    resolved_world = PythonExpression([
+        "'", LaunchConfiguration("world"), "' if '", LaunchConfiguration("world"), "' != '' else ",
+        repr(scene_map), ".get('", LaunchConfiguration("scene"), "', ", repr(scene_map["assistive"]), ")",
+    ])
     gz_args_expr = PythonExpression([
-        "'-r -s --headless-rendering -v 2 ' + '", LaunchConfiguration("world"), "' if '",
+        "'-r -s --headless-rendering -v 2 ' + '", resolved_world, "' if '",
         LaunchConfiguration("headless"), "' == 'true' else '-r -v 2 ' + '",
-        LaunchConfiguration("world"), "'"
+        resolved_world, "'"
     ])
     gz_sim = IncludeLaunchDescription(
         PythonLaunchDescriptionSource([FindPackageShare("ros_gz_sim"), "/launch/gz_sim.launch.py"]),
@@ -256,6 +287,7 @@ def generate_launch_description() -> LaunchDescription:
         "/sim/rg2/rg2_right_inner_finger_joint/cmd_pos@std_msgs/msg/Float64]gz.msgs.Double",
         "/sim/rg2/joint_states@sensor_msgs/msg/JointState[gz.msgs.Model",
         "/sim/switch_panel/joint_states@sensor_msgs/msg/JointState[gz.msgs.Model",
+        "/sim/elevator_panel/joint_states@sensor_msgs/msg/JointState[gz.msgs.Model",
     ]
     ros_gz_bridge = Node(
         package="ros_gz_bridge",
@@ -307,6 +339,9 @@ def generate_launch_description() -> LaunchDescription:
             "perception_mode": LaunchConfiguration("perception_mode"),
             "self_filter_mode": LaunchConfiguration("self_filter_mode"),
             "floor_z_m": LaunchConfiguration("floor_z_m"),
+            "grasp_algorithm": LaunchConfiguration("grasp_algorithm"),
+            "grasp_6dof_sampling_mode": LaunchConfiguration("grasp_6dof_sampling_mode"),
+            "grasp_6dof_max_approach_z": ParameterValue(LaunchConfiguration("grasp_6dof_max_approach_z"), value_type=float),
         }],
         condition=IfCondition(LaunchConfiguration("start_estimator")),
         output="screen",

@@ -1,0 +1,11 @@
+<?xml version="1.0"?>
+<sdf version="1.9">
+<model name="orange">
+    <link name="link">
+      <inertial><mass>0.14</mass><inertia><ixx>8e-05</ixx><iyy>8e-05</iyy><izz>8e-05</izz></inertia></inertial>
+      <collision name="col"><geometry><sphere><radius>0.037</radius></sphere></geometry><surface><friction><ode><mu>1.40</mu><mu2>1.40</mu2></ode></friction></surface></collision>
+      <visual name="vis"><geometry><sphere><radius>0.037</radius></sphere></geometry><material><ambient>0.80 0.37 0.05 1.00</ambient><diffuse>0.94 0.44 0.06 1.00</diffuse></material></visual>
+      <visual name="leaf"><pose>0.010 0 0.037 0 0.3 0</pose><geometry><box><size>0.022 0.012 0.003</size></box></geometry><material><ambient>0.15 0.39 0.15 1.00</ambient><diffuse>0.18 0.46 0.18 1.00</diffuse></material></visual>
+    </link>
+  </model>
+</sdf>

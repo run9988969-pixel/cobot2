@@ -4,6 +4,21 @@ from setuptools import find_packages, setup
 
 package_name = "cobot2_sim"
 
+
+def _collect_model_files():
+    entries = []
+    models_root = "models"
+    if not os.path.isdir(models_root):
+        return entries
+    for entry in sorted(os.listdir(models_root)):
+        mdir = os.path.join(models_root, entry)
+        if os.path.isdir(mdir):
+            files = sorted(glob(os.path.join(mdir, "*")))
+            if files:
+                entries.append((os.path.join("share", package_name, "models", entry), files))
+    return entries
+
+
 setup(
     name=package_name,
     version="0.1.0",
@@ -15,6 +30,7 @@ setup(
         (os.path.join("share", package_name, "worlds"), glob("worlds/*.sdf")),
         (os.path.join("share", package_name, "urdf"), glob("urdf/*.xacro")),
         (os.path.join("share", package_name, "config"), glob("config/*.yaml")),
+        *_collect_model_files(),
     ],
     install_requires=["setuptools"],
     zip_safe=True,
