@@ -24,9 +24,10 @@ from cobot2_gaze.thing_finder import things
 from cobot2_gaze.wrist_photo import UprightView, WristPhoto
 
 SRC = Path(__file__).resolve().parents[1] / "src/cobot2_gaze/cobot2_gaze"
-PURE = ("arm_model", "beep", "calibration", "data_store", "gaze_geometry", "gaze_model", "korean_text", "lens_looks", "live_view", "look_flow", "look_plan",
+PURE = ("accuracy", "arm_model", "beep", "calibration_words", "collect", "daily_report", "dot_pictures", "dots", "face_frame", "mosaic", "scan_files", "scan_plan",
+        "table_learning", "tuning", "webcam_pose", "calibration", "data_store", "gaze_geometry", "gaze_model", "korean_text", "lens_looks", "live_view", "look_flow", "look_plan",
         "question", "table_map", "thing_finder", "wrist_photo")
-ONLY = dict(subprocess="beep", ManualMove="arm_mover", emergency_stop="arm_mover")      # 이 말은 이 파일에만 있어야 한다: 소리 재생, 로봇 이동과 정지
+ONLY = dict(subprocess=("beep", "calibration_window"), ManualMove=("arm_mover",), emergency_stop=("arm_mover",))      # 이 말은 이 파일에만 있어야 한다: 소리 재생, 로봇 이동과 정지
 W, H, F = 640, 480, 400.0
 K = np.array([[F, 0, W / 2], [0, F, H / 2], [0, 0, 1]])
 CAMERA = np.array([[1, 0, 0, 500.0], [0, -1, 0, 0.0], [0, 0, -1, 500.0], [0, 0, 0, 1]])      # 테이블 위 500 mm에서 아래를 본다
@@ -59,7 +60,7 @@ def test_layers_and_no_shortcuts():
         for bad in ("/dev/shm", "/home/", ".venv", "std_msgs", "sys.path", "ExecuteTask", "dsr_msgs2", "dsr01", "onrobot"):
             assert bad not in text, f"{f.name}: {bad}"
         for word, owner in ONLY.items():
-            assert word not in text or f.stem == owner, f"{f.name}: {word}"
+            assert word not in text or f.stem in owner, f"{f.name}: {word}"
         if f.stem in PURE:
             names = [n.name for x in ast.walk(ast.parse(text)) if isinstance(x, ast.Import) for n in x.names]
             names += [x.module or "" for x in ast.walk(ast.parse(text)) if isinstance(x, ast.ImportFrom)]
@@ -230,6 +231,21 @@ def test_table_finds_blocks():
     for o, (x, y, z) in zip(out, BLOCKS):
         assert abs(o["x"] - x) < 6 and abs(o["y"] - y) < 6 and abs(o["height"] - z) < 3 and not o["stale"]
     assert all(o["stale"] for o in t.objects(20.0))
+
+
+def test_table_forgets_what_is_gone():
+    """카메라 앞을 지나간 손처럼 잠깐 높게 잰 곳은, 그 뒤가 보이면 잊는다."""
+    _, depth, _ = scene()
+    t = Table((0, 900, -300, 300))
+    t.update(t.measure(depth, K, CAMERA), 10.0)
+    hand = (np.abs(t.gx - 500) < 40) & (np.abs(t.gy) < 40)
+    t.h[hand] = 200.0
+    assert t.look_through(depth, K, CAMERA) == 0 and t.look_through(depth, K, CAMERA) > 100      # 두 번 이어서 봐야 잊는다
+    assert np.isnan(t.h[hand]).mean() > 0.9 and all(np.nanmax(t.h[(np.abs(t.gx - x) < 20) & (np.abs(t.gy - y) < 20)]) > z - 3 for x, y, z in BLOCKS)
+    t.h[hand] = 200.0
+    for _ in range(3):
+        t.look_through(np.zeros_like(depth), K, CAMERA)                                         # 깊이가 없으면 아무 말도 하지 않는다
+    assert np.isfinite(t.h[hand]).all()
 
 
 # ---------------------------------------------------------------- ROS 전체 ---

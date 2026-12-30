@@ -19,6 +19,8 @@ rosidl_generate_interfaces(${PROJECT_NAME}
   "msg/ArmTelemetry.msg"
   "msg/ButtonEvent.msg"
   "msg/VoiceEvent.msg"
+  "msg/VoiceSentence.msg"
+  "msg/VoiceStatus.msg"
   "msg/SceneObject.msg"
   "msg/SceneState.msg"
   "msg/GazeSelection.msg"
@@ -33,6 +35,7 @@ rosidl_generate_interfaces(${PROJECT_NAME}
   "action/ManualMove.action"
   "action/SegmentAtPixel.action"
   "action/SegmentAll.action"
+  "action/RunScan.action"
   DEPENDENCIES builtin_interfaces std_msgs geometry_msgs sensor_msgs action_msgs
 )
 

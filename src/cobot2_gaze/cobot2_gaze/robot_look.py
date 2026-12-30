@@ -46,6 +46,10 @@ class RobotLook:
         except Refused:
             return True
 
+    def ready(self):
+        """작업 실행기와 카메라의 첫 소식이 왔는지"""
+        return self.mover.last is not None and self.camera.color is not None
+
     def send(self, cmd, **more):
         if self.busy() and self.state in ("arrived", "back", "home", "failed"):
             self._thread.join(timeout=1.0)              # 결과를 알리고 곧 끝난다
@@ -82,7 +86,7 @@ class RobotLook:
         self.status = dict(state=state, cmd=self.status["cmd"], **d)
 
     def _run(self, cmd, more):
-        self.moved = False
+        self.moved, start = False, time.monotonic()
         try:
             getattr(self, "_do_" + cmd)(**more)
         except (Refused, NoPicture) as e:
@@ -90,6 +94,8 @@ class RobotLook:
                        camera=isinstance(e, NoPicture))
         except Exception as e:  # noqa: BLE001  화면이 기다리므로 이유를 알려야 한다
             self._fail(f"로봇을 보내다가 오류가 났습니다: {e}"[:160])
+        d = self.status
+        self.store.log_robot(cmd=cmd, state=d["state"], moved=self.moved, seconds=round(time.monotonic() - start, 1), by_hand=self._stop.is_set(), why=d.get("why", ""))
 
     def _fail(self, why, blocked=False, stopped=False, camera=False):
         self.log(f"로봇: {self.status['cmd']} 하지 못함: {why}")

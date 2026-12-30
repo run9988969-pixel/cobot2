@@ -8,6 +8,7 @@ uint8 CANCEL=5                    # give up and return to the waiting pose
 uint8 STOP=6                      # stop the camera move of gaze_node. Never replaces /cobot2/emergency_stop
 uint8 KEEP=7                      # do not take the photo of a cut thing again
 uint8 HOME=8                      # return to the waiting pose
+uint8 OPEN=9                      # open the gaze window ("hello rokey"): taken by calibration_window, which asks on screen first
 
 std_msgs/Header header            # time of sending; old requests are dropped, except STOP
 builtin_interfaces/Time heard     # when the user began to speak

@@ -6,6 +6,7 @@ OPENAI_API_KEY 환경변수가 있어야 문장을 알아듣는다.
 
 from launch import LaunchDescription
 from launch.actions import DeclareLaunchArgument
+from launch.conditions import IfCondition
 from launch.substitutions import LaunchConfiguration, PathJoinSubstitution
 from launch_ros.actions import Node
 from launch_ros.parameter_descriptions import ParameterValue
@@ -22,6 +23,8 @@ def generate_launch_description() -> LaunchDescription:
     return LaunchDescription([
         *(DeclareLaunchArgument(name, default_value="", description=text) for name, text in TEXTS.items()),
         DeclareLaunchArgument("mic_near_peak", default_value="4500", description="이보다 작은 소리는 멀리서 난 것으로 보고 버림 (최대 32767)"),
+        DeclareLaunchArgument("window", default_value="false", description="음성 창(cobot2_hmi)도 켜기"),
+        Node(package="cobot2_hmi", executable="voice_window", output="screen", condition=IfCondition(LaunchConfiguration("window"))),
         Node(package="cobot2_orchestrator", executable="voice_gateway_node", name="voice_gateway_node", output="screen",
              parameters=[config, params, {"gaze_dialog": True, "enable_mic": True}]),
     ])

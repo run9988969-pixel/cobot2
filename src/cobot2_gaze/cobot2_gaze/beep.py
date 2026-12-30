@@ -9,12 +9,14 @@ import wave
 
 import numpy as np
 
-RATE, TIMES = 22050, dict(ready=2, done=1, end=3)
+RATE = 22050
+# (횟수, 높이 Hz, 길이 초)
+SOUNDS = dict(ready=(2, 880, 0.12), done=(1, 880, 0.12), end=(3, 880, 0.12), look=(1, 880, 0.7), adjust=(1, 440, 0.15))
 
 
-def _sound(times) -> bytes:
-    t = np.arange(int(RATE * 0.12)) / RATE
-    tone = np.sin(2 * np.pi * 880 * t) * np.minimum(1, np.minimum(t, t[::-1]) / 0.01)
+def _sound(times, pitch, long) -> bytes:
+    t = np.arange(int(RATE * long)) / RATE
+    tone = np.sin(2 * np.pi * pitch * t) * np.minimum(1, np.minimum(t, t[::-1]) / 0.01)
     s = np.concatenate([np.r_[tone, np.zeros(int(RATE * 0.08))] for _ in range(times)])
     out = io.BytesIO()
     with wave.open(out, "wb") as w:
@@ -25,12 +27,12 @@ def _sound(times) -> bytes:
     return out.getvalue()
 
 
-def _play(times):
+def _play(sound):
     try:
-        subprocess.run(["aplay", "-q", "-"], input=_sound(times), stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=5, check=False)
+        subprocess.run(["aplay", "-q", "-"], input=_sound(*sound), stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=5, check=False)
     except (OSError, subprocess.TimeoutExpired):
         pass
 
 
 def beep(kind):
-    threading.Thread(target=_play, args=(TIMES[kind],), daemon=True).start()
+    threading.Thread(target=_play, args=(SOUNDS[kind],), daemon=True).start()

@@ -8,6 +8,8 @@ messages on `/voice/events`.
 `gaze_dialog:=true` adds the spoken gaze dialog ("로키" → "이 물체가 맞나요?" → "맞아"):
 sentences go to the dialog first, and a command said there reaches `/voice/events`
 only after the user has confirmed the thing in `cobot2_gaze`.
+
+`/cobot2/voice_status` and `/cobot2/voice_sentence` only feed the voice window (`cobot2_hmi`).
 """
 
 from __future__ import annotations
@@ -23,8 +25,9 @@ from rclpy.callback_groups import MutuallyExclusiveCallbackGroup
 from rclpy.executors import MultiThreadedExecutor
 from rclpy.node import Node
 from std_msgs.msg import String
+from std_srvs.srv import SetBool
 
-from cobot2_msgs.msg import GazeRequest, GazeStatus, VoiceEvent
+from cobot2_msgs.msg import GazeRequest, GazeStatus, VoiceEvent, VoiceSentence, VoiceStatus
 from cobot2_msgs.srv import SubmitUtterance
 
 from .boundary_adapters import parse_legacy_voice_keyword_json
@@ -32,6 +35,7 @@ from .dialog_listener import DialogListener, Ears
 from .gaze_dialog import GazeDialog
 from .gaze_words import to_team
 from .speaker import Speaker
+from .voice_display import VoiceDisplay
 from .voice_audio import (
     LlmNormalizer,
     MicCaptureWorker,
@@ -111,6 +115,12 @@ class VoiceGatewayNode(Node):
         self._cb_srv = MutuallyExclusiveCallbackGroup()
 
         self._pub_events = self.create_publisher(VoiceEvent, events_topic, 30)
+        # 음성 창에 보여 줄 것과 창의 말하기/멈추기 버튼
+        self._pub_status = self.create_publisher(VoiceStatus, "/cobot2/voice_status", 10)
+        self._pub_sentence = self.create_publisher(VoiceSentence, "/cobot2/voice_sentence", 30)
+        self._display = VoiceDisplay(self._send_status, self._send_sentence, lambda: self._pub_status.get_subscription_count() > 0)
+        self.create_service(SetBool, "/cobot2/voice_listen", self._srv_listen, callback_group=self._cb_srv)
+        self.create_timer(1.0, self._display.send)
         self.create_subscription(String, text_topic, self._on_text_input, 10, callback_group=self._cb_in)
         self.create_service(
             SubmitUtterance, submit_srv_name, self._srv_submit_utterance, callback_group=self._cb_srv
@@ -156,6 +166,7 @@ class VoiceGatewayNode(Node):
             self._speaker.say,
             lambda text: self._publish_command(text, source="gaze_dialog"),
             lambda: self._listener.wake() if self._listener is not None else None,
+            launch=self._ask_for_gaze_window,
         )
         self.create_subscription(
             GazeStatus, str(self.get_parameter("gaze_status_topic").value), self._on_gaze_status, 10, callback_group=self._cb_in
@@ -175,23 +186,63 @@ class VoiceGatewayNode(Node):
         self._pub_gaze.publish(msg)
         self.get_logger().info(f"시선 요청: {action} {direction or number or ''}")
 
+    def _ask_for_gaze_window(self) -> bool:
+        """꺼진 시선 화면을 켜 달라고 합니다. 들어 줄 캘리브레이션 창이 없으면 False를 돌려줍니다."""
+        if not self._pub_gaze.get_subscription_count():
+            return False
+        self._send_gaze_request("OPEN")
+        return True
+
+    def _send_status(self, d: dict) -> None:
+        msg = VoiceStatus(**d)
+        msg.header.stamp = self.get_clock().now().to_msg()
+        self._pub_status.publish(msg)
+
+    def _send_sentence(self, d: dict) -> None:
+        receivers = self._pub_events.get_subscription_count()
+        if d["status"] == "sent" and not receivers:
+            d["status"] = "no_receiver"
+        stamp = self.get_clock().now().to_msg()
+        msg = VoiceSentence(**{**d, "events": [self._to_msg(ev, stamp) for ev in d["events"]]}, receivers=receivers)
+        msg.header.stamp = stamp
+        self._pub_sentence.publish(msg)
+
+    def _show_sentence(self, text: str, source: str, events: List[ParsedVoiceEvent]) -> None:
+        useful = any(ev.canonical != "END" for ev in events)
+        self._display.sentence(None, text, source, "sent" if useful else "no_command", events)
+
+    def _srv_listen(self, req: SetBool.Request, res: SetBool.Response) -> SetBool.Response:
+        """음성 창의 말하기(True), 멈추기(False) 버튼."""
+        res.success = self._listener is not None
+        if self._listener is None:
+            res.message = "시선 대화로 듣는 중이 아닙니다 (gaze_dialog, enable_mic)"
+        elif req.data:
+            self._listener.wake()
+        else:
+            self._listener.finish()
+        return res
+
     def _publish_command(self, text: str, source: str) -> bool:
         """명령을 이벤트로 내보냅니다. 받는 노드가 없으면 보내지 않고 False를 돌려줍니다."""
         if not self._pub_events.get_subscription_count():
+            self._display.sentence(None, text, source, "no_receiver")
             return False
         _, events = self._process_text(text, source=source)
         return any(ev.kind == KIND_COMMAND for ev in events)
 
-    def _forward_from_mic(self, text: str) -> None:
+    def _forward_from_mic(self, text: str) -> List[ParsedVoiceEvent]:
         """시선 대화가 아닌 말. 해석기가 "멈춰줘"의 "줘"도 명령으로 보므로 확실한 명령만 넘깁니다."""
         if to_team(text):
-            self._handle_transcript(text, source="mic_whisper")
-        else:
-            self.get_logger().info(f"명령이 아니라 넘기지 않음: '{text}'")
+            return self._handle_transcript(text, source="mic_whisper")[1]
+        self.get_logger().info(f"명령이 아니라 넘기지 않음: '{text}'")
+        return []
 
     def _dialog_took(self, text: str) -> bool:
         """글로 들어온 문장(CLI, 토픽)을 시선 대화가 받았는지. 마이크 없이도 같은 길로 시험할 수 있습니다."""
-        return self._dialog is not None and self._dialog.sentence(text, time.time(), text)
+        took = self._dialog is not None and self._dialog.sentence(text, time.time(), text)
+        if took:
+            self._display.sentence(None, text, "text", "gaze")
+        return took
 
     def _init_optional_mic(self) -> None:
         if not bool(self.get_parameter("enable_mic").value):
@@ -220,6 +271,7 @@ class VoiceGatewayNode(Node):
                     self._forward_from_mic,
                     self._speaker.talking,
                     near_peak=int(self.get_parameter("mic_near_peak").value),
+                    show=self._display,
                 )
                 self._listener.start()
                 return
@@ -242,7 +294,8 @@ class VoiceGatewayNode(Node):
         self.get_logger().info(
             f"[mic] 전사 수신 ({seg.duration_s:.2f}s, peak_rms={seg.peak_rms:.3f}): '{text}'"
         )
-        self._handle_transcript(text, source="mic_whisper")
+        _, events = self._handle_transcript(text, source="mic_whisper")
+        self._show_sentence(text, "mic", events)
 
     def _handle_transcript(self, text: str, source: str) -> tuple[int, List[ParsedVoiceEvent]]:
         """전사된 문장을 규칙 파서로 우선 처리하고, 명령 미매칭·옵션 활성 시에만 LLM 정규화를 거칩니다."""
@@ -288,18 +341,22 @@ class VoiceGatewayNode(Node):
     def _emit_events(self, events: List[ParsedVoiceEvent]) -> None:
         stamp = self.get_clock().now().to_msg()
         for ev in events:
-            msg = VoiceEvent()
-            msg.header.stamp = stamp
-            msg.header.frame_id = ""
-            msg.utterance_id = int(ev.utterance_id)
-            msg.seq = int(ev.seq)
-            msg.kind = int(ev.kind)
-            msg.is_deictic = bool(ev.is_deictic)
-            msg.role = str(ev.role)
-            msg.canonical = str(ev.canonical)
-            msg.raw_text = str(ev.raw_text)
-            msg.source = str(ev.source)
-            self._pub_events.publish(msg)
+            self._pub_events.publish(self._to_msg(ev, stamp))
+
+    @staticmethod
+    def _to_msg(ev: ParsedVoiceEvent, stamp) -> VoiceEvent:
+        msg = VoiceEvent()
+        msg.header.stamp = stamp
+        msg.header.frame_id = ""
+        msg.utterance_id = int(ev.utterance_id)
+        msg.seq = int(ev.seq)
+        msg.kind = int(ev.kind)
+        msg.is_deictic = bool(ev.is_deictic)
+        msg.role = str(ev.role)
+        msg.canonical = str(ev.canonical)
+        msg.raw_text = str(ev.raw_text)
+        msg.source = str(ev.source)
+        return msg
 
     def _process_text(self, text: str, source: str) -> tuple[int, List[ParsedVoiceEvent]]:
         uid = self._next_utterance_id()
@@ -308,6 +365,7 @@ class VoiceGatewayNode(Node):
             self._emit_events(events)
             summary = " -> ".join(ev.short_label() for ev in events)
             self.get_logger().info(f"[utt#{uid} src={source}] '{text}' => {summary}")
+        self._show_sentence(text, source, events)
         return uid, events
 
     def _on_text_input(self, msg: String) -> None:

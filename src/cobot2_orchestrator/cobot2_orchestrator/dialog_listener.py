@@ -183,15 +183,16 @@ class Recorder:
 
 # ---------------------------------------------------------------- 순서 ---
 class DialogListener:
-    def __init__(self, open_ears, dialog, transcribe, forward, talking, *, near_peak=NEAR_PEAK, clock=time.time):
+    def __init__(self, open_ears, dialog, transcribe, forward, talking, *, near_peak=NEAR_PEAK, clock=time.time, show=None):
         """open_ears() → Ears. transcribe(UtteranceSegment) → 문장. forward(문장): 시선 대화가 아닌 로봇 명령 넘기기.
-        talking(): 안내 음성이 나오는 중인지"""
+        talking(): 안내 음성이 나오는 중인지. show: 화면에 알리는 곳 (voice_display.VoiceDisplay), 없으면 알리지 않는다"""
+        self.show = show
         self.open_ears, self.dialog, self.transcribe, self.forward = open_ears, dialog, transcribe, forward
         self.talking, self.near_peak, self.clock = talking, near_peak, clock
         self.ears, self.recorder, self.jobs = None, Recorder(), queue.Queue()
-        self.wanted, self.stopping, self.busy = threading.Event(), threading.Event(), threading.Event()
+        self.wanted, self.stopping, self.busy, self.enough = (threading.Event() for _ in range(4))
         self.listening, self.session, self.ended_session = False, 0, 0
-        self.threads = []
+        self.threads, self.number, self.text = [], None, ""
         self._reset()
 
     def _reset(self):
@@ -215,9 +216,15 @@ class DialogListener:
         """호출어 없이 이어서 듣기"""
         self.wanted.set()
 
+    def finish(self):
+        """듣기를 멈춘다. 말하던 문장까지는 알아듣는다."""
+        self.enough.set()
+
     def _listen(self):
         while not self.stopping.is_set():
             try:
+                if self.show:
+                    self.show.state("starting")
                 self.ears = self.open_ears()
                 self._reset()
                 log.info("마이크로 듣기 시작")
@@ -226,6 +233,8 @@ class DialogListener:
             except Exception as error:
                 log.error("마이크로 듣지 못함, %.0f초 뒤 다시 시도: %s: %s", RETRY_S, type(error).__name__, error)
                 self.listening = False
+                if self.show:
+                    self.show.state("mic_error")
                 self.stopping.wait(RETRY_S)
             finally:
                 if self.ears is not None:
@@ -238,6 +247,9 @@ class DialogListener:
     def hear(self, frame):
         """소리 0.08초"""
         speaking = self.ears.detector.is_speech(frame)
+        if self.show:
+            self.show.sound(frame, speaking and not self.talking())
+            self.show.state("listening" if self.listening else "working" if self.busy.is_set() else "waiting")
         if self.talking():                                          # 자기 목소리는 듣지 않는다
             if self.hearing:
                 self.ears.quick.finish()
@@ -250,7 +262,7 @@ class DialogListener:
         if speaking and not self.was_speaking:
             self.speech_at, self.quick_text = self.clock() - FRAME_S, ""
         self.was_speaking = speaking
-        if (self.dialog.active or self.hearing) and (speaking or self.hearing) and self._quick(frame, speaking):
+        if (self.dialog.active or self.hearing or self.listening) and (speaking or self.hearing) and self._quick(frame, speaking):
             self.recorder.clear()
             self.was_speaking = False
             return
@@ -260,6 +272,7 @@ class DialogListener:
             called = self.wanted.is_set()
             if called or self.ears.woken(frame):
                 self.wanted.clear()
+                self.enough.clear()
                 if not called:
                     self.dialog.hello()
                 log.info("듣기 시작 (%s)", "이어서" if called else "호출어")
@@ -274,6 +287,8 @@ class DialogListener:
             text = quick.add(piece)
             self.whole.append(piece)
         self.hearing = True
+        if self.show:
+            self.show.live(quick.everything() if speaking else "")
         if speaking:
             # 로봇을 멈추는 말은 작게 들려도 받는다
             if self.dialog.urgent(text, quick.everything() if is_stop(text) else ""):
@@ -306,11 +321,11 @@ class DialogListener:
             self.skip -= 1
         elif self.recorder.add(frame, speaking):
             self._take()
-        said = self.ended_session == self.session
-        if said or self.quiet >= LISTEN_S:
+        said, enough = self.ended_session == self.session, self.enough.is_set()
+        if said or enough or self.quiet >= LISTEN_S:
             if not said and self.recorder.has_sentence():
                 self._take()
-            log.info("듣기 멈춤 (%s)", "스톱" if said else "말이 없음")
+            log.info("듣기 멈춤 (%s)", "스톱" if said else "멈추기" if enough else "말이 없음")
             self.listening = False
             self.recorder.clear()
             self.ears.forget_wake()
@@ -336,6 +351,7 @@ class DialogListener:
                 self.sentence(*job)
             except Exception as error:                              # 오류 글에는 키의 일부가 섞일 수 있어 종류만 남긴다
                 log.error("문장으로 바꾸거나 넘기지 못함: %s", type(error).__name__)
+                self._tell(job[0], "error", error=type(error).__name__)
             if self.jobs.empty():
                 self.busy.clear()
 
@@ -343,20 +359,35 @@ class DialogListener:
         if kind == "mic" and session == self.ended_session:
             return                                                  # "스톱" 뒤에 녹음된 소리
         loud = np.asarray(sound, np.float32) / 32768
-        text = self.transcribe(UtteranceSegment(pcm_float32_to_wav_bytes(loud, RATE), len(loud) / RATE, float(np.abs(loud).max(initial=0)))).strip()
+        self.text = ""
+        self._tell(kind, "writing", new=True)
+        text = self.text = self.transcribe(UtteranceSegment(pcm_float32_to_wav_bytes(loud, RATE), len(loud) / RATE, float(np.abs(loud).max(initial=0)))).strip()
         log.info("들은 문장 (%s): %s", kind, text)
         if kind == "stop":
             if is_stop(text):
                 self.dialog.sentence(text, heard, quick_text)
+            self._tell(kind, "gaze" if is_stop(text) else "ignored")
             return
         if kind == "call":
-            if not self.dialog.called(text) or not self.dialog.sentence(text, heard, quick_text):
+            good = self.dialog.called(text) and self.dialog.sentence(text, heard, quick_text)
+            if not good:
                 log.info("로키라고 부른 말이 아니라 버림")
+            self._tell(kind, "gaze" if good else "ignored")
             return
         if self.dialog.stage == "moving" and self.dialog.sentence(text, heard, quick_text):
+            self._tell(kind, "gaze")
             return                                                  # 움직이는 동안의 "스톱"은 로봇을 멈추라는 말이다
         text, end = split_end(text)
         if end:
             self.ended_session = session
-        if text and not self.dialog.sentence(text, heard, quick_text):
-            self.forward(text)
+        if not text:
+            self._tell(kind, "gaze" if end else "ignored")
+        elif self.dialog.sentence(text, heard, quick_text):
+            self._tell(kind, "gaze")
+        else:
+            events = self.forward(text)
+            self._tell(kind, "sent" if events else "no_command", events=events or ())
+
+    def _tell(self, kind, status, new=False, **more):
+        if self.show:
+            self.number = self.show.sentence(None if new else self.number, self.text, kind, status, **more)

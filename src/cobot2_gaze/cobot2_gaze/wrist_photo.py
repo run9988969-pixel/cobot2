@@ -11,8 +11,9 @@ SEEN_DEG = 4.0          # 시선에서 이 각도 안에 사진 속 표면이 �
 
 
 class WristPhoto:
-    def __init__(self, image, depth, K, T):
-        """depth: image와 같은 화소의 깊이 (mm). T: 카메라의 위치와 방향 (4x4)."""
+    def __init__(self, image, depth, K, T, t=0.0):
+        """depth: image와 같은 화소의 깊이 (mm). T: 카메라의 위치와 방향 (4x4). t: 찍은 시각 (초)."""
+        self.t = t
         self.image, self.depth, self.K, self.T = image, np.asarray(depth, float), np.asarray(K, float).reshape(3, 3), np.asarray(T, float)
         rows, columns = np.mgrid[0:self.depth.shape[0]:4, 0:self.depth.shape[1]:4]
         far = self.depth[::4, ::4]

@@ -15,14 +15,12 @@ from typing import Optional
 import cv2
 import numpy as np
 
-from .gaze_geometry import vec
-
 MEAN, STD = np.array([0.485, 0.456, 0.406]), np.array([0.229, 0.224, 0.225])
 
 
 @dataclass
 class Look:
-    """한 장의 사진에서 본 시선. eye: 눈 사이 위치 (base_link, mm). way_cam: 웹캠 기준 방향."""
+    """한 장의 사진에서 본 시선. eye: 눈 사이 위치 (base_link, mm). 웹캠 기준 방향은 Rn.T @ vec(yaw, pitch)."""
 
     t: float
     eye: np.ndarray
@@ -30,10 +28,6 @@ class Look:
     yaw: float
     pitch: float
     head: np.ndarray
-
-    @property
-    def way_cam(self):
-        return self.Rn.T @ vec(self.yaw, self.pitch)
 
 
 class EthNormalizer:
@@ -138,7 +132,7 @@ class WebcamGaze:
         self.cap.set(cv2.CAP_PROP_FOURCC, cv2.VideoWriter_fourcc(*"MJPG"))
         self.cap.set(cv2.CAP_PROP_FRAME_WIDTH, maps.size[0])
         self.cap.set(cv2.CAP_PROP_FRAME_HEIGHT, maps.size[1])
-        self.t0 = None
+        self.t0, self.face = None, None         # face: 모델이 마지막으로 본 얼굴 사진 (학습 자료를 모을 때만 쓴다)
 
     def _face_scale(self):
         """실제 눈까지의 거리 / 모델이 본 거리. 스캔 때 두 카메라가 동시에 찍은 사진으로 구한다 (그 사람에게만 정확)."""
@@ -167,6 +161,7 @@ class WebcamGaze:
             return None, None
         self.t0 = now if self.t0 is None else self.t0
         face, Rn = self.norm(frame, int((now - self.t0) * 1000) + 100)
+        self.face = face
         if face is None:
             return frame, None
         pitch, yaw = self.predict(face)

@@ -369,3 +369,24 @@
   3. **표준 인터페이스 계약**: 통과 — 새 메시지 2개를 `docs/interface_contract.md`에 등록, JSON 토픽 `0`건. **메시지 추가는 팀 합의 필요.**
   4. **패키지·디렉터리 구조**: 통과 — `src/cobot2_orchestrator/`, `src/cobot2_gaze/`. 모델·소리 파일 미포함.
   5. **신규 기술 부채 (`Zero-New-Debt`)**: `0`건.
+
+### 캘리브레이션 창, 정확도 검사, 음성 창 (`2026-12-30`)
+- **구현 내용**:
+  - `cobot2_gaze`: `scan_node`(화면 없음, `RunScan.action`)가 테이블·벽 스캔, 웹캠 위치 보정, 전선 기억을 함. `calibration_window`(PyQt5)는 따로 도는 창이며 일을 시키고 멈추기만 함.
+  - `gaze_node`에 정확도 검사(`T`)와 손 조절 키를 추가. 학습 자료 모으기(`collect.py`), 하루 성적표(`daily_report.py`).
+  - `table_scene_node`: 카메라가 그 뒤를 보게 되면 사라진 물건을 잊고, 벽을 보는 동안에는 테이블을 재지 않음.
+  - `cobot2_hmi`의 `voice_window`: 보여 주기만 하는 음성 창. `voice_gateway_node`는 `VoiceStatus.msg`, `VoiceSentence.msg`로 알림.
+- **안전 규칙**: 움직이기 전에 전체 길을 검사하고 이동마다 다시 검사. 취소, 창이 사라짐, 종료 신호, 남이 팔을 움직임이면 그 자리에 멈추고 스스로 다시 움직이지 않음.
+- **검증 결과** (실제 `TaskExecutorNode`에 가짜 팔):
+  - `tests/test_gaze_scan.py` `35 passed`, `tests/test_gaze_calibration_window.py` `8 passed`, `tests/test_gaze_tools.py` `8 passed`, `tests/test_voice_window.py` `8 passed`. 앞 단계 시험(`test_gaze_package` `15`, `test_gaze_robot` `21`, `test_voice_dialog` `81`)도 통과.
+  - 기존 프로그램과 저장된 실제 스캔으로 비교: 스캔 그림 차이 `0`, 웹캠 위치 차이 `1.2 mm`·`1.8 mm`, 정확도 계산 같음.
+  - launch로 켠 창을 강제로 끝내면 `2 s` 안에 `scan_node`도 끝남.
+  - 미검증: 실제 로봇 스캔, 실제 웹캠·마이크·소리.
+- **기존 프로그램과 다른 점**: 일부 정지 뒤 자동으로 돌아오던 것을 사람이 '시작 자세로 복귀'를 누를 때만 돌아오게 함. `/dsr01/error` 알람 구독은 옮기지 않음(정지 판단은 `task_executor_node`의 상태·힘 감시에 맡김). 음성 창과 캘리브레이션 창은 한 창의 탭이 아니라 따로 뜸.
+- **옮기지 않은 것**: 음성 창의 사진 탭(저장된 사진 + CLIP 이름), 3D 지도와 rosbag 녹화 도구.
+- **5대 항목 점검 결과**:
+  1. **계층 분리**: 통과 — 새 계산 모듈의 ROS 비의존을 시험으로 검사. 창과 로봇 이동은 다른 프로세스.
+  2. **프로세스·제어권 경계**: 통과 — 이동은 `ManualMove`, 정지는 `/cobot2/emergency_stop`. `subprocess`는 알림음과, 창이 같은 패키지의 시선 화면을 켤 때만 사용(패키지 사이 셸 호출 `0`건).
+  3. **표준 인터페이스 계약**: 통과 — 새 타입 3개와 `GazeRequest.OPEN`을 `docs/interface_contract.md`에 등록, JSON 토픽 `0`건. **팀 합의 필요.**
+  4. **패키지·디렉터리 구조**: 통과 — `src/cobot2_gaze/`, `src/cobot2_hmi/`. 개인 자료·모델 미포함.
+  5. **신규 기술 부채 (`Zero-New-Debt`)**: `0`건.

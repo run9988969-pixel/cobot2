@@ -23,6 +23,8 @@ setup(
     entry_points={
         "console_scripts": [
             "gaze_node = cobot2_gaze.gaze_node:main",
+            "scan_node = cobot2_gaze.scan_node:main",
+            "calibration_window = cobot2_gaze.calibration_window:main",
             "table_scene_node = cobot2_gaze.table_scene_node:main",
         ],
     },

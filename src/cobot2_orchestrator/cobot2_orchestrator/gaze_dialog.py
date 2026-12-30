@@ -1,5 +1,6 @@
 """시선 대화: 말로 바라본 물건을 확인하고, 확인이 끝난 뒤에만 시킨 일을 넘긴다. ROS와 마이크를 모르는 순수 Python이다.
 
+"헬로 로키"        꺼져 있는 시선 화면 켜 달라고 하기
 "로키"             바라본 곳을 로봇 카메라로 다시 보고 "이 물체가 맞나요?" 하고 묻기
 "맞아"             그 물건으로 정하고, 미리 말한 명령이 있으면 넘기기. 없으면 무엇을 할지 묻기
 "왼쪽", "3번"      다른 물건으로 바꾸고 다시 묻기
@@ -27,6 +28,7 @@ OFF_SECONDS = 20.0              # 꺼져 있다는 안내를 되풀이하지 않
 STOP_FRAMES = 3                 # "멈춰" 만 이만큼 이어서 들리면 멈춘다. 다른 말이 잠깐 그렇게 들리는 것을 거른다
 ASK = "이 물체가 맞나요?"
 SAY = {
+    "start": "시선 프로그램을 켭니다. 비상정지를 손에 들어 주세요.",
     "closed": "시선 프로그램이 꺼져 있습니다.",
     "ready": "준비됐습니다. 물건을 보고 로키라고 불러 주세요.",
     "look": "네, 볼게요.",
@@ -53,11 +55,12 @@ SAY = {
 
 
 class GazeDialog:
-    def __init__(self, request, say, send_team, wake, clock=time.time):
+    def __init__(self, request, say, send_team, wake, clock=time.time, launch=None):
         """request(동작, number, direction, heard): 시선 프로그램에 보내기. say(문장): 말하기.
-        send_team(문장): 로봇 작업에 넘기고 받는 곳이 있었는지 돌려받기. wake(): 호출어 없이 이어서 듣기"""
+        send_team(문장): 로봇 작업에 넘기고 받는 곳이 있었는지 돌려받기. wake(): 호출어 없이 이어서 듣기
+        launch(): 시선 화면을 켜 달라고 부탁하고 들어 줄 프로그램이 있는지 돌려받기"""
         self.request, self.say, self.send_team = request, say, send_team
-        self.wake, self.clock = wake, clock
+        self.wake, self.clock, self.launch = wake, clock, launch
         self.lock = threading.RLock()
         self.status, self.seen = None, 0.0
         self.pending, self.pending_at = "", 0.0       # 확인이 끝나면 보낼 명령
@@ -165,14 +168,14 @@ class GazeDialog:
 
     # 사람의 말
     def hello(self):
-        """호출어 "헬로 로키". 시선 프로그램은 다른 노드이므로 여기에서 켜지 않는다."""
+        """호출어 "헬로 로키". 시선 화면은 캘리브레이션 창이 켠다. 로봇을 움직일지는 그 창이 사람에게 묻는다."""
         if self.active:
             return
         with self.lock:
             if self.clock() - self.told_off < OFF_SECONDS:
                 return
             self.told_off = self.clock()
-        self.say(SAY["closed"])
+        self.say(SAY["start" if self.launch is not None and self.launch() else "closed"])
 
     def called(self, text):
         """지금 "로키" 나 "대기 자세" 를 받을 수 있고, 말이 그것으로 시작하는지"""

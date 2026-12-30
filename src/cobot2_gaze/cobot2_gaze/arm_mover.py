@@ -86,6 +86,12 @@ class ArmMover:
                 raise Stopped(f"목표까지 {left:.1f}도 남기고 멈췄습니다")
             time.sleep(0.02)
 
+    def _freed(self):
+        """멈춘 뒤의 상태 보고가 올 때까지 잠깐 기다린다. 안 그러면 바로 다시 움직일 때 "쓰는 중"으로 잘못 거절한다."""
+        done = time.monotonic()
+        while time.monotonic() - done < SETTLE_S and not (self.last[0] > done and not self.last[1].busy):
+            time.sleep(0.01)
+
     def _wait(self, future, seconds, stop, sent, result=None):
         """끝날 때까지 기다린다. 멈추라고 하거나 오래 걸리거나 상태 보고가 끊기면 로봇을 세운다."""
         end = time.monotonic() + seconds
@@ -116,6 +122,7 @@ class ArmMover:
             again = time.monotonic() + REPEAT_S
             while time.monotonic() < again:
                 if result is not None and result.done():
+                    self._freed()
                     return
                 time.sleep(0.01)
         raise Stopped("정지를 확인하지 못했습니다. 비상정지를 누르세요!")

@@ -102,6 +102,11 @@ class WristCamera:
     def intrinsics(self):
         return np.array(self.fresh(self.info, "info").k).reshape(3, 3)
 
+    def glance(self):
+        """(지금 화면, 카메라의 위치 4x4). 팔이 움직이고 있어도 된다."""
+        color = self.fresh(self.color, "picture")
+        return decode(color), self.pose(stamp_ns(color))[0]
+
     def photo(self) -> WristPhoto:
         """팔이 멈춘 지금 자리의 사진."""
         color, last = self.fresh(self.color, "picture"), self.fresh(self.depths[-1] if self.depths else None, "depth")
@@ -118,4 +123,4 @@ class WristCamera:
         known = np.isfinite(stack).any(axis=0)
         depth = np.zeros(image.shape[:2], np.float32)
         depth[known] = np.nanmedian(stack[:, known], axis=0)
-        return WristPhoto(image, depth, self.intrinsics(), T)
+        return WristPhoto(image, depth, self.intrinsics(), T, stamp_ns(color) / 1e9)

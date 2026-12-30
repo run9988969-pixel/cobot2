@@ -39,6 +39,8 @@ class VoiceLink:
             while not self.requests.empty():
                 self.requests.get()
             self.stop()
+        elif m.action == GazeRequest.OPEN:
+            pass                                        # 이미 켜져 있다
         elif old:
             self.node.get_logger().warning("오래된 음성 요청을 버렸습니다. 두 컴퓨터의 시계가 다르면 늘 버려집니다")
         else:

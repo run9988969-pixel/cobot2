@@ -12,6 +12,7 @@ import numpy as np
 
 MIN_DEPTH, MAX_DEPTH = 280.0, 1300.0
 MAX_HEIGHT = 300.0
+LOOKS_DOWN = 0.65                  # 카메라가 이만큼 아래를 봐야 테이블을 잰다 (1 = 똑바로 아래). 벽을 보는 자세는 0.57까지, 테이블은 0.82부터
 NEVER, OLD, NOW = 0, 128, 255      # freshness()의 값
 
 
@@ -40,6 +41,7 @@ class Table:
     def reset(self):
         self.h = np.full((self.ny, self.nx), np.nan, np.float32)
         self.t = np.full((self.ny, self.nx), -np.inf)
+        self.through = np.zeros((self.ny, self.nx), np.uint8)
         self.tracks, self.next_id = [], 1
 
     def measure(self, depth, K, T, mask=None, step=2):
@@ -85,6 +87,32 @@ class Table:
         if np.hypot(c[0], c[1]) > 30:                  # more than about 1.7 deg is not a mount error
             return h
         return h - (c[0] * self.gx / 1000 + c[1] * self.gy / 1000 + c[2]).astype(np.float32)
+
+    def look_through(self, depth, K, T, mask=None, margin=60.0):
+        """Forget high cells where the camera now sees something farther away: what was there is gone. Without this one wrong
+        moment (a hand before the camera) stayed as an object for good, and kept the robot from looking again (2026-12-29).
+        Three heights of the cell must be in the picture with clearly more depth behind them, in two updates in a row."""
+        d = depth.astype(np.float32)
+        d[d <= 0] = 0                                     # no depth = says nothing
+        if mask is not None:
+            d[mask] = 0
+        d = cv2.erode(d, np.ones((7, 7), np.uint8))       # the nearest around it; 0 = not sure
+        up = self.h - self.empty
+        iy, ix = np.nonzero(np.isfinite(up) & (up > self.min_height))
+        gone = np.ones(len(iy), bool)
+        C = np.linalg.inv(T)
+        for f in (0.6, 0.8, 1.0):
+            p = C[:3, :3] @ np.vstack([self.gx[iy, ix], self.gy[iy, ix], self.empty[iy, ix] + f * up[iy, ix]]) + C[:3, 3:4]
+            z = np.maximum(p[2], 1.0)
+            u, v = np.round(K[0, 0] * p[0] / z + K[0, 2]).astype(int), np.round(K[1, 1] * p[1] / z + K[1, 2]).astype(int)
+            ok = (p[2] > 100) & (u >= 0) & (u < d.shape[1]) & (v >= 0) & (v < d.shape[0])
+            gone &= ok
+            gone[ok] &= d[v[ok], u[ok]] > z[ok] + margin
+        n = np.zeros_like(self.through)
+        n[iy[gone], ix[gone]] = np.minimum(self.through[iy[gone], ix[gone]] + 1, 2)
+        self.through = n
+        self.h[n >= 2], self.t[n >= 2] = np.nan, -np.inf
+        return int((n >= 2).sum())
 
     def update(self, h, now):
         seen = np.isfinite(h)

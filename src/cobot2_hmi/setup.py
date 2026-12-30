@@ -19,6 +19,7 @@ setup(
     entry_points={
         "console_scripts": [
             "cobot2_hmi = cobot2_hmi.app:main",
+            "voice_window = cobot2_hmi.voice_window:main",
         ],
     },
 )

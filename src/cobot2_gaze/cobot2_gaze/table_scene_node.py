@@ -16,7 +16,7 @@ from rclpy.node import Node
 from sensor_msgs.msg import CompressedImage
 
 from .data_store import DataStore
-from .table_map import freshness, Table, warp_color
+from .table_map import freshness, LOOKS_DOWN, Table, warp_color
 from .wrist_camera import decode, decode_depth, NoPicture, stamp_ns, WristCamera
 
 SCENE, VIEW = "/cobot2/scene_state", "/cobot2/table_view/compressed"
@@ -55,6 +55,10 @@ class TableSceneNode(Node):
         image = decode_depth(depth)
         if image.shape != self.mask.shape:
             raise NoPicture(f"camera is {image.shape[1]}x{image.shape[0]} but the gripper mask is {self.mask.shape[1]}x{self.mask.shape[0]}")
+        self.table.look_through(image, K, T, self.mask)
+        if -T[2, 2] < LOOKS_DOWN:                       # 벽을 보는 중: 카메라 앞의 손이 테이블 위 물건이 되지 않게
+            self.seen = self.table.update(np.full_like(self.table.h, np.nan), t / 1e9)
+            return
         height = self.table.measure(image, K, T, self.mask)
         self.seen = self.table.update(height, t / 1e9)
         if color is not None and T[2, 3] > 100 and abs(stamp_ns(color) - t) < 3e8:

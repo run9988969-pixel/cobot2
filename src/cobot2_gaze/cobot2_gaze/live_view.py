@@ -36,6 +36,8 @@ def advice(face, h, target, objs, problem, old_webcam, calibrated, seen):
 
 class LiveView:
     def __init__(self, maps, height=640):
+        f = maps.size[0] / 2 / np.tan(np.radians(maps.hfov / 2))
+        self.K = np.array([[f, 0, maps.size[0] / 2], [0, f, maps.size[1] / 2], [0, 0, 1]])
         self.maps = maps
         x0, x1, y0, y1 = maps.picture_box
         img = maps.table_img
@@ -80,8 +82,20 @@ class LiveView:
             return tv, self.table_px(p)
         return (wv, self.wall_px(p)) if kind == "wall" and wv is not None else (None, None)
 
-    def draw(self, *, text, trail, spot, objects, target, was, sure, webcam, info, keys):
-        """trail: 지난 점들 [(종류, 위치)], spot: 지금 점, was: 방금 본 (벽, 물체), sure: 확정한 (종류, 위치), keys: 키 설명"""
+    def thumbnail(self, frame, eye=None, way=None):
+        """작은 웹캠 화면. 눈에서 시선 쪽으로 화살표를 그린다."""
+        small = cv2.resize(frame, (320, 180))
+        if eye is not None:
+            T = self.maps.T_base_webcam
+            a, b = (self.K @ (T[:3, :3].T @ (np.asarray(p, float) - T[:3, 3])) for p in (eye, eye + 150 * way))
+            if a[2] > 0 and b[2] > 0:
+                k = 320 / self.maps.size[0]
+                a, b = (tuple(int(v) for v in np.clip(p[:2] / p[2] * k, -999, 999)) for p in (a, b))
+                cv2.arrowedLine(small, a, b, (0, 0, 255), 2, tipLength=0.25)
+        return small
+
+    def draw(self, *, text, trail, spot, objects, target, was, sure, webcam, info, keys, dot=None, more=""):
+        """trail: 지난 점들 [(종류, 위치)], spot: 지금 점, was: 방금 본 (벽, 물체), sure: 확정한 (종류, 위치), keys: 키 설명, dot: 정확도 검사에서 볼 (점, 기록 중인지)"""
         tv, wv = self.table.copy(), None if self.wall is None else self.wall.copy()
         for kind, p in trail:
             img, at = self._at(tv, wv, kind, p)
@@ -111,6 +125,8 @@ class LiveView:
             if img is not None:
                 cv2.drawMarker(img, at, (0, 170, 0), cv2.MARKER_TILTED_CROSS, 30, 6)
                 put(img, at[0] + 22, at[1] + 8, "확정한 곳", 20, (255, 255, 255), edge=(0, 110, 0))
+        if dot:
+            cv2.circle(tv, self.table_px(dot[0]), 20, (255, 0, 255) if dot[1] else (255, 180, 255), 4)
         put(tv, 10, 8, "테이블: 하늘색 선 안쪽 = 지금 카메라에 보이는 곳" if self.live else "테이블: 스캔 사진 (실시간 아님)", 19,
             (255, 255, 255), edge=(30, 110, 30) if self.live else (60, 60, 60))
         if wv is not None:
@@ -122,7 +138,8 @@ class LiveView:
         legend(bar, 345, 14, [((0, 0, 255), "빨간 원 = 보고 있는 곳, 빨간 상자 = 보고 있는 물체"), (VIOLET, "보라 원 = 방금 본 곳 (15초)")], 19)
         legend(bar, 345, 48, [((0, 200, 0), "지금 보이는 물체"), ((140, 140, 140), "가려졌거나 가장자리에 있는 물체")], 19)
         put(bar, 345, 100, keys, 19, (60, 60, 60))
-        put(bar, 345, 148, info, 15, (130, 130, 130))
+        put(bar, 345, 134, info, 15, (130, 130, 130))
+        put(bar, 345, 160, more, 14, (130, 130, 130))
         head = np.full((52, top.shape[1], 3), text[1], np.uint8)
         put(head, 14, 9, text[0], 23, (255, 255, 255))
         return np.vstack([head, top, bar])

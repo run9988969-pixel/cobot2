@@ -719,6 +719,7 @@ def test_talk_call_again_and_cancel(talk):
     t.say("취소")
     t.wait(lambda: t.stages[-1][3] == "cancelled")
     assert t.log == [] and np.allclose(t.back.joints, t.gaze.robot.plan.wait, atol=0.5)
+    t.wait(lambda: t.node._dialog.stage == "idle" and SAY["cancelled"] in t.said)
     t.gaze.voice.past.clear()                                          # 얼굴이 안 보일 때
     t.gaze.voice.seen = lambda *_: None
     n = len(t.world["moves"])
