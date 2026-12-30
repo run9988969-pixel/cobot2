@@ -1,23 +1,28 @@
 #!/usr/bin/env python3
-"""Photos of what the precise map (fine_map.py) still does not show: which camera angles are needed, and one tour through all of them.
+"""Photos of what the precise map (fine_map.py) still does not show, one after the other: photo -> map -> obstacles -> way -> photo.
 
-    python3 robot_scan/fill_photos.py                 # calculate only: angles, way, time. Never moves
-    python3 robot_scan/fill_photos.py --go            # drive the calculated tour. A PERSON WITH THE EMERGENCY STOP MUST WATCH
+    python3 robot_scan/fill_photos.py                 # calculate only: a preview of angles, way, time. Never moves
+    python3 robot_scan/fill_photos.py --go            # drive. A PERSON WITH THE EMERGENCY STOP MUST WATCH
 
- 1. The empty places of the picture come from <scan>/mosaic/fine/goals.npz.
- 2. Many arm positions are tried; the few that together show most of the empty places are kept.
- 3. Between them: ways through positions that are free, in the order that takes the least time, from home to home.
-The webcam: its place comes from its calibration, and the scan hardly sees that side. So the arm keeps WEBCAM_GAP from it, the first
-photo looks at it from a distance (what is seen there, stand or cable, is an obstacle from then on), and when the photo looks
-through the place where it should be, it was moved: the arm goes home. If it can not be seen, the plan says so.
-The map of free space is that of auto_map.py: UNKNOWN COUNTS AS AN OBSTACLE, so the arm only goes where the scan already looked
-through. What cannot be reached like that is left out. New photos open more space: calculate again for a second round.
-Checked twice: the whole arm against that map, table, wall, webcam, box, user's side and itself (auto_map.Planner), then every part
-of the way with robot_look.Look.way. With --go again right before each move, and while moving: robot state, force, camera.
+--go, until nothing useful can be reached, --shots or --minutes:
+ 1. a photo goes into the map of free space at once (auto_map.Cells): free, obstacle or unknown
+ 2. on this map: the view that shows most of the empty places (<scan>/mosaic/fine/goals.npz) for its time, and a way around the obstacles
+ 3. each part of the way is a MoveJ; when that is not free, a MoveL; when neither is, another way or another view
+ 4. nothing left: home. Also on the newest map; when neither move finds a way there, back the way the arm came
+The preview is one tour calculated on the scan alone (MoveJ only). The real way differs, because every photo changes the map.
+
+UNKNOWN COUNTS AS AN OBSTACLE, so the arm only goes where a photo already looked through.
+The webcam: its place comes from its calibration, and the scan hardly sees that side. So the arm keeps WEBCAM_GAP from it, one
+photo looks at it from a distance as soon as that is possible, and when a photo looks through the place where it should be, it was moved: the arm goes home.
+Checked twice: the whole arm against that map, table, wall, webcam, box, user's side and itself (auto_map.Planner), then
+robot_look.Look.way. While moving: robot state, force, camera. When the camera sees something new on the way, the arm stops and takes
+a photo of it: what is there now goes into the map, and the arm goes on around it, ALSO WHEN THE THING MOVES.
+People are in almost every photo (people.py finds them): obstacles until the next photo, then forgotten; the arm waits when they block
+every way. Someone who is not recognised is a new thing, cleared as soon as a photo looks through its place.
 NOT SAFE AGAINST: people and things that come from where the wrist camera does not look, thin cables, glass.
 
-Needs the arm at home. The plan is <scan>/mosaic/fine/shots.json, the photos go to scans/<time>_extra/snaps/ and stay on this PC:
-nothing is blacked out in them, so they may show people.
+Needs the arm at home and a table scan of the last 20 min. The photos go to scans/<time>_extra/snaps/ and stay on this PC: nothing is
+blacked out in them, so they show people. The preview is <scan>/mosaic/fine/shots.json, the way being driven live.json.
 """
 import argparse
 import heapq
@@ -31,8 +36,13 @@ from pathlib import Path
 
 import cv2
 import numpy as np
+from scipy.ndimage import distance_transform_edt, label
+from scipy.sparse import csr_matrix
+from scipy.sparse.csgraph import dijkstra
+from scipy.spatial.transform import Rotation
 
 import auto_map as am
+import people
 
 SHOTS, LEAST = 10, 0.02              # most photos; a photo must show at least this share of the empty places
 SHARE = 0.7                          # how much of a place one photo is counted to settle
@@ -42,6 +52,12 @@ TURN = 80.0                          # deg: largest joint change in one move
 WEBCAM_GAP = 150.0                   # mm between the arm's surface and the webcam with its holder (robot_look.py: 80)
 CABLE = 80.0                         # mm: the gripper's cable hangs this far off the arm (besides the 30 that auto_map.py adds)
 STOP_TIME, PHOTO_TIME = 1.5, 2.0     # s per move and per photo besides the turning
+LINE_SPEED = 80.0                    # mm/s: fastest MoveL
+THINK = 12.0                         # s: longest calculation of the next photo while the arm stands still
+OPENS = 0.3                          # worth of looking into all unknown space, against all empty places of the picture = 1
+THING_CELLS, THING_AWAY, THING_ROUND = 6, 60.0, 140.0      # a new thing: so many cells, so far from known things (mm); doubt so far around it (mm)
+STOPS = 10                           # so many times stopped by something new: home (people walk by all the time)
+WAIT, WAITS = 3.0, 5                 # people in the way: s until the next look, and how often
 
 
 class Planner(am.Planner):
@@ -75,11 +91,12 @@ class Views:
         x, y, z = planner.webcam
         web = np.array([[x + r * np.cos(a), y + r * np.sin(a), h] for r in (0, 90, 180) for a in np.arange(0, 6.2, 0.8) for h in np.arange(60, z + 60, 60)])
         self.web = np.r_[np.zeros(len(self.goal), bool), np.ones(len(web), bool)]
+        self.cam = np.r_[np.zeros(len(self.goal), bool), np.linalg.norm(web - planner.webcam, axis=1) < 70]      # the webcam itself
         self.goal, self.side = np.r_[self.goal, web], np.r_[self.side, np.zeros(web.shape)]
         self.weight = np.r_[self.weight, np.zeros(len(web))]     # only for the first photo
 
-    def shows(self, Q):
-        """(positions, places) 0..1"""
+    def shows(self, Q, hidden=True):
+        """(positions, places) 0..1. hidden False: as if nothing were in front."""
         c, K = self.p.c, self.K
         _, T = self.p.arm.frames(Q)
         T = T @ self.p.arm.X
@@ -95,9 +112,10 @@ class Views:
             i = i[m]
             if not len(i):
                 continue
-            ray = self.goal[i] - C[:3, 3]
-            t = np.linspace(0.05, 1, 28)[None] * np.maximum(0.1, 1 - 120 / far[i])[:, None]        # not the last bit: its distance is a guess
-            i = i[~(c.look(c.state, C[:3, 3] + ray[:, None] * t[..., None], am.FREE) > 0).any(1)]
+            if hidden:
+                ray = self.goal[i] - C[:3, 3]
+                t = np.linspace(0.05, 1, 28)[None] * np.maximum(0.1, 1 - 120 / far[i])[:, None]    # not the last bit: its distance is a guess
+                i = i[~(c.look(c.state, C[:3, 3] + ray[:, None] * t[..., None], am.FREE) > 0).any(1)]
             back = (C[:3, 3] - self.goal[i]) / far[i][:, None]
             turned = np.degrees(np.arccos(np.clip((back * self.side[i]).sum(1), -1, 1)))
             out[n, i] = np.where(self.web[i], 1, np.clip(1.4 - turned / 75, 0.2, 1)) * np.clip(1.4 - far[i] / 2000, 0.5, 1)
@@ -271,6 +289,74 @@ def tour(planner, views, start, known, jvel=10.0, seed=1, check=None, tell=print
     return steps, shots, sec, float(1 - left.sum())
 
 
+def line(arm, a, b, step=(10.0, 2.0)):
+    """Joint positions along the straight line of the hand from a to b (MoveL), or None: too long, or b is reached with another arm shape."""
+    a, b = np.asarray(a, float), np.asarray(b, float)
+    A, B = arm.frames([a, b])[1]
+    turn = Rotation.from_matrix(A[:3, :3].T @ B[:3, :3]).as_rotvec()
+    n = int(np.ceil(max(np.linalg.norm(B[:3, 3] - A[:3, 3]) / step[0], np.degrees(np.linalg.norm(turn)) / step[1], 1)))
+    if n > 80 or np.degrees(np.linalg.norm(turn)) > 90:
+        return None
+    q, out = a, [a]
+    for f in np.linspace(0, 1, n + 1)[1:]:
+        p, R, old = A[:3, 3] + (B[:3, 3] - A[:3, 3]) * f, A[:3, :3] @ Rotation.from_rotvec(turn * f).as_matrix(), q
+        for _ in range(6):
+            T = arm.frames(np.r_[[q], q + np.eye(6) * 0.05])[1]
+            gap = lambda M: np.r_[(M[:3, 3] - p) / 5, Rotation.from_matrix(R.T @ M[:3, :3]).as_rotvec() * 57.3]      # 5 mm weigh as much as 1 deg
+            e = gap(T[0])
+            if np.abs(e).max() < 0.02:
+                break
+            J = np.stack([(gap(M) - e) / 0.05 for M in T[1:]], 1)
+            q = q - np.linalg.lstsq(J, e, rcond=None)[0].clip(-10, 10)
+        else:
+            return None
+        if np.abs(q - old).max() > 6:                             # near a singular place: a joint would race
+            return None
+        out.append(q)
+    return np.array(out) if np.abs(q - b).max() < 1 else None
+
+
+def spread(Q, have, n):
+    """n of Q far from each other and from what is there."""
+    out, gap = [], np.abs(Q[:, None] - have[None]).max(2).min(1) if len(Q) else np.zeros(0)
+    for _ in range(min(n, len(Q))):
+        k = int(np.argmax(gap))
+        out.append(Q[k])
+        gap = np.minimum(gap, np.abs(Q - Q[k]).max(1))
+    return np.array(out).reshape(-1, 6)
+
+
+class Pool:
+    """Arm positions that keep all fixed limits. Which of them are free on the newest map is only a look into the cells."""
+
+    def __init__(self, planner, Q, views):
+        self.p = planner
+        self.Q, self.at, self.mine = np.zeros((0, 6)), np.zeros((0, 0), np.int32), np.zeros((0, 0), bool)
+        self.G, self.used = np.zeros((0, len(views.goal)), np.float32), np.zeros(0, bool)
+        self.add(Q, views)
+
+    def add(self, Q, views):
+        """-> their numbers in the pool"""
+        first = len(self.Q)
+        for q in np.array_split(Q, max(1, len(Q) // 1500)):
+            q = q[np.min([v for k, v in self.p.free(q).items() if k not in ("obstacle", "unknown")], 0) >= 0]
+            if not len(q):
+                continue
+            P, R, part, _ = self.p.arm.spheres(q)
+            i, ok = self.p.c.index(P)
+            at = np.where(ok, np.ravel_multi_index(np.moveaxis(np.where(ok[..., None], i, 0), -1, 0), self.p.c.n), -1).astype(np.int32)
+            mine = (part == 0) & (np.linalg.norm(P - np.array([0, 0, 135.0]), axis=2) < am.SHOULDER)
+            old = len(self.Q) > 0
+            self.Q, self.at, self.mine = np.r_[self.Q, q], np.r_[self.at, at] if old else at, np.r_[self.mine, mine] if old else mine
+            self.G, self.used, self.R = np.r_[self.G, views.shows(q, False)], np.r_[self.used, np.zeros(len(q), bool)], R
+        return np.arange(first, len(self.Q))
+
+    def open(self):
+        """The same rule as auto_map.Planner.free for obstacle and unknown."""
+        room = lambda field, gap: (np.where(self.mine, 999.0, np.where(self.at < 0, 0.0, field.ravel()[self.at]) - self.R).min(1) >= gap)
+        return room(self.p.c.to_solid, am.GAP_SOLID) & room(self.p.c.to_unknown, am.GAP_UNKNOWN)
+
+
 class Run(am.Run):
     def __init__(self, args):
         super().__init__(args)
@@ -278,7 +364,7 @@ class Run(am.Run):
         lim["webcam_gap"] = WEBCAM_GAP
         look.box = True                                          # the rules beside the table always hold here
         self.plan = Planner(self.cells, self.arm, look.webcam, self.K, self.mask.shape[::-1])
-        self.scan = []
+        self.scan, self.helper, self.crowd = [], None, None
         for line in (args.session / "sweep_events.jsonl").read_text().splitlines():
             e = json.loads(line)
             if e.get("event") == "arrived" and e.get("posj") and "user" not in str(e.get("label")):
@@ -287,8 +373,10 @@ class Run(am.Run):
             for s in sorted((d / "snaps").iterdir()):
                 p, f = json.loads((s / "pose.json").read_text()), json.loads((s / "frames.json").read_text())
                 self.cells.add(cv2.imread(str(s / "depth_aligned.png"), cv2.IMREAD_UNCHANGED), np.array(f["color"]["camera_info"]["k"]).reshape(3, 3),
-                               self.ss.pose_matrix(p["posx_arrived"]) @ look.X, self.mask, None, self.body(p["joints_deg"]))
+                               self.ss.pose_matrix(p["posx_arrived"]) @ look.X, self.mask, None, self.body(p["joints_deg"]), people.read(s))
                 self.scan.append(p["joints_deg"])
+        self.cells.forget()
+        self.cells.fresh()
         self.start = np.array(self.rl.REST, float)
         self.at_home()
 
@@ -298,6 +386,10 @@ class Run(am.Run):
         P, R, part, _ = self.arm.spheres([q])
         foot = np.array([[0, 0, z] for z in np.arange(0, 400, 40.0)])
         return np.r_[P[0], foot], np.r_[R + np.where(part == 2, 0, CABLE), np.full(len(foot), 160.0)]
+
+    def people(self, photo):
+        self.crowd = self.helper(photo, Path(photo).with_name("eyetrack_people.png")) if self.helper else None
+        return self.crowd
 
     def at_home(self):
         if np.abs(np.array(self.robot.posj()) - self.start).max() > 1.0:
@@ -338,6 +430,8 @@ class Run(am.Run):
         d.mkdir(parents=True)
         cv2.imwrite(str(d / "color.png"), cv2.imread(s["picture"]))
         shutil.copy(s["depth"], d / "depth_aligned.png")
+        if self.crowd is not None:
+            cv2.imwrite(str(d / "people.png"), self.crowd.astype(np.uint8) * 255)
         now = time.time_ns()
         pose = self.ss.matrix_pose(np.array(s["T_base_camera"]) @ np.linalg.inv(self.look.X))
         (d / "pose.json").write_text(json.dumps(dict(k=n, label=f"fill {n}", body=[x.tolist() for x in self.body(self.robot.posj())], still=True, posx_arrived=[float(v) for v in pose], joints_deg=list(map(float, self.robot.posj())))))
@@ -354,20 +448,275 @@ class Run(am.Run):
         there = d[int(v - r):int(v + r) + 1, int(u - r):int(u + r) + 1]
         return bool((there > q[2] + 100).mean() > 0.7)
 
-    def home_again(self, gone, why):
-        print(f"{why}. Going back the same way", flush=True)
-        # The arm came this way a moment ago, so what the photos added beside it since is mostly the robot itself. Not checked again
-        # against the map; all fixed limits, robot state, force and camera still stop it.
-        blocked = self.plan.blocked
-        fixed = lambda a, b, again=False: next((n for n, room in self.plan.free(am.way(a, b)).items() if n not in ("obstacle", "unknown") and room.min() < min(0, room[0] - 1)), None)
-        self.plan.blocked = fixed
-        try:
-            for h in gone[-2::-1]:
-                self.go(h, again=True)
-        finally:
-            self.plan.blocked = blocked
+    # ------------------------------------------------- photo by photo ---
+    def leg(self, a, b, kind):
+        """One move from a to b with everything needed to check and to drive it, or None. J: joint move, L: straight line of the hand."""
+        if kind == "J":
+            return dict(kind="J", path=am.way(a, b), sec=float(np.abs(np.subtract(b, a)).max()) / self.args.jvel + STOP_TIME)
+        path = line(self.arm, a, b)
+        if path is None:
+            return None
+        T = self.arm.frames(path[[0, -1]])[1]
+        far, turn = self.ss.pose_gap(self.ss.matrix_pose(T[0]), self.ss.matrix_pose(T[1]))
+        # so slow that no joint gets faster than in a joint move
+        sec = max(far / LINE_SPEED, turn / self.args.jvel, np.abs(np.diff(path, axis=0)).max() * (len(path) - 1) / self.args.jvel, 0.5)
+        return dict(kind="L", path=path, sec=sec + STOP_TIME, lin=max(far / sec, 2.0), ang=max(turn / sec, 1.0))
 
-    def drive(self, plan):
+    def free_leg(self, a, b):
+        """MoveJ when its way is free, else MoveL when that is free, else None."""
+        for kind in "JL":
+            leg = self.leg(a, b, kind)
+            if leg is None or self.plan.clear(leg["path"]):
+                continue
+            # the second opinion, with the controller's own kinematics
+            some = leg["path"][[0, -1]] if kind == "J" else leg["path"][np.unique(np.r_[0:len(leg["path"]):6, len(leg["path"]) - 1])]
+            if not any(self.look.way(list(map(float, p)), list(map(float, q)), 200.0) for p, q in zip(some, some[1:])):
+                return leg
+        return None
+
+    def road(self, here, goals, worth, end):
+        """Best of the goals for its time and the free legs to it: (index, legs), or None. worth None: all the same (way home)."""
+        p, open_ = self.pool, self.pool.open()
+        some = p.Q[open_][self.rng.permutation(int(open_.sum()))[:2500]]
+        old = np.array([l["path"][0] for l in self.gone] + [self.start])
+        N = np.r_[[here], goals, old, spread(some, np.r_[[here], goals[:5], old], 220)]
+        D = np.abs(N[:, None] - N[None]).max(2)
+        near = np.argsort(np.argsort(D, 1), 1) <= 14
+        t = np.where((near | near.T) & (D <= TURN), D / self.args.jvel + STOP_TIME, 0)
+        g = np.arange(1, len(goals) + 1)
+        t[0, g] = t[g, 0] = np.where(D[0, g] <= TURN, D[0, g] / self.args.jvel + STOP_TIME, 0)
+        np.fill_diagonal(t, 0)
+        legs = {}
+        while time.time() < end:
+            far, last = dijkstra(csr_matrix(t), directed=False, indices=0, return_predecessors=True)
+            use = np.where(np.isfinite(far[g]), 1 / (far[g] + 1) if worth is None else worth / (far[g] + PHOTO_TIME + 5), 0)
+            k = int(np.argmax(use))
+            if use[k] <= 0:
+                return None
+            nodes = [int(g[k])]
+            while nodes[-1] != 0:
+                nodes.append(int(last[nodes[-1]]))
+            nodes = nodes[::-1]
+            for a, b in zip(nodes, nodes[1:]):
+                if (a, b) not in legs:
+                    legs[a, b] = self.free_leg(N[a], N[b])
+                    t[a, b] = t[b, a] = legs[a, b]["sec"] if legs[a, b] else 0
+                    if legs[a, b] is None:
+                        break
+                    if legs[a, b]["kind"] == "L":        # slower than thought: is another way better now?
+                        break
+            if all(legs.get(e) for e in zip(nodes, nodes[1:])):
+                return k, [legs[e] for e in zip(nodes, nodes[1:])]
+        return None
+
+    def next_view(self, first):
+        """(joints, legs) of the photo that shows most for its time on the newest map, or None. first: it must show the webcam."""
+        v, p, end = self.views, self.pool, time.time() + (4.0 if first else THINK)
+        here = np.array(self.robot.posj())
+        k = np.flatnonzero(p.open() & ~p.used)
+        rate = (lambda G: G[:, v.web].mean(1) * (G[:, v.cam] > 0).all(1)) if first else (lambda G: G @ self.left)
+        k = k[np.argsort(-rate(p.G[k]))[:200]]           # what they would show if nothing were in front
+        if not len(k):
+            return None
+        S = v.shows(p.Q[k])
+        best = k[np.argsort(-rate(S))[:20]]
+        k = np.r_[k, p.add(np.clip(np.repeat(p.Q[best], 15, 0) + self.rng.normal(0, 1, (len(best) * 15, 6)) * [8, 6, 8, 12, 10, 15], RANGE[:, 0], RANGE[:, 1]), v)]
+        k = k[p.open()[k]]
+        worth = rate(v.shows(p.Q[k]))
+        if not first:                                     # a little for unknown space: it opens ways to places that are closed now
+            c = self.cells
+            worth = worth + OPENS * self.plan.gain(p.Q[k]) / max(1, int(((c.state == am.UNKNOWN) & c.want).sum()))
+        good = worth >= (0.5 if first else LEAST)
+        k, worth = k[good], worth[good]
+        pick = []
+        for i in np.argsort(-worth):
+            if all(np.abs(p.Q[k[i]] - p.Q[k[j]]).max() > 5 for j in pick):
+                pick.append(i)
+            if len(pick) == 40:
+                break
+        if not pick:
+            return None
+        got = self.road(here, p.Q[k[pick]], worth[pick], end)
+        return got and (p.Q[k[pick[got[0]]]], got[1])
+
+    def drive_leg(self, leg):
+        """True: arrived. False: the camera saw something new on the way, the arm stands still."""
+        now, q = np.array(self.robot.posj()), leg["path"][-1]
+        fresh = time.time() + 3.0                         # the calculation took a while: camera pictures from before it are waiting
+        while time.time() < fresh and ((d := self.look.last.get("d")) is None or time.time() - d.header.stamp.sec - d.header.stamp.nanosec / 1e9 > 0.4):
+            self.rclpy.spin_once(self.robot.node, timeout_sec=0.05)
+        if np.abs(now - leg["path"][0]).max() > 1.0:
+            raise self.ss.Stop("way not free: the arm is not where this way starts")
+        bad = leg.get("rule", self.plan.clear)(leg["path"])
+        if bad:
+            raise self.ss.Stop("way not free: " + bad)
+        pose = self.robot.fkin(list(map(float, q)))
+        if max(self.ss.pose_gap(self.ss.matrix_pose(self.arm.frames([q])[1][0]), pose)) > 3:      # mm and deg
+            raise self.ss.Stop("the controller and the arm model disagree about the target")
+        self.robot.untouched()
+        self.robot.check_ready(0.1)
+        self.saw = None
+        watch = self.watch(self.plan.around(leg["path"][np.unique(np.r_[0:len(leg["path"]):2, len(leg["path"]) - 1])]))
+        try:
+            if leg["kind"] == "J":
+                self.robot.move(pose, 20.0, 10.0, joints=list(map(float, q)), jvel=self.args.jvel, watch=watch)
+            else:
+                self.robot.move(pose, leg["lin"], leg["ang"], watch=watch)
+        except self.ss.Stop:
+            if self.saw is None:
+                raise
+            bad = self.halt()
+            if bad:
+                raise self.ss.Stop(bad)
+            self.robot.check_ready(1.0)                   # stands still, robot state is fine
+            self.gone.append(leg)
+            return False
+        self.gone.append(leg)
+        if np.abs(np.array(self.robot.posj()) - q).max() > 2.0:
+            raise self.ss.Stop("the arm reached the place with other joint angles than calculated")
+        return True
+
+    def home(self, why):
+        """Home on the newest map; when neither MoveJ nor MoveL finds a way, back the way the arm came."""
+        print(f"{why}. Going home", flush=True)
+        here = np.array(self.robot.posj())
+        if np.abs(here - self.start).max() <= 1.0:
+            return
+        waits = 0
+        for _ in range(STOPS):
+            got = self.road(np.array(self.robot.posj()), self.start[None], None, time.time() + THINK)
+            if not got:
+                waits += 1
+                if self.wait(waits - 1):
+                    continue
+                break
+            self.show(got[1])
+            if all(self.drive_leg(l) for l in got[1]):
+                return
+            self.snap("stop")
+        print("no free way on the map: back the way the arm came", flush=True)
+        # The arm was there a moment ago, so what the photos added beside it since is mostly the robot itself. Not checked again
+        # against the map; all fixed limits, robot state, force and camera still stop it.
+        def fixed(path):
+            return next((n for n, room in self.plan.free(path).items() if n not in ("obstacle", "unknown") and room.min() < min(0, room[0] - 1)), None)
+        for old in list(self.gone)[::-1]:
+            for left in range(STOPS - 1, -1, -1):
+                back = self.leg(self.robot.posj(), old["path"][0], old["kind"])
+                if back is None:
+                    raise self.ss.Stop("way not free: no line back")
+                if self.drive_leg(back | dict(rule=fixed)):
+                    break
+                if not left:
+                    raise self.ss.Stop("something new is in the way (seen by the camera)")
+                self.snap("stop")
+
+    def doubt(self, before, far):
+        """The photo shows a thing where the map was free: it came after the scan. Only its front was seen, so what the scan called free
+        beside, behind and under it is unknown again, except what this photo saw to be free and where the arm is and just was."""
+        c = self.cells
+        hit, free = c.last
+        new = hit & (before == am.FREE) & (far > THING_AWAY)
+        lab, n = label(new, np.ones((3, 3, 3)))
+        size = np.bincount(lab.ravel())
+        new = (size[lab] >= THING_CELLS) & (lab > 0)
+        if not new.any():
+            return False
+        near = distance_transform_edt(~new) * am.CELL < THING_ROUND
+        under = np.maximum.accumulate(near[:, :, ::-1], 2)[:, :, ::-1]
+        beside = (near | under) & ~free & (c.state == am.FREE)
+        c.state[beside] = am.UNKNOWN
+        c.state[new] = am.WEAK                            # one look through it clears it: maybe a person that was not recognised
+        self.things.append((new, beside))
+        c.carve(self.arm, [self.robot.posj()])
+        c.fresh()
+        return True
+
+    def gone_again(self):
+        """New things that the last photo looked through: what the scan said about their surroundings holds again."""
+        c, left = self.cells, []
+        hit, free = c.last
+        for new, beside in self.things:
+            if (free & new).sum() > 0.5 * new.sum() and (hit & new).sum() < 0.2 * new.sum():
+                c.state[((new & (c.state > 0)) | (beside & (c.state == am.UNKNOWN))) & ~hit] = am.FREE
+            else:
+                left.append((new, beside))
+        if len(left) < len(self.things):
+            self.things = left
+            c.fresh()
+
+    def wait(self, tries):
+        """Nothing is free while people stand there: a little later there may be. True: looked again."""
+        if self.cells.passing is None or tries >= WAITS:
+            return False
+        print("people in the way: waiting", flush=True)
+        time.sleep(WAIT)
+        self.snap("again")
+        return True
+
+    def snap(self, what):
+        """view: a photo for the picture. Others are only for the map."""
+        self.cells.forget()
+        self.cells.fresh()
+        before, far = self.cells.state.copy(), self.cells.to_solid.copy()
+        self.shoot()
+        self.gone_again()
+        if self.doubt(before, far):
+            print("something that was not there in the scan: the space around it counts as unknown again", flush=True)
+        if what == "view":
+            self.count += 1
+            self.keep_photo(self.count)
+        depth, K, T = cv2.imread(self.shot["depth"], cv2.IMREAD_UNCHANGED), np.array(self.shot["K"]).reshape(3, 3), np.array(self.shot["T_base_camera"])
+        q = (self.views.goal - T[:3, 3]) @ T[:3, :3]
+        with np.errstate(divide="ignore", invalid="ignore"):
+            u, v = q[:, 0] / q[:, 2] * K[0, 0] + K[0, 2], q[:, 1] / q[:, 2] * K[1, 1] + K[1, 2]
+        i = np.flatnonzero((q[:, 2] > 200) & (u > 5) & (u < depth.shape[1] - 5) & (v > 5) & (v < depth.shape[0] - 5))
+        i = i[~self.mask[v[i].astype(int), u[i].astype(int)]]
+        d = depth[v[i].astype(int), u[i].astype(int)].astype(float)
+        # what the photo really showed: the place itself or behind it / nothing measured / something in front
+        walk = np.zeros(len(i), bool) if self.crowd is None else self.crowd[v[i].astype(int), u[i].astype(int)]
+        self.left[i] *= np.where(walk, 0.9, np.where(d > q[i, 2] - 150, 0.15, np.where(d == 0, 0.5, 0.6)))      # people: look there again
+        self.log.append(dict(photo=self.count, what=what, t=time.time(), joints=list(map(float, self.robot.posj())), known=self.cells.known(), left=float(self.left.sum())))
+
+    def show(self, legs, view=None):
+        """For the app: way so far, what comes next."""
+        eye = lambda path: (self.arm.frames(path[np.unique(np.r_[0:len(path):4, len(path) - 1])])[1] @ self.look.X)[:, :3, 3]
+        if view is not None:
+            C = self.arm.frames([view])[1][0] @ self.look.X
+            s = self.views.shows(view[None])[0] * (self.left + 1e-6)
+            at = (s @ self.views.goal) / s.sum() if s.sum() > 0 else C[:3, 3] + 600 * C[:3, 2]
+            self.shots = self.shots[:self.count] + [dict(n=self.count + 1, joints=view.tolist(), camera=C[:3, 3].tolist(), looks_at=at.tolist())]
+        way = np.concatenate([eye(l["path"]) for l in self.gone + legs])
+        new = self.fine / "live.json.new"
+        new.write_text(json.dumps(dict(session=self.args.session.name, most=self.args.shots, done=self.count, shots=self.shots, webcam=self.look.webcam.tolist(),
+                                       webcam_free=self.lim["webcam_r"] + self.lim["webcam_gap"], line=way.round().tolist())))
+        new.replace(self.fine / "live.json")
+
+    def prepare(self, folder):
+        """Everything slow, before the countdown."""
+        import rclpy
+        with np.load(folder / "goals.npz") as f:
+            goals = {k: f[k] for k in f}
+        self.rclpy, self.fine, self.rng = rclpy, folder, np.random.default_rng(1)
+        self.views = Views(self.plan, goals, self.mask)
+        self.views.K = self.K
+        self.left = self.views.weight.copy()
+        self.gone, self.count, self.shots, self.log, self.saw, self.things = [], 0, [], [], None, []
+        self.helper = people.Helper()
+        if self.helper.p is None:
+            print("people can not be told from things: no model or no .venv-map", flush=True)
+        self.pool = Pool(self.plan, np.r_[np.array(self.scan, float).reshape(-1, 6), self.rng.uniform(RANGE[:, 0], RANGE[:, 1], (60000, 6))], self.views)
+        near = self.pool.Q[self.pool.open()][:400]
+        self.pool.add(np.clip(np.repeat(np.r_[[self.start], near], 30, 0) + self.rng.normal(0, 1, ((len(near) + 1) * 30, 6)) * [15, 10, 12, 25, 18, 25], RANGE[:, 0], RANGE[:, 1]), self.views)
+        self.first = self.next_view(True)
+        self.asks_webcam = self.first is None             # still to do: when more space is known it may be possible
+        if self.asks_webcam:
+            print("the webcam can not be seen from a safe place yet: nothing checks whether it still stands where it was calibrated", flush=True)
+            self.first = self.next_view(False)
+        if self.first is None:
+            raise self.ss.Stop("no view of the empty places can be reached safely")
+
+    def drive(self):
+        """Photo -> map -> is the way free -> next photo. Every photo is chosen, and its way calculated, on the map with all photos before it."""
         picture = self.look.picture
 
         def remember():
@@ -376,26 +725,51 @@ class Run(am.Run):
         self.look.picture = remember
         self.folder = am.SCANS / f"{datetime.now():%Y%m%d_%H%M%S}_extra"
         self.folder.mkdir()
-        (self.folder / "meta.json").write_text(json.dumps(dict(session=self.args.session.name, plan=plan["made"])))
-        gone, total = [self.start], len(plan["shots"])
-        for s in plan["steps"]:
-            q = np.array(s["joints"])
-            now = self.robot.posj()
-            bad = self.plan.blocked(now, q) or self.look.way(now, list(map(float, q)), 200.0)
-            if bad:                                              # a new photo showed something there: back the way it came
-                self.home_again(gone, f"way not free any more: {bad}")
-                raise self.ss.Stop("a photo showed something in the way. The arm went home; the photos taken so far are kept")
-            self.go(q)
-            gone.append(q)
-            if s["shot"]:
-                self.shoot()
-                self.keep_photo(s["shot"])
-                print(f"[{s['shot']}/{total}] photo taken", flush=True)
-                if plan["shots"][s["shot"] - 1]["webcam"] and self.webcam_gone():
-                    self.home_again(gone, "the webcam is not where it was calibrated")
-                    raise self.ss.Stop("the webcam is not where it was calibrated. The arm went home")
+        (self.folder / "meta.json").write_text(json.dumps(dict(session=self.args.session.name)))
+        t0, stops, waits, why, job, trouble = time.time(), 0, 0, "all photos taken", self.first, None
+        try:
+            while self.count < self.args.shots:
+                if time.time() - t0 > self.args.minutes * 60:
+                    why = "time is up"
+                    break
+                if job is None:
+                    think = time.time()
+                    job = self.next_view(True) if self.asks_webcam else None
+                    self.asks_webcam &= job is None
+                    job = job or self.next_view(False)
+                    print(f"next view calculated in {time.time() - think:.1f} s", flush=True)
+                if job is None and self.wait(waits):
+                    waits += 1
+                    continue
+                if job is None:
+                    why = "nothing more can be seen safely: neither MoveJ nor MoveL finds a free way to a useful place"
+                    break
+                q, legs = job
+                job, waits = None, 0
+                self.show(legs, q)
+                print(f"to photo {self.count + 1}: " + " ".join("Move" + l["kind"] for l in legs), flush=True)
+                if not all(self.drive_leg(l) for l in legs):      # all() stops at the first False
+                    stops += 1
+                    print("the camera saw something new: the arm stopped, one more photo and another way", flush=True)
+                    self.snap("stop")                     # also when the thing moved meanwhile: go on with what is there now (user, 2026-12-30)
+                    self.show([])
+                    if stops >= STOPS:
+                        why = trouble = "new things were in the way too often"
+                        break
+                    continue
+                self.pool.used |= np.abs(self.pool.Q - q).max(1) < 4
+                self.snap("view")
+                print(f"[{self.count}/{self.args.shots}] photo taken, {1 - self.left.sum():.0%} of the empty places looked at", flush=True)
+                if self.webcam_gone():
+                    why = trouble = "the webcam is not where it was calibrated"
+                    break
+            self.home(why)
+        finally:
+            (self.folder / "log.json").write_text(json.dumps(dict(photos=self.log, legs=[l["kind"] for l in self.gone]), default=float))
         self.at_home()
-        print(f"done: {total} photos in {self.folder}", flush=True)
+        if trouble:
+            raise self.ss.Stop(trouble + ". The arm went home; the photos taken so far are kept")
+        print(f"done: {self.count} photos in {self.folder}, {time.time() - t0:.0f} s, " + ", ".join(f"Move{k} {sum(l['kind'] == k for l in self.gone)}" for k in "JL"), flush=True)
 
 
 def extras(session):
@@ -405,9 +779,11 @@ def extras(session):
 
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    ap.add_argument("--go", action="store_true", help="drive the calculated tour (default: only calculate)")
+    ap.add_argument("--go", action="store_true", help="drive, photo by photo (default: only calculate a preview)")
     ap.add_argument("--jvel", type=float, default=10.0, help="joint speed (deg/s), at most 15")
-    ap.add_argument("--max-age", type=float, default=20.0, help="--go: oldest table scan and oldest plan (min)")
+    ap.add_argument("--shots", type=int, default=SHOTS, help="--go: most photos")
+    ap.add_argument("--minutes", type=float, default=8.0, help="--go: no new photo after this time")
+    ap.add_argument("--max-age", type=float, default=20.0, help="--go: oldest table scan (min)")
     ap.add_argument("--countdown", type=int, default=5, help="--go: seconds before the first move")
     args = ap.parse_args()
     if not 0 < args.jvel <= 15:
@@ -424,22 +800,17 @@ def main():
         folder = args.session / "mosaic" / "fine"
         if not (folder / "goals.npz").is_file():
             raise Stop("no precise map of the newest scan: make it first")
-        plan = None
-        if args.go:
-            plan = json.loads((folder / "shots.json").read_text()) if (folder / "shots.json").is_file() else {}
-            if plan.get("session") != args.session.name or time.time() - plan["made"] > args.max_age * 60 or plan["rounds"] != len(extras(args.session)):
-                raise Stop("the plan is old: calculate again")
-            args.jvel = plan["jvel"]
         rclpy.init(signal_handler_options=SignalHandlerOptions.NO)
         run = Run(args)
         if not args.go:
             run.calculate(folder)
             return 0
+        run.prepare(folder)
         for k in range(args.countdown, 0, -1):
             print(f"moving in {k} s", flush=True)
             time.sleep(1)
         run.at_home()
-        run.drive(plan)
+        run.drive()
         return 0
     except (Exception, KeyboardInterrupt) as e:                  # whatever it is: first stop the arm, then everything else
         signal.signal(signal.SIGINT, signal.SIG_IGN)
@@ -449,6 +820,9 @@ def main():
             import traceback
             traceback.print_exc()
         return 1
+    finally:
+        if run and run.helper:
+            run.helper.close()
 
 
 if __name__ == "__main__":

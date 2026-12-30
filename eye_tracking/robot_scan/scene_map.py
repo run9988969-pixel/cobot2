@@ -60,6 +60,8 @@ def photo_view(p, X):
 def photo_cloud(p, X, mask, step=2):
     z = p["depth"].astype(np.float32)
     ok = (z > 280) & (z < 2600) & ~mask & (cv2.morphologyEx(z, cv2.MORPH_GRADIENT, np.ones((5, 5))) < 0.04 * z + 15)
+    if p.get("people") is not None:
+        ok &= ~p["people"]
     v, u = np.mgrid[0:z.shape[0]:step, 0:z.shape[1]:step]
     m = ok[::step, ::step]
     u, v = u[m], v[m]
@@ -217,7 +219,7 @@ def make(session, more=(), out=None, base=None, points=None):
         found = find_box(c)
     if found:
         top, xy = found
-        M, ok = photo_view(p, X), (~mask).astype(np.uint8) * 255
+        M, ok = photo_view(p, X), (~mask if p.get("people") is None else ~mask & ~p["people"]).astype(np.uint8) * 255
         def lay(corners, inset):
             uv = project(M, corners)[0]
             area = np.zeros(ok.shape, np.uint8)

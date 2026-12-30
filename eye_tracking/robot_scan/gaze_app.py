@@ -582,10 +582,10 @@ class App(QtWidgets.QMainWindow):
             m.addAction(f"정밀 맵 만들기      {words}", self.make_fine).setEnabled(idle and not state)
         can = bool(table and (table / "mosaic/fine/goals.npz").exists())
         bag = bool(table and any((table / "bag").glob("*.mcap")))
-        m.addAction(f"빈 곳 찍을 각도·경로 계산      {'약 20초' if can else '정밀 맵도 함께 만듦, 약 1분'}", self.plan_photos).setEnabled(idle and (can or bag) and not self.finer)
+        m.addAction(f"빈 곳 찍을 각도·경로 미리 보기      {'약 20초' if can else '정밀 맵도 함께 만듦, 약 1분'}", self.plan_photos).setEnabled(idle and (can or bag) and not self.finer)
         ready = can and (cu.read_json(table / "mosaic/fine/shots.json") or {}).get("shots")
         old = f", 테이블 촬영을 다시 해야 함 ({scan_age(table):.0f}분 지남)" if ready and scan_age(table) > OLD else ""
-        m.addAction(f"로봇으로 빈 곳 촬영      {f'사진 {len(ready)}장{old}' if ready else '각도 계산을 먼저'}", self.show_plan).setEnabled(bool(idle and ready and not self.finer))
+        m.addAction(f"로봇으로 빈 곳 촬영      {f'예상 {len(ready)}장{old}' if ready else '각도 계산을 먼저'}", self.show_plan).setEnabled(bool(idle and ready and not self.finer))
         a = m.addAction("정밀 맵으로 보기", self.switch_fine)
         a.setCheckable(True)
         a.setChecked(self.scene.fine)
@@ -741,13 +741,15 @@ class App(QtWidgets.QMainWindow):
             return
         self.scene.plan = p
         self.show_scene()
-        self.fine_note(f"빈 곳 촬영 계획: 사진 {len(p['shots'])}장, 약 {cu.clock(p['seconds'])}")
+        self.fine_note(f"빈 곳 촬영 예상: 사진 {len(p['shots'])}장, 약 {cu.clock(p['seconds'])}")
         d = QtWidgets.QDialog(self)
         d.setWindowTitle("로봇으로 빈 곳 촬영")
         d.setStyleSheet(cu.STYLE)
         lay = QtWidgets.QVBoxLayout(d)
-        lay.addWidget(QtWidgets.QLabel(f"사진 {len(p['shots'])}장, 이동 {len(p['steps'])}번, 약 {cu.clock(p['seconds'])}. 홈에서 출발해 홈으로 돌아옵니다.\n"
-                                       "번호와 선은 뒤의 그림에 있습니다. 빨간 원 안(웹캠 둘레)으로는 가지 않습니다.\n"
+        lay.addWidget(QtWidgets.QLabel(f"예상: 사진 {len(p['shots'])}장, 약 {cu.clock(p['seconds'])}. 홈에서 출발해 홈으로 돌아옵니다.\n"
+                                       "실제로는 한 장 찍을 때마다 맵에 넣고, 장애물을 피해 다음 자세와 길을 새로 정합니다.\n"
+                                       "그래서 아래 각도와 뒤의 그림은 예상이고, 순서와 자세가 달라집니다. 갈 길이 없으면 홈으로 갑니다.\n"
+                                       "빨간 원 안(웹캠 둘레)으로는 가지 않습니다.\n"
                                        + ("1번 사진으로 웹캠이 제자리에 있는지 먼저 확인합니다." if any(s["webcam"] for s in p["shots"]) else
                                           "주의: 안전한 자세에서 웹캠이 보이지 않아, 제자리에 있는지 확인하지 못합니다.")))
         t = QtWidgets.QTableWidget(len(p["shots"]), 6)
@@ -769,7 +771,7 @@ class App(QtWidgets.QMainWindow):
         if old > OLD:
             boxes = []
             warn = QtWidgets.QLabel(f"지금은 로봇이 출발할 수 없습니다. 테이블을 촬영한 지 {old:.0f}분이 지났습니다.\n그 사이 물건이 옮겨졌으면 부딪힐 수 있어서, {OLD:.0f}분 안에 촬영한 것만 씁니다.\n"
-                                    "순서: 테이블 촬영 → 빈 곳 찍을 각도·경로 계산 → 로봇 시작")
+                                    "순서: 테이블 촬영 → 빈 곳 찍을 각도·경로 미리 보기 → 로봇 시작")
             warn.setStyleSheet("background:#fde7e9; color:#9c1c26; border-radius:8px; padding:10px; font-weight:700;")
             lay.addWidget(warn)
         for b in boxes:
@@ -807,13 +809,23 @@ class App(QtWidgets.QMainWindow):
             return
         if t.startswith("moving in"):
             words = f"{t.split()[2]}초 뒤 로봇이 움직입니다. 비상정지를 잡으세요"
+        elif t.startswith("to photo"):
+            table = newest_scene()[0]
+            new = cu.read_json(table / "mosaic/fine/live.json") if table else None
+            s.plan = p = new or p                         # the way really driven instead of the preview
+            words = f"{t.split()[2].rstrip(':')}번 사진을 찍으러 가는 중입니다 (최대 {p.get('most', len(p['shots']))}장)"
         elif t.startswith("[") and "photo taken" in t:
             p["done"] = int(t[1:t.index("/")])
-            words = f"빈 곳 촬영 중  {p['done']}/{len(p['shots'])}" if p["done"] < len(p["shots"]) else "다 찍었습니다. 홈으로 돌아가는 중입니다"
-        elif t.startswith("way not free"):
-            words = "길에 물건이 보여 홈으로 돌아가는 중입니다"
-        elif t.startswith("the webcam is not where"):
-            words = "웹캠이 보정한 자리에 없어 홈으로 돌아가는 중입니다"
+            words = f"{p['done']}번 사진을 맵에 넣고 다음 길을 찾는 중입니다. 로봇이 곧 다시 움직입니다"
+        elif t.startswith("the camera saw something new"):
+            words = "길에 새 물건이 보여 멈췄습니다. 다시 찍어 보고 피해서 곧 다시 움직입니다"
+        elif t.startswith("people in the way"):
+            words = "길에 사람이 있어 잠깐 기다립니다. 비켜 주면 로봇이 곧 다시 움직입니다"
+        elif t.startswith("no free way on the map"):
+            words = "빈 길을 찾지 못해 왔던 길로 홈에 돌아가는 중입니다"
+        elif t.endswith("Going home"):
+            words = ("웹캠이 보정한 자리에 없어" if t.startswith("the webcam") else "길에 새 물건이 자꾸 보여" if t.startswith("new things") else "다 찍었습니다." if t.startswith("all photos") else
+                     "시간이 다 되어" if t.startswith("time") else "더 갈 수 있는 곳이 없어") + " 홈으로 돌아가는 중입니다"
         else:
             return
         s.d = dict(robot="moving", text=words + "   로봇 가까이 가지 마세요. 멈추려면 아무 키나 누르세요")

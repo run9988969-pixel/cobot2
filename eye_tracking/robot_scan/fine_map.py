@@ -8,7 +8,8 @@ FOR LOOKING ONLY, like scene_map.py. The robot does not move: everything comes f
  2. for every pixel of the screen the photo or video frame that shows this place best -> its colour
  3. where no picture fits: the points of the video
 Frames from "look user" on are not used: a person stands there. scene_map.keep() cuts the places where people sit. That is a
-rule about places, not a search for people: look at the picture before showing it to anyone else.
+rule about places. People in the photos and frames themselves are found and left out (people.py), but not every hand or leg:
+look at the picture before showing it to anyone else.
 Photos that fill_photos.py took for this scan (scans/*_extra with this scan in meta.json) are used too.
 Writes <session>/mosaic/fine/scene.png, scene.json and goals.npz (the places that are still empty, for fill_photos.py); the plain
 picture stays. Prints "progress N" for gaze_app.py.
@@ -23,6 +24,7 @@ import numpy as np
 from scipy.spatial.transform import Rotation
 
 import build_map as bm
+import people
 import scene_map as sm
 
 CELL, LEAST = 5.0, 3                     # mm; a cell needs this many measurements
@@ -46,6 +48,18 @@ class Video:
         names = {t.child_frame_id for m in b["tf"] + b["tf_static"] for t in m.transforms}
         self.tool = next(n for n in ("tool0", "link_6") if n in names)
         self.extra = [p for d in more for p in bm.load_photos(d) if p["depth"] is not None and p["color"] is not None]
+        self.crowd = {}
+        try:
+            self.find = people.Finder()
+        except Exception as e:
+            self.find = None
+            print(f"people stay in the picture: {e}", flush=True)
+        for d in (session, *more):
+            for p in self.photos if d == session else self.extra:
+                f = d / "snaps" / p["name"]
+                if p["people"] is None and self.find and f.is_dir():
+                    p["people"] = self.find(p["color"])
+                    cv2.imwrite(str(f / "people.png"), p["people"].astype(np.uint8) * 255)       # for the map of free space too
         # tool -> TCP from the photos, where both the TF and the robot's own TCP pose are known
         T = [np.linalg.inv(self.tf.T("base_link", self.tool, p["stamp"])) @ p["A"] for p in self.photos]
         self.tcp = np.eye(4)
@@ -77,6 +91,14 @@ class Video:
     def color(self, t):
         return bm.decode_color(self.b["color"][self.color_t[np.argmin(abs(self.color_t - t))]])
 
+    def people(self, t):
+        """Pixels of the video frame with people, or None."""
+        if self.find is None:
+            return None
+        if t not in self.crowd:
+            self.crowd[t] = np.packbits(self.find(self.color(t)))
+        return np.unpackbits(self.crowd[t], count=720 * 1280).reshape(720, 1280) > 0
+
     def cloud(self, t, step=2):
         """(points in the base frame, colours, distances) of one frame"""
         z, c, K = self.depth(t), self.color(t), self.Kd
@@ -89,6 +111,9 @@ class Video:
         uv = p @ self.Kc.T
         a, b = (uv[:, :2] / uv[:, 2:]).round().astype(int).T
         g = (a >= 0) & (a < c.shape[1]) & (b >= 0) & (b < c.shape[0])
+        walk = self.people(t)
+        if walk is not None:
+            g[g] &= ~walk[b[g], a[g]]
         A = self.pose(t)
         return p[g] @ A[:3, :3].T + A[:3, 3], c[b[g], a[g]], q[g]
 
@@ -176,6 +201,9 @@ def coloured(video, v, u, p, guess, tell):
             a, b = q[:, 0] / q[:, 2] * K[0, 0] + K[0, 2], q[:, 1] / q[:, 2] * K[1, 1] + K[1, 2]
         g = (q[:, 2] > 250) & (a > 12) & (a < 1268) & (b > 12) & (b < 708)
         g[g] &= ~mask[b[g].astype(int), a[g].astype(int)]
+        walk = photo["people"] if photo is not None else video.people(t)
+        if walk is not None:
+            g[g] &= ~walk[b[g].astype(int), a[g].astype(int)]
         i = np.flatnonzero(g)
         if len(i) < 500:
             continue

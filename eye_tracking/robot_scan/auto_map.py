@@ -30,6 +30,8 @@ import numpy as np
 from scipy.ndimage import distance_transform_edt, maximum_filter
 from scipy.spatial.transform import Rotation
 
+from people import read as seen_people      # masks that fine_map.py made
+
 HERE = Path(__file__).resolve().parent
 SCANS = HERE.parent / "scans"
 CELL = 20.0
@@ -116,6 +118,7 @@ class Cells:
         self.want = np.all((self.centre > WANT[0]) & (self.centre < WANT[1]), -1) & ~fixed
         self.points = np.zeros((0, 3), np.float32)
         self.colour = np.zeros((0, 3), np.uint8)
+        self.passing = None                               # cells of people in the last photo, and what was there before
         self.fresh()
 
     def fresh(self):
@@ -148,8 +151,18 @@ class Cells:
         m = self.near(P.reshape(-1, 3), np.tile(R + 40.0, len(P))) & ~self.fixed & (self.state == UNKNOWN)
         self.state[m] = FREE
 
-    def add(self, depth, K, T, mask=None, colour=None, body=None):
-        """One photo taken at rest. depth in mm (0 = nothing measured), T: camera -> base, mask: gripper, body: (P, R) of the arm."""
+    def forget(self):
+        """People of the last photo have moved on: what was known there before."""
+        if self.passing is not None:
+            m, old = self.passing
+            m = m & (self.state > 0)
+            self.state[m] = old[m]
+            self.passing = None
+
+    def add(self, depth, K, T, mask=None, colour=None, body=None, people=None):
+        """One photo taken at rest. depth in mm (0 = nothing measured), T: camera -> base, mask: gripper, body: (P, R) of the arm,
+        people: pixels with people; they are obstacles until the next photo only."""
+        self.forget()
         h, w = depth.shape
         d = depth.astype(np.float32)
         hidden = np.zeros((h, w), bool) if mask is None else mask
@@ -179,6 +192,12 @@ class Cells:
         hits = np.zeros(self.n, np.int32)
         np.add.at(hits, tuple(i[inside].T), 1)
         hit = hits >= 5
+        walk = np.zeros(self.n, bool)
+        if people is not None and people.any() and len(P):
+            still = np.zeros(self.n, np.int32)
+            m = inside & ~people[v, u]
+            np.add.at(still, tuple(i[m].T), 1)
+            walk = hit & (still < 5) & ~self.fixed & (self.state <= 0)       # what was solid before is a thing, not a person
         # --- free: every ray through the cell goes on behind it
         q = 4
         small_d = d[:h // q * q, :w // q * q].reshape(h // q, q, w // q, q).min((1, 3))          # 0 where anything is missing
@@ -199,12 +218,15 @@ class Cells:
             free[see[s]] = low[cv[s], cu[s]] > cz[see[s]] + 25
         free = free.reshape(self.n) & ~hit & ~self.fixed
         before = self.state.copy()
+        self.last = (hit & ~walk, free)                          # what this photo itself showed
         self.state[hit] = SOLID
         self.state[free & (before == SOLID)] = WEAK
         self.state[free & (before <= WEAK)] = FREE
+        if walk.any():
+            self.passing = (walk, before)
         if colour is not None and len(P):
             c = colour[v, u]
-            k = np.all((P > KEEP[0]) & (P < KEEP[1]), 1)
+            k = np.all((P > KEEP[0]) & (P < KEEP[1]), 1) & (True if people is None else ~people[v, u])
             self.paint(P[k], c[k])
         self.fresh()
         return int(((before == UNKNOWN) & (self.state != UNKNOWN) & self.want).sum())
@@ -275,7 +297,11 @@ class Planner:
     def blocked(self, a, b, again=False):
         """None when the joint move a -> b is free, else the reason. Where the arm stands now it may be a little too close
         already (GAP_START); then the way must not get worse. Never through unknown cells. again: the arm has gone this way before."""
-        F = self.free(way(a, b))
+        return self.clear(way(a, b), again)
+
+    def clear(self, path, again=False):
+        """The same for a way given as many joint positions (a straight line of the hand)."""
+        F = self.free(path)
         for name, room in F.items():
             allow = -GAP_AGAIN if again and name == "obstacle" else 0.0
             if room[0] < 0 and name != "unknown":
@@ -330,8 +356,11 @@ class Planner:
         return None
 
     def swept(self, a, b):
+        return self.around(way(a, b, 5.0))
+
+    def around(self, path):
         """Cells near the way that is still to go, for the watch while moving."""
-        P, R, _, _ = self.arm.spheres(way(a, b, 5.0))
+        P, R, _, _ = self.arm.spheres(path)
         return self.c.near(P.reshape(-1, 3), np.tile(R + WATCH, len(P)))
 
 
@@ -383,7 +412,7 @@ def seed(cells, arm, session, X):
             A = np.eye(4)
             A[:3, :3], A[:3, 3] = Rotation.from_euler("ZYZ", posx[3:6], degrees=True).as_matrix(), posx[:3]
             photos.append(dict(posx=posx, A=A, K=np.array(fj["color"]["camera_info"]["k"]).reshape(3, 3),
-                               depth=cv2.imread(str(d / "depth_aligned.png"), cv2.IMREAD_UNCHANGED), color=cv2.imread(str(d / "color.png"))))
+                               depth=cv2.imread(str(d / "depth_aligned.png"), cv2.IMREAD_UNCHANGED), color=cv2.imread(str(d / "color.png")), people=seen_people(d)))
     if len(photos) < 5:
         raise SystemExit(f"{session.name} has too few photos: take a new table scan")
     # the gripper moves with the camera: nothing or too close at the same pixels in most photos (as photo_mosaic.gripper_mask)
@@ -402,7 +431,9 @@ def seed(cells, arm, session, X):
         if np.linalg.norm(np.array(near) - p["posx"][:3]) < 5:
             P, R, _, _ = arm.spheres([at[near]])
             body = (P[0], R)
-        cells.add(p["depth"], p["K"], p["A"] @ X, mask, p["color"], body)
+        cells.add(p["depth"], p["K"], p["A"] @ X, mask, p["color"], body, p["people"])
+    cells.forget()
+    cells.fresh()
     return mask, photos[0]["K"], Q[-1]
 
 
@@ -439,6 +470,9 @@ class Run:
         P, R, _, _ = self.arm.spheres([q])
         return P[0], R
 
+    def people(self, photo):
+        return None
+
     def shoot(self):
         """Photo at rest -> map. Returns how many wanted cells became known."""
         s = self.look.picture()
@@ -448,7 +482,7 @@ class Run:
         if depth is None or depth.shape != self.mask.shape:
             raise self.ss.Stop("the camera runs at another resolution than in the table scan")
         q = self.robot.posj()
-        new = self.cells.add(depth, np.array(s["K"]).reshape(3, 3), np.array(s["T_base_camera"]), self.mask, cv2.imread(s["picture"]), self.body(q))
+        new = self.cells.add(depth, np.array(s["K"]).reshape(3, 3), np.array(s["T_base_camera"]), self.mask, cv2.imread(s["picture"]), self.body(q), self.people(s["picture"]))
         self.plan.tried(q)
         return new
 
@@ -478,6 +512,7 @@ class Run:
                 P = P[(np.linalg.norm(P[:, None] - S[None], axis=2) - R).min(1) > 40]
             last[1] = last[1] + 1 if len(P) > 12 else 0
             if last[1] >= 2:                              # two pictures in a row: no camera noise
+                self.saw = P                              # fill_photos.py looks at it again
                 raise self.ss.Stop("something new is in the way (seen by the camera)")
         return see
 
