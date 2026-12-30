@@ -10,7 +10,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 import time
-from typing import Callable, Optional, Tuple
+from typing import Callable, List, Optional, Tuple
 
 import cv2
 import numpy as np
@@ -49,6 +49,15 @@ class BaseSegmentBackend:
         is_canceled: Optional[Callable[[], bool]] = None,
     ) -> SegmentOutput:
         raise NotImplementedError
+
+    def segment_all(
+        self,
+        rgb_bgr: np.ndarray,
+        *,
+        is_canceled: Optional[Callable[[], bool]] = None,
+    ) -> List[np.ndarray]:
+        """사진 전체를 나눈 조각들 (각각 uint8 0/255, 입력과 같은 크기)."""
+        raise NotImplementedError(f"{type(self).__name__}는 전체 나누기를 지원하지 않습니다.")
 
 
 class MockSegmentBackend(BaseSegmentBackend):
@@ -90,15 +99,70 @@ class MockSegmentBackend(BaseSegmentBackend):
             message="mock segment ok",
         )
 
+    def segment_all(
+        self,
+        rgb_bgr: np.ndarray,
+        *,
+        is_canceled: Optional[Callable[[], bool]] = None,
+    ) -> List[np.ndarray]:
+        h, w = rgb_bgr.shape[:2]
+        points = ((w // 4, h // 2), (3 * w // 4, h // 2))
+        outs = [self.segment(SegmentRequest(rgb_bgr, u, v), is_canceled=is_canceled) for u, v in points]
+        return [o.mask for o in outs if o.success]
+
 
 class Sam2SegmentBackend(BaseSegmentBackend):
-    """Ultralytics SAM 2 백엔드 (`point_prompt` 단일 점 / `auto_mask_nearest` 자동 분할)."""
+    """Ultralytics SAM 2 백엔드 (`point_prompt` 단일 점 / `auto_mask_nearest` 자동 분할).
+
+    GPU를 다른 프로그램(시선 추적 등)과 나눠 쓰도록 추론할 때만 모델을 GPU에 올리고, 끝나면 CPU로 내린다.
+    """
+
+    POINTS_BATCH = 16  # 전체 나누기에서 한 번에 처리할 점 수 (기본값 64는 최대 6.5 GB, 16은 약 2 GB)
+    GPU_WAIT_S = 2.5   # GPU 메모리가 부족할 때 기다리는 최대 시간 (요청 측 remote_seg_timeout_s 4.0보다 짧게)
 
     def __init__(self, *, model_path: str = "sam2.1_s.pt", device: str = "cuda:0") -> None:
+        import torch
         from ultralytics import SAM
 
+        self._torch = torch
         self._model = SAM(str(model_path))
+        batch = self.POINTS_BATCH
+
+        class SmallBatchPredictor(self._model.task_map["segment"]["predictor"]):
+            def generate(self, im, *args, **kwargs):
+                kwargs.setdefault("points_batch_size", batch)
+                return super().generate(im, *args, **kwargs)
+
+        self._predictor_type = SmallBatchPredictor
         self._device = str(device)
+        self._share_gpu = self._device.startswith("cuda") or self._device.isdigit()
+
+    def _release_gpu(self) -> None:
+        if self._model.predictor is not None:
+            self._model.predictor.reset_image()
+        self._model.model.to("cpu")
+        self._torch.cuda.empty_cache()
+
+    def _predict(self, image: np.ndarray, is_canceled: Optional[Callable[[], bool]], **prompt):
+        prompt["predictor"] = self._predictor_type
+        if not self._share_gpu:
+            return self._model.predict(image, device=self._device, verbose=False, **prompt)
+        device = f"cuda:{self._device}" if self._device.isdigit() else self._device
+        deadline = time.monotonic() + self.GPU_WAIT_S
+        while True:
+            results = None
+            try:
+                self._model.model.to(device)
+                results = [r.cpu() for r in self._model.predict(image, device=self._device, verbose=False, **prompt)]
+            except self._torch.cuda.OutOfMemoryError:
+                pass
+            finally:
+                self._release_gpu()
+            if results is not None:
+                return results
+            if time.monotonic() > deadline or (is_canceled is not None and is_canceled()):
+                raise RuntimeError("GPU 메모리 부족: 다른 프로그램이 GPU를 사용 중입니다.")
+            time.sleep(0.25)
 
     def segment(
         self,
@@ -119,16 +183,10 @@ class Sam2SegmentBackend(BaseSegmentBackend):
         v = max(0, min(h - 1, int(req.v)))
 
         if req.mode == "auto_mask_nearest":
-            results = self._model.predict(req.rgb_bgr, device=self._device, verbose=False)
+            results = self._predict(req.rgb_bgr, is_canceled)
         else:
             # 포인트 프롬프트(클릭 1점) 기본 모드: 전체 자동 분할보다 훨씬 빠름
-            results = self._model.predict(
-                req.rgb_bgr,
-                points=[[u, v]],
-                labels=[1],
-                device=self._device,
-                verbose=False,
-            )
+            results = self._predict(req.rgb_bgr, is_canceled, points=[[u, v]], labels=[1])
 
         if not results or results[0].masks is None or len(results[0].masks.data) == 0:
             return SegmentOutput(
@@ -173,6 +231,17 @@ class Sam2SegmentBackend(BaseSegmentBackend):
             score=best_score,
             message=f"SAM 2 {req.mode} 완료",
         )
+
+    def segment_all(
+        self,
+        rgb_bgr: np.ndarray,
+        *,
+        is_canceled: Optional[Callable[[], bool]] = None,
+    ) -> List[np.ndarray]:
+        results = self._predict(rgb_bgr, is_canceled)
+        if not results or results[0].masks is None:
+            return []
+        return [(m > 0.5).astype(np.uint8) * 255 for m in results[0].masks.data.numpy()]
 
 
 class YoloeSegmentBackend(BaseSegmentBackend):

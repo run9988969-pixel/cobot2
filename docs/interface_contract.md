@@ -104,6 +104,7 @@ flowchart LR
 | :--- | :--- | :--- | :--- |
 | `ExecuteTask.action` | `/cobot2/execute_task` | `task_executor_node` | 7개 태스크(`HANDOVER`, `PLACE_AT`, `PLACE_ON_OBJECT`, `TIDY`, `RETURN_LOOKOUT`, `PRESS`, `PUSH_SLIDE`) 실행 |
 | `ManualMove.action` | `/cobot2/manual_move` | `task_executor_node` | `jog`, `move_pose`, `move_above_point`, `move_joints`, `jog_joint`, `move_gripper`, `lookout` 수동 제어 |
+| `SegmentAll.action` | `/cobot2/segment_all` | `segment_action_server_node` | 스냅샷 한 장의 물체 후보 마스크 전체 반환 (시선 대상 선택용, 거르기·순위는 요청자 책임) |
 | `SegmentAtPixel.action` | `/cobot2/segment_at_pixel` | `segment_action_server_node` | 단발성 원격 세그멘테이션 (스냅샷 우선, Goal ID 1:1 정합, `Cancel`·단계별 `Feedback` 지원) |
 
 ### 3.4 `SegmentAtPixel.action` 계약 설계 근거 (스냅샷 우선)
@@ -140,6 +141,16 @@ float32 elapsed_s
 
 - **향후 확장 관계**: Stage B/C(시선 추종·음성 스트리밍)에서는 위 단발성 계약을 유지하고, 실시간 상시 관찰이 필요한 경우에만 경량 모델(`YOLOE` 등) 기반 **연속 스트림 캐시 조회**(`/seg/detections_3d` `header.stamp` 신선도 기반)를 별도 경로로 추가합니다.
 - **레거시 `auto` 토픽-RPC 경계**: `mode == "remote_seg"`(또는 노드 파라미터 `perception_mode=remote_seg`)는 정식 `SegmentAtPixel.action`만 사용합니다. 기존 `/seg/target_uv` 자동 포워딩은 `perception_mode=auto` 하위 호환용으로만 남아 있으며 팀 마이그레이션 완료 후 제거 대상입니다.
+
+### 3.5 `SegmentAll.action` 계약 (사진 속 물체 후보 전체)
+시선으로 고른 곳의 물체를 번호로 되물을 때는 한 점의 물체 하나가 아니라 **사진 속 후보 전체**가 필요합니다. 요청자마다 SAM 2를 따로 띄우면 GPU 메모리가 부족하므로 `segment_action_server_node` 한 곳에서 함께 처리합니다.
+
+- **입력은 RGB 스냅샷 필수**: `rgb.data`가 비어 있으면 최신 프레임으로 대신하지 않고 `NO_FRAME`으로 거절합니다.
+- **서버는 나누기만 담당**: 크기·깊이로 거르기, 시선과 가까운 순서, 번호는 요청자가 정합니다. 마스크 순서에는 의미가 없습니다.
+- **마스크는 PNG**: 조각이 수십 개라 무압축 대신 `CompressedImage`(mono8, `255`=조각)로 보냅니다. 크기는 입력 `rgb`와 같습니다.
+- **추론은 `SegmentAtPixel`과 같은 락으로 차례대로** 처리합니다. 기다리는 중과 추론 전후에 `Cancel`을 확인하며, SAM 2가 계산 중일 때는 그 계산이 끝난 뒤 `CANCELED`로 끝납니다.
+- **백엔드**: `sam2`, `mock`이 지원하며 `yoloe`는 `BACKEND_ERROR`를 돌려줍니다.
+- **SAM 2의 GPU 사용**: 추론할 때만 모델을 GPU에 올리고 끝나면 내려, 같은 GPU를 쓰는 시선 추적과 나눠 씁니다. 메모리가 부족하면 최대 `2.5 s` 기다린 뒤 `BACKEND_ERROR`로 끝납니다.
 
 ---
 

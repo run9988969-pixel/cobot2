@@ -293,3 +293,21 @@
   3. **표준 인터페이스 계약**: 통과 — 신규 JSON 토픽 없이 기존 `ManualMove(command_type="move_joints" | "move_pose" | "lookout")` 재사용.
   4. **패키지·디렉터리 구조**: 통과 — 사용자 저장 티칭 포즈는 XDG 설정 경로에 분리해 저장소 작업 트리 비오염.
   5. **신규 기술 부채 (`Zero-New-Debt`)**: `0`건. *(이식성 검사 통과.)*
+
+### `SegmentAll.action` — 사진 속 물체 후보 전체 나누기 (`cobot2_msgs`, `cobot2_perception`, `2026-12-30`)
+- **배경**: 시선 대상 확인(번호로 되묻기)에 필요한 SAM 2 전체 분할을 시선 프로그램이 따로 띄우면 8 GB GPU에서 메모리가 부족해, `segment_action_server_node` 한 곳에서 함께 처리.
+- **구현 내용**:
+  - `cobot2_msgs/action/SegmentAll.action` 추가, 규약서 3.3·3.5절 동시 반영.
+  - `segment_action_server_node`: `/cobot2/segment_all`(파라미터 `all_action_name`) 추가. `SegmentAtPixel`과 추론 락 공유, 취소·단계별 `Feedback` 지원.
+  - `segment_backends.py`: `segment_all()` 추가(`sam2`, `mock`). SAM 2는 추론할 때만 GPU에 올리고 `points_batch_size=16`으로 줄여 같은 GPU를 시선 추적과 나눠 씀. 이 변경은 기존 `SegmentAtPixel`의 `sam2` 백엔드에도 적용됨.
+- **검증 결과**:
+  - `tests/test_segment_all.py` `4 passed` (마스크 형식, `NO_FRAME`, 깨진 영상, 추론 중·대기 중 취소, 취소 후 재요청).
+  - 실제 `SAM 2`(`sam2.1_b`, RTX 4060 8 GB, 단일 PC 격리 도메인), D435i `1280×720` 사진 1장: 전체 `25`조각 첫 요청 `6.2 s`, 이후 `3.0 s`. 한 점 요청 `0.27~0.35 s`.
+  - 기존 시험 중 `2`건은 이 변경과 무관하게 실패: `test_ros2_combined_mock_e2e_and_mcap_roundtrip`(이전 `main` `b210e77`에서도 실패), `test_live_segment_action_and_grasp_estimator_integration`(pip OpenCV `4.11`에서 `grasp_overlay.py`의 읽기 전용 배열 오류, 시스템 OpenCV `4.6`에서는 통과).
+  - 미검증: 실제 로봇과 연결한 새 서버, 2PC 전송 시간.
+- **5대 항목 점검 결과**:
+  1. **계층 분리**: 통과 — `segment_backends.py`는 `rclpy` 비의존 유지(정적 검사 통과).
+  2. **프로세스·제어권 경계**: 통과 — 기존 노드에 Action만 추가, 로봇 이동 명령 없음, 하드코딩 경로·셸 호출 `0`건.
+  3. **표준 인터페이스 계약**: 통과 — 팀 합의 후 `cobot2_msgs`와 규약서에 정의, JSON 토픽 추가 `0`건.
+  4. **패키지·디렉터리 구조**: 통과 — `CMakeLists.txt` 동기화, 모델 파일·산출물 미포함.
+  5. **신규 기술 부채 (`Zero-New-Debt`)**: `0`건.

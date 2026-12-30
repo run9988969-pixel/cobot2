@@ -1,7 +1,7 @@
 # 파트 분담 · 패키지 구조 · 인터페이스 계약 설계
 
 > [!NOTE]
-> 최신 정식 `cobot2_msgs` 인터페이스 명세(Msg 9종 / Srv 4종 / Action 2종), REP-103 SI 단위 규약, 계층 분리 규칙 및 임시 전환 어댑터 범위는 **[`docs/interface_contract.md`](interface_contract.md)**가 단일 정본입니다. 본 문서는 팀 파트 분담과 점진적 패키지 전환 배경을 보존합니다.
+> 최신 정식 `cobot2_msgs` 인터페이스 명세(Msg 9종 / Srv 4종 / Action 4종), REP-103 SI 단위 규약, 계층 분리 규칙 및 임시 전환 어댑터 범위는 **[`docs/interface_contract.md`](interface_contract.md)**가 단일 정본입니다. 본 문서는 팀 파트 분담과 점진적 패키지 전환 배경을 보존합니다.
 
 팀원들이 각 파트를 병렬로 개발하면서도 브랜치 충돌과 통합 비용을 최소화할 수 있도록 **폴더 경계, 파트 간 입출력 계약, 점진적 ROS 2 패키지화 전략**을 정리한 문서입니다.
 

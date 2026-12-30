@@ -29,6 +29,7 @@ rosidl_generate_interfaces(${PROJECT_NAME}
   "action/ExecuteTask.action"
   "action/ManualMove.action"
   "action/SegmentAtPixel.action"
+  "action/SegmentAll.action"
   DEPENDENCIES std_msgs geometry_msgs sensor_msgs action_msgs
 )
 

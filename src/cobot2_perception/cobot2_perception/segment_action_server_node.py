@@ -1,4 +1,4 @@
-"""단발성 원격 세그멘테이션 정식 ROS 2 Action 서버 노드 (`/cobot2/segment_at_pixel`).
+"""단발성 원격 세그멘테이션 정식 ROS 2 Action 서버 노드 (`/cobot2/segment_at_pixel`, `/cobot2/segment_all`).
 
 설계 원칙:
   - Goal ID 기반 1:1 요청-응답, Cancel, 단계별 Feedback(`ENCODING -> SEGMENTING -> BACKPROJECTING`) 지원.
@@ -21,9 +21,9 @@ from rclpy.callback_groups import MutuallyExclusiveCallbackGroup, ReentrantCallb
 from rclpy.executors import MultiThreadedExecutor
 from rclpy.node import Node
 from rclpy.qos import qos_profile_sensor_data
-from sensor_msgs.msg import CameraInfo, Image, PointCloud2, PointField
+from sensor_msgs.msg import CameraInfo, CompressedImage, Image, PointCloud2, PointField
 
-from cobot2_msgs.action import SegmentAtPixel
+from cobot2_msgs.action import SegmentAll, SegmentAtPixel
 
 from .segment_backends import (
     SegmentRequest,
@@ -99,6 +99,7 @@ class SegmentActionServerNode(Node):
         self.declare_parameter("conf", 0.25)
         self.declare_parameter("mock_delay_s", 0.0)
         self.declare_parameter("action_name", "/cobot2/segment_at_pixel")
+        self.declare_parameter("all_action_name", "/cobot2/segment_all")
         # 2PC Wi-Fi 환경에서 무압축 카메라 상시 유입으로 Action RTT가 폭증하지 않도록 기본 비활성(스냅샷 전용)
         self.declare_parameter("subscribe_latest_topics", False)
         self.declare_parameter("rgb_topic", "/camera/color/image_raw")
@@ -114,6 +115,7 @@ class SegmentActionServerNode(Node):
         conf = float(self.get_parameter("conf").value)
         mock_delay_s = float(self.get_parameter("mock_delay_s").value)
         action_name = str(self.get_parameter("action_name").value)
+        all_action_name = str(self.get_parameter("all_action_name").value)
 
         self._erode_px = max(0, int(self.get_parameter("erode_px").value))
         self._min_depth_m = float(self.get_parameter("min_depth_m").value)
@@ -159,8 +161,17 @@ class SegmentActionServerNode(Node):
             cancel_callback=self._cancel_cb,
             callback_group=self._cb_act,
         )
+        self._all_server = ActionServer(
+            self,
+            SegmentAll,
+            all_action_name,
+            execute_callback=self._execute_all_cb,
+            goal_callback=self._goal_cb,
+            cancel_callback=self._cancel_cb,
+            callback_group=self._cb_act,
+        )
         self.get_logger().info(
-            f"SegmentActionServerNode ready | action={action_name} | backend={backend_name} "
+            f"SegmentActionServerNode ready | action={action_name}, {all_action_name} | backend={backend_name} "
             f"| device={device} | latest_sub={'ON' if self._subscribe_latest else 'OFF (스냅샷 전용)'}"
         )
 
@@ -300,6 +311,54 @@ class SegmentActionServerNode(Node):
         res.label = out.label
         res.score = float(out.score)
         res.message = out.message
+        goal_handle.succeed()
+        return res
+
+    def _execute_all_cb(self, goal_handle) -> SegmentAll.Result:
+        """사진 한 장의 물체 후보를 모두 나누기. 추론은 segment_at_pixel과 같은 락으로 차례대로 처리한다."""
+        t0 = time.monotonic()
+        rgb_msg = goal_handle.request.rgb
+        res = SegmentAll.Result()
+
+        def _publish_fb(stage: str) -> None:
+            goal_handle.publish_feedback(SegmentAll.Feedback(stage=stage, elapsed_s=float(time.monotonic() - t0)))
+
+        def _fail(code: str, message: str) -> SegmentAll.Result:
+            res.success, res.error_code, res.message = False, code, message
+            goal_handle.canceled() if code == "CANCELED" else goal_handle.abort()
+            return res
+
+        _publish_fb("ENCODING")
+        if not rgb_msg.data:
+            return _fail("NO_FRAME", "Goal에 RGB 스냅샷이 없습니다.")
+        try:
+            rgb_bgr = _decode_rgb_image(rgb_msg)
+        except Exception as exc:
+            return _fail("BACKEND_ERROR", f"영상 디코딩 실패: {exc}")
+
+        _publish_fb("SEGMENTING")
+        while not self._infer_lock.acquire(timeout=0.05):
+            if goal_handle.is_cancel_requested:
+                return _fail("CANCELED", "추론 대기 중 요청이 취소되었습니다.")
+        try:
+            masks = [] if goal_handle.is_cancel_requested else self._backend.segment_all(
+                rgb_bgr, is_canceled=lambda: bool(goal_handle.is_cancel_requested)
+            )
+        except Exception as exc:
+            return _fail("BACKEND_ERROR", f"세그멘테이션 백엔드 오류: {exc}")
+        finally:
+            self._infer_lock.release()
+
+        if goal_handle.is_cancel_requested:
+            return _fail("CANCELED", "요청이 취소되었습니다.")
+        if not masks:
+            return _fail("TARGET_NOT_FOUND", "나눌 수 있는 물체를 찾지 못했습니다.")
+        for mask in masks:
+            png = CompressedImage(header=rgb_msg.header, format="mono8; png compressed mono8")
+            png.data = cv2.imencode(".png", mask, [cv2.IMWRITE_PNG_COMPRESSION, 1])[1].tobytes()
+            res.masks.append(png)
+        res.success = True
+        res.message = f"조각 {len(masks)}개"
         goal_handle.succeed()
         return res
 
