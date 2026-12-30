@@ -2,6 +2,8 @@
 
 웹캠으로 사람이 보는 곳을 계산하고, 확정한 물건의 위치를 `/cobot2/gaze_selection`으로 보냅니다. 기본으로는 로봇을 움직이지 않고, `move_robot:=true`일 때만 카메라를 본 쪽으로 보냅니다.
 
+처음 쓰는 사람은 [시선·음성 사용 설명서](../../docs/gaze_voice_guide.md)부터 보세요.
+
 | 노드 | 하는 일 | 보내는 것 |
 | :--- | :--- | :--- |
 | `gaze_node` | 웹캠 시선 계산, 물건 번호로 확인 | `/cobot2/gaze_selection` (`move_robot`이면 `/cobot2/manual_move` 요청) |
