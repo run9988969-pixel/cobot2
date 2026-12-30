@@ -8,10 +8,17 @@ log/
 logs/
 resource/vosk-model-*/
 resource/.download/
-picture_point/picture/
 picture_point/result/
 # 컨테이너에서 가져온 외부 패키지 (clip, ftfy, regex, wcwidth)
 picture_point/lib/
-model/*.pt
-# 같은 저장소의 feat/eye-tracking 브랜치에 있음
-eye-tracking/
+# 100MB가 넘어 깃에 올릴 수 없는 모델. install.sh --vision 이 받는다
+model/sam2.1_b.pt
+model/clip-vit-b-32.pt
+# 같은 저장소의 feat/eye-tracking 브랜치에 있음. 얼굴 모델 두 개만 올린다 (시선 모델은 비상업용이라 올리지 않음)
+eye-tracking/*
+!eye-tracking/eye_tracking/
+eye-tracking/eye_tracking/*
+!eye-tracking/eye_tracking/face_landmarker.task
+!eye-tracking/eye_tracking/models/
+eye-tracking/eye_tracking/models/*
+!eye-tracking/eye_tracking/models/face_geometry/
