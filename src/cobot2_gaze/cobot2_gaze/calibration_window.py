@@ -846,7 +846,15 @@ class Window(QtWidgets.QMainWindow):
         e.accept()
 
 
+def use_own_qt():
+    """OpenCV를 불러오면 자기 Qt 경로를 환경변수에 넣는데, 그대로 두면 PyQt5 창이 켜지다 죽는다."""
+    for name in ("QT_QPA_PLATFORM_PLUGIN_PATH", "QT_QPA_FONTDIR"):
+        if "cv2" in os.environ.get(name, ""):
+            del os.environ[name]
+
+
 def main(args=None):
+    use_own_qt()
     rclpy.init(args=args, signal_handler_options=SignalHandlerOptions.NO)
     app = QtWidgets.QApplication(sys.argv[:1])
     app.setStyleSheet(STYLE)

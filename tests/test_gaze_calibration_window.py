@@ -231,3 +231,11 @@ def test_dialogs(app, tmp_path):
     d = cw.WebcamDialog(None, tmp_path)
     d.click(10, 20)
     assert d.yes is None and d.pixel == (179, 10) and cw.clock(118) == "2분" and cw.clock(75) == "1분 20초"
+
+
+def test_opencv_does_not_break_the_window(monkeypatch):
+    from cobot2_gaze import calibration_window
+    monkeypatch.setenv("QT_QPA_PLATFORM_PLUGIN_PATH", "/x/site-packages/cv2/qt/plugins")
+    monkeypatch.setenv("QT_QPA_FONTDIR", "/x/fonts")
+    calibration_window.use_own_qt()
+    assert "QT_QPA_PLATFORM_PLUGIN_PATH" not in os.environ and os.environ["QT_QPA_FONTDIR"] == "/x/fonts"
