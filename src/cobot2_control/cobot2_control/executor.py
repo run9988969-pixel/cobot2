@@ -591,27 +591,86 @@ class TaskExecutor:
             ctx.step_history.append(narrow)
             self._reject_if_gripper_occupied(ctx, narrow, transit_w, cur_grip_w)
 
-        # 2) 좁은 폭 상태로 6-DoF Pre-grasp까지 이동 (pick_up -> pick_over -> [DART] -> pick_above)
-        self._emit_event(ctx, TaskPhase.APPROACH, "move_to_pre_grasp", {"spot_mm": plan["spot_mm"]})
+        # 2) 좁은 폭 상태로 6-DoF Pre-grasp까지 이동
+        #    - 수직 접근(`is_topdown=True`): 기존 pick_up -> pick_over -> [DART] -> pick_above
+        #    - 비수직 6-DoF(`is_topdown=False`): MoveJ 해공간 사전 정렬(PRESS와 동일 패턴) 우선 적용
+        self._emit_event(
+            ctx,
+            TaskPhase.APPROACH,
+            "move_to_pre_grasp",
+            {"spot_mm": plan["spot_mm"], "is_topdown": bool(plan.get("is_topdown", True))},
+        )
         travel_c = ctx.constraints.copy_with(keep_level=False)
-        for lbl, pose in (
-            ("pick_up", plan["up"]),
-            ("pick_over", plan["over"]),
-            *([] if plan["dart_above"] is None else [("pick_dart_offset", plan["dart_above"])]),
-            ("pick_above", plan["above"]),
-        ):
-            ctx.step_history.append(
-                self.execute_arm_step(
-                    ArmStep(
-                        generator=TargetPose(pose, vel_mm_s=ctx.constraints.travel_speed_mm_s),
-                        termination=ReachPose(),
-                        constraints=travel_c,
-                        label=lbl,
-                    ),
-                    cancel_event=ctx.cancel_event,
-                    recorder=ctx.recorder,
+        moved_above_by_movej = False
+        if not bool(plan.get("is_topdown", True)):
+            solve_ik = getattr(self.arm, "solve_ik_deg", None)
+            if callable(solve_ik):
+                try:
+                    ref_j = self.arm.get_joints()
+                except Exception:
+                    ref_j = None
+                ik_j, ik_msg = solve_ik(
+                    plan["above"],
+                    ref_joints_deg=ref_j,
+                    sol_space_candidates=tuple(range(8)),
                 )
-            )
+                if ik_j is not None:
+                    use_movej = True
+                    verify_fk = getattr(self.arm, "forward_kinematics_mm", None)
+                    if callable(verify_fk):
+                        fk_pose = verify_fk(ik_j)
+                        if fk_pose is not None:
+                            err_mm = math.dist(fk_pose[:3], plan["above"][:3])
+                            if err_mm > 35.0:
+                                use_movej = False
+                                self._emit_event(
+                                    ctx,
+                                    TaskPhase.APPROACH,
+                                    "pick_pre_align_skip_ikin_tcp_mismatch",
+                                    {"err_mm": round(err_mm, 1), "ik": ik_msg},
+                                )
+                    if use_movej:
+                        self._emit_event(
+                            ctx,
+                            TaskPhase.APPROACH,
+                            "pick_pre_align_movej",
+                            {"ik": ik_msg, "ik_j": [round(float(v), 1) for v in ik_j]},
+                        )
+                        ctx.step_history.append(
+                            self.execute_arm_step(
+                                ArmStep(
+                                    generator=TargetJoints(
+                                        ik_j,
+                                        vel_deg_s=ctx.constraints.joint_speed_deg_s,
+                                    ),
+                                    termination=ReachPose(),
+                                    constraints=travel_c,
+                                    label="pick_pre_align",
+                                ),
+                                cancel_event=ctx.cancel_event,
+                                recorder=ctx.recorder,
+                            )
+                        )
+                        moved_above_by_movej = True
+        if not moved_above_by_movej:
+            for lbl, pose in (
+                ("pick_up", plan["up"]),
+                ("pick_over", plan["over"]),
+                *([] if plan["dart_above"] is None else [("pick_dart_offset", plan["dart_above"])]),
+                ("pick_above", plan["above"]),
+            ):
+                ctx.step_history.append(
+                    self.execute_arm_step(
+                        ArmStep(
+                            generator=TargetPose(pose, vel_mm_s=ctx.constraints.travel_speed_mm_s),
+                            termination=ReachPose(),
+                            constraints=travel_c,
+                            label=lbl,
+                        ),
+                        cancel_event=ctx.cancel_event,
+                        recorder=ctx.recorder,
+                    )
+                )
 
         # 3) 2-Step Closed-Loop (`Pre-grasp Look-again`): 근접 RGB-D 재관측 + 재중심화 + 최소 개방 폭 산출
         # NOTE(backlog): D435i 근거리(<28 cm) 깊이 오차로 실기는 기본 OFF 유지.
@@ -774,6 +833,28 @@ class TaskExecutor:
 
         ctx.holding_object = True
         self._holding_object = True
+
+        # 비수직 6-DoF 파지 시 먼저 `-approach_axis` 직선 인출(pull-out)로 장애물에서 빠져나온 뒤 수직 상승
+        if plan.get("pull_out") is not None:
+            pull_out_vel = min(float(ctx.constraints.travel_speed_mm_s), 35.0)
+            self._emit_event(
+                ctx,
+                TaskPhase.LIFT,
+                "pull_out_object",
+                {"pull_out_mm": [round(float(v), 1) for v in plan["pull_out"][:3]]},
+            )
+            ctx.step_history.append(
+                self.execute_arm_step(
+                    ArmStep(
+                        generator=TargetPose(plan["pull_out"], vel_mm_s=pull_out_vel),
+                        termination=ReachPose(),
+                        constraints=travel_c,
+                        label="pick_pull_out",
+                    ),
+                    cancel_event=ctx.cancel_event,
+                    recorder=ctx.recorder,
+                )
+            )
 
         # 들어올리기 (컵 등 keep_level 반영)
         self._emit_event(ctx, TaskPhase.LIFT, "lift_object")

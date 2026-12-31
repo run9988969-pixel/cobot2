@@ -291,5 +291,106 @@ def test_grasp_estimator_node_6dof_dynamic_params():
             rclpy.shutdown()
 
 
+def test_6dof_pick_pull_out_and_movej_pre_align():
+    """비수직 6-DoF PICK: 반직선 경계 clamp, MoveJ 사전 정렬, `-approach_axis` pull-out 후 수직 lift 검증."""
+    from cobot2_control.task_types import Constraints
+
+    zc = load_zone_config()
+    c = Constraints(approach_clearance_mm=90.0, lift_mm=80.0, travel_speed_mm_s=40.0, descend_speed_mm_s=15.0)
+    cur = [350.0, 0.0, 340.0, 0.0, 160.0, 0.0]
+
+    # 1) 비수직 6-DoF (tilt≈65°): pull_out이 정확히 -approach_axis 방향이고 lift는 pull_out XY에서 수직 상승
+    appr = np.array([0.266, -0.863, -0.430], dtype=np.float64)
+    appr /= np.linalg.norm(appr)
+    y_close = np.cross(np.array([0.0, 0.0, 1.0]), appr)
+    y_close /= np.linalg.norm(y_close)
+    x_orth = np.cross(y_close, appr)
+    q_side = Rotation.from_matrix(np.column_stack([x_orth, y_close, appr])).as_quat().tolist()
+
+    tgt_6d = GraspTarget(
+        grasp_ok=True,
+        name="shelf_cylinder",
+        base_mm=[427.3, -229.1, 193.4],
+        quat_xyzw=q_side,
+        width_mm=45.7,
+        height_mm=94.4,
+        grasp_z_mm=141.2,
+        approach_distance_mm=120.0,
+    )
+    plan_6d = compute_pick_plan(tgt_6d, cur, zc, c)
+    assert plan_6d["is_topdown"] is False
+    assert plan_6d["pull_out"] is not None
+    po_vec = np.asarray(plan_6d["pull_out"][:3], dtype=np.float64) - np.asarray(plan_6d["grip"][:3], dtype=np.float64)
+    po_unit = po_vec / np.linalg.norm(po_vec)
+    assert math.isclose(float(np.dot(po_unit, -appr)), 1.0, abs_tol=1e-4)
+    assert np.allclose(plan_6d["lift"][:2], plan_6d["pull_out"][:2], atol=1e-3)
+    assert plan_6d["lift"][2] > plan_6d["pull_out"][2]
+
+    # 2) 작업 영역 경계 근처 비수직 접근에서도 방향 왜곡 없이 반직선 상에서 clamp
+    tgt_edge = GraspTarget(
+        grasp_ok=True,
+        name="edge_cyl",
+        base_mm=[float(zc.bounds.area_x_mm[0] + 20.0), -200.0, 190.0],
+        quat_xyzw=Rotation.from_matrix(
+            np.column_stack([
+                np.cross(np.array([0.0, 1.0, 0.0]), np.array([-0.8, 0.0, -0.6])),
+                np.array([0.0, 1.0, 0.0]),
+                np.array([-0.8, 0.0, -0.6]),
+            ])
+        ).as_quat().tolist(),
+        width_mm=40.0,
+        height_mm=90.0,
+        grasp_z_mm=140.0,
+        approach_distance_mm=120.0,
+    )
+    plan_edge = compute_pick_plan(tgt_edge, cur, zc, c)
+    edge_po = np.asarray(plan_edge["pull_out"][:3]) - np.asarray(plan_edge["grip"][:3])
+    if np.linalg.norm(edge_po) > 1e-3:
+        assert math.isclose(float(np.dot(edge_po / np.linalg.norm(edge_po), np.array([0.8, 0.0, 0.6]))), 1.0, abs_tol=1e-4)
+
+    # 3) 수직 상방(4-DoF) 하위 호환: pull_out=None, lift XY == grip XY
+    tgt_4d = GraspTarget(grasp_ok=True, name="apple", base_mm=[420.0, 80.0, 175.0], height_mm=75.0, width_mm=70.0)
+    plan_4d = compute_pick_plan(tgt_4d, cur, zc, c)
+    assert plan_4d["is_topdown"] is True
+    assert plan_4d["pull_out"] is None
+    assert np.allclose(plan_4d["lift"][:2], plan_4d["grip"][:2], atol=1e-6)
+
+    # 4) Executor 시퀀스 검증: non-topdown -> pick_pre_align(MoveJ) -> pick_descend -> pick_grasp -> pick_pull_out -> pick_lift
+    arm = _FakeArmBackend()
+    arm.pose = list(cur)
+    arm.solve_ik_deg = lambda pose, ref_joints_deg=None, sol_space_candidates=(): ([10.0, -5.0, 85.0, 0.0, 90.0, 0.0], "ok")
+    arm.forward_kinematics_mm = lambda j: list(plan_6d["above"])
+    grip = _FakeGripperBackend()
+    ex = TaskExecutor(arm, grip, zone_config=zc)
+    res_6d = ex.run(
+        TaskCommand(
+            task_id="pick6d-seq",
+            action="PLACE_AT",
+            target=tgt_6d,
+            destination=DestinationSpec(zone="place_default"),
+        )
+    )
+    assert res_6d.status == TaskStatus.SUCCEEDED, res_6d
+    labels = [s.label for s in res_6d.step_history]
+    for expected in ("pick_pre_align", "pick_descend", "pick_grasp", "pick_pull_out", "pick_lift"):
+        assert expected in labels, labels
+    assert labels.index("pick_pre_align") < labels.index("pick_descend") < labels.index("pick_pull_out") < labels.index("pick_lift")
+
+    # Cycle 2: 4-DoF top-down 무오염 확인
+    res_4d = ex.run(
+        TaskCommand(
+            task_id="pick4d-seq",
+            action="PLACE_AT",
+            target=tgt_4d,
+            destination=DestinationSpec(zone="place_default"),
+        )
+    )
+    assert res_4d.status == TaskStatus.SUCCEEDED, res_4d
+    labels_4d = [s.label for s in res_4d.step_history]
+    assert "pick_pull_out" not in labels_4d
+    assert "pick_pre_align" not in labels_4d
+    assert "pick_over" in labels_4d and "pick_above" in labels_4d
+
+
 if __name__ == "__main__":
     raise SystemExit(pytest.main([__file__, "-v"]))

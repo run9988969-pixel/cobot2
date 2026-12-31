@@ -132,7 +132,7 @@ class TaskAndConfigPanel(ttk.Frame):
         ep_r1 = ttk.Frame(rf_p)
         ep_r1.pack(fill="x", pady=(0, 2))
         ttk.Label(ep_r1, text="알고리즘:").pack(side="left")
-        ttk.Combobox(
+        cb_algo = ttk.Combobox(
             ep_r1,
             textvariable=self.var_grasp_algo,
             values=(
@@ -144,8 +144,11 @@ class TaskAndConfigPanel(ttk.Frame):
             ),
             state="readonly",
             width=26,
-        ).pack(side="left", padx=(4, 8))
-        ttk.Label(ep_r1, text="샘플링:").pack(side="left")
+        )
+        cb_algo.pack(side="left", padx=(4, 8))
+        # 알고리즘 별칭(_world/_hybrid)이 이전 샘플링 오버라이드에 덮어써지지 않도록 자동 초기화
+        cb_algo.bind("<<ComboboxSelected>>", lambda _e: self.var_sampling_mode.set(""))
+        ttk.Label(ep_r1, text="샘플링(빈값=자동):").pack(side="left")
         ttk.Combobox(
             ep_r1,
             textvariable=self.var_sampling_mode,

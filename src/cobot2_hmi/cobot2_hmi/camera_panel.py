@@ -340,23 +340,23 @@ class CameraGraspPanel(ttk.LabelFrame):
         zc.create_text(39, 8, text=f"상면 {z_top:.0f}", fill="#69db7c", font=("Sans", 7))
 
         zg_s = self.ent_zg.get().strip()
+        is_auto = True
         if zg_s:
             try:
                 zg_mm = float(zg_s)
                 is_auto = False
             except ValueError:
                 zg_mm = max(self._floor_mm + 8.0, z_top - float(self.zone_cfg.grip_depth_mm))
-                is_auto = True
         else:
             zg_mm = max(self._floor_mm + 8.0, z_top - float(self.zone_cfg.grip_depth_mm))
-            is_auto = True
+        is_locked = bool(self.lock_manual_w_z.get()) and (not is_auto)
         frac = max(0.0, min(1.0, (zg_mm - self._floor_mm) / h_obj))
         gy = bot_y - frac * (bot_y - top_y)
-        col_g = "#39c5cf" if is_auto else "#ffd43b"
+        col_g = "#ffd43b" if is_locked else "#39c5cf"
         zc.create_line(12, gy, 66, gy, fill=col_g, width=3)
         zc.create_polygon(12, gy - 4, 12, gy + 4, 19, gy, fill=col_g)
         zc.create_polygon(66, gy - 4, 66, gy + 4, 59, gy, fill=col_g)
-        tag_mode = "자동" if is_auto else "수동 고정"
+        tag_mode = "수동 고정" if is_locked else ("서버 값 표시" if not is_auto else "자동")
         self.lbl_zbar.configure(text=f"집기높이 Zg = {zg_mm:.0f} mm ({tag_mode})")
 
     # ----- Camera Canvas Mouse Handlers -----
@@ -424,13 +424,14 @@ class CameraGraspPanel(ttk.LabelFrame):
         pin = bool(self.pin_center_var.get()) or (drag_uv is not None and not drag_span)
         ov_w = None
         ov_zg = None
-        zg_raw = self.ent_zg.get().strip()
-        if zg_raw:
-            try:
-                ov_zg = float(zg_raw)
-            except ValueError:
-                self.bridge.log("WARN", f"집기Zg 값이 숫자가 아닙니다: {zg_raw!r}")
+        # `ent_zg`는 직전 서버 추정 결과 표시 칸을 겸하므로, 체크박스 활성 시에만 수동 override로 재전송합니다.
         if self.lock_manual_w_z.get():
+            zg_raw = self.ent_zg.get().strip()
+            if zg_raw:
+                try:
+                    ov_zg = float(zg_raw)
+                except ValueError:
+                    self.bridge.log("WARN", f"집기Zg 값이 숫자가 아닙니다: {zg_raw!r}")
             try:
                 ov_w = float(self.ent_w.get())
             except Exception:

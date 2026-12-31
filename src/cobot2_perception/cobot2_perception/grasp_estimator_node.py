@@ -338,6 +338,13 @@ class GraspEstimatorNode(Node):
             return None
         if self.grasp_6dof_sampling_mode in ("camera_cone", "world_z_cone", "hybrid"):
             mode = self.grasp_6dof_sampling_mode
+            if (alg.endswith("_world") and mode != "world_z_cone") or (
+                alg.endswith("_hybrid") and mode != "hybrid"
+            ):
+                self.get_logger().warning(
+                    f"grasp_algorithm='{alg}' 별칭이 grasp_6dof_sampling_mode='{mode}' 오버라이드로 대체됩니다 "
+                    "(별칭을 쓰려면 sampling_mode=''로 설정)."
+                )
         elif alg.endswith("_world"):
             mode = "world_z_cone"
         elif alg.endswith("_hybrid"):

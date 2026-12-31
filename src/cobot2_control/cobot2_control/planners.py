@@ -132,6 +132,35 @@ def compute_minimal_open_width_mm(
     return round(min(max(desired, req_min), w_cap), 1), False
 
 
+def _clamp_ray_to_bounds(
+    origin: np.ndarray,
+    direction: np.ndarray,
+    max_dist: float,
+    bounds,
+    *,
+    pad_mm: float = 5.0,
+) -> np.ndarray:
+    """`origin + t * direction` (`0 <= t <= max_dist`) 반직선을 작업 영역 내부로 유지합니다.
+
+    축별 개별 clamp는 비수직 접근/인출 벡터의 방향을 왜곡하므로,
+    가장 먼저 닿는 경계 비율 `t_max`를 계산해 직선 방향 불변식을 보존합니다.
+    """
+    d = np.asarray(direction, dtype=np.float64)
+    n = float(np.linalg.norm(d))
+    if n < 1e-9 or max_dist <= 0.0:
+        return np.asarray(origin, dtype=np.float64).copy()
+    u = d / n
+    lo = np.array([bounds.area_x_mm[0] + pad_mm, bounds.area_y_mm[0] + pad_mm, bounds.min_z_mm], dtype=np.float64)
+    hi = np.array([bounds.area_x_mm[1] - pad_mm, bounds.area_y_mm[1] - pad_mm, bounds.max_z_mm], dtype=np.float64)
+    t_max = float(max_dist)
+    for i in range(3):
+        if u[i] > 1e-9:
+            t_max = min(t_max, max(0.0, (hi[i] - float(origin[i])) / float(u[i])))
+        elif u[i] < -1e-9:
+            t_max = min(t_max, max(0.0, (lo[i] - float(origin[i])) / float(u[i])))
+    return np.asarray(origin, dtype=np.float64) + t_max * u
+
+
 def compute_pick_plan(
     target: GraspTarget,
     cur_pose: Sequence[float],
@@ -252,17 +281,31 @@ def compute_pick_plan(
 
     turn = grasp_quat_to_doosan_zyz(quat, cur_pose[3:6], symmetric_jaw=True)
     approach_axis = R_grasp[:, 2]
+    # 수직 상방 근사(기울기 ~20° 이하)는 기존 4-DoF 경로와 호환, 비수직(6-DoF)은 MoveJ 사전 정렬 + pull-out 사용
+    is_topdown = abs(float(approach_axis[2])) >= 0.94
 
     # 6-DoF pre-grasp = p_grasp - approach_dist * approach_axis
     grip_xyz = np.array([x, y, grip_z], dtype=np.float64)
     eff_appr_dist = max(clearance, float(target.approach_distance_mm))
-    pre_xyz = grip_xyz - eff_appr_dist * approach_axis
-    # 수직 상방 접근일 때는 물체 상면 + clearance 이상을 보장해 손가락 끝 충돌 방지
-    if float(approach_axis[2]) < -0.7:
-        pre_xyz[2] = max(float(pre_xyz[2]), top_z_mm + min(clearance, 100.0))
-    pre_xyz[0] = max(bounds.area_x_mm[0] + 5.0, min(bounds.area_x_mm[1] - 5.0, float(pre_xyz[0])))
-    pre_xyz[1] = max(bounds.area_y_mm[0] + 5.0, min(bounds.area_y_mm[1] - 5.0, float(pre_xyz[1])))
-    pre_xyz[2] = max(bounds.min_z_mm, min(bounds.max_z_mm, float(pre_xyz[2])))
+    if is_topdown:
+        pre_xyz = grip_xyz - eff_appr_dist * approach_axis
+        if float(approach_axis[2]) < -0.7:
+            pre_xyz[2] = max(float(pre_xyz[2]), top_z_mm + min(clearance, 100.0))
+        pre_xyz[0] = max(bounds.area_x_mm[0] + 5.0, min(bounds.area_x_mm[1] - 5.0, float(pre_xyz[0])))
+        pre_xyz[1] = max(bounds.area_y_mm[0] + 5.0, min(bounds.area_y_mm[1] - 5.0, float(pre_xyz[1])))
+        pre_xyz[2] = max(bounds.min_z_mm, min(bounds.max_z_mm, float(pre_xyz[2])))
+        pull_out_pose: Optional[List[float]] = None
+        lift_xyz = np.array([x, y, lift_z], dtype=np.float64)
+    else:
+        # 비수직 6-DoF 접근/인출: 경계에서도 접근축 방향을 왜곡하지 않도록 반직선 상에서 clamp
+        pre_xyz = _clamp_ray_to_bounds(grip_xyz, -approach_axis, eff_appr_dist, bounds, pad_mm=5.0)
+        pull_out_dist = max(eff_appr_dist, float(constraints.lift_mm))
+        po_xyz = _clamp_ray_to_bounds(grip_xyz, -approach_axis, pull_out_dist, bounds, pad_mm=5.0)
+        pull_out_pose = [float(po_xyz[0]), float(po_xyz[1]), float(po_xyz[2])] + turn
+        # 자유 공간으로 pull-out 완료 후 해당 XY에서 안전 이동 높이까지 수직 상승
+        lift_z_6d = min(max(float(po_xyz[2]), grip_z + float(constraints.lift_mm), top_z_mm + clearance), bounds.max_z_mm)
+        lift_xyz = np.array([float(po_xyz[0]), float(po_xyz[1]), lift_z_6d], dtype=np.float64)
+
     above_z = float(pre_xyz[2])
     travel_z = min(max(float(cur_pose[2]), above_z), bounds.max_z_mm)
 
@@ -288,12 +331,14 @@ def compute_pick_plan(
         "spot_mm": [x, y, float(spot[2])],
         "tip_above_table_mm": tip_above_table,
         "approach_axis": [float(v) for v in approach_axis],
+        "is_topdown": bool(is_topdown),
         "up": [float(cur_pose[0]), float(cur_pose[1]), travel_z, float(cur_pose[3]), float(cur_pose[4]), float(cur_pose[5])],
         "over": [float(pre_xyz[0]), float(pre_xyz[1]), travel_z] + turn,
         "dart_above": dart_pose,
         "above": [float(pre_xyz[0]), float(pre_xyz[1]), float(pre_xyz[2])] + turn,
         "grip": [x, y, grip_z] + turn,
-        "lift": [x, y, lift_z] + turn,
+        "pull_out": pull_out_pose,
+        "lift": [float(lift_xyz[0]), float(lift_xyz[1]), float(lift_xyz[2])] + turn,
         "open_width_mm": open_width,
         "transit_width_mm": float(constraints.transit_gripper_width_mm),
     }

@@ -379,3 +379,48 @@ def test_taught_poses_crud_and_hmi_home_lookout_split(tmp_path):
         ("move_joints", [0.0, 0.0, 90.0, 0.0, 90.0, 0.0]),
     ]
 
+
+def test_camera_panel_zg_override_guarded_by_lock():
+    """lock_manual_w_z 미체크 시 이전 서버 응답으로 채워진 ent_zg가 다음 클릭 override로 새지 않아야 합니다."""
+    class _Var:
+        def __init__(self, value):
+            self._v = value
+
+        def get(self):
+            return self._v
+
+    sent = []
+    panel = object.__new__(CameraGraspPanel)
+    panel._drag_start_canvas = (200, 150)
+    panel._drag_line_id = None
+    panel.canvas = SimpleNamespace(delete=lambda *_a: None)
+    panel._clamp_canvas = lambda x, y: (x, y)
+    panel._canvas_to_raw_uv = lambda x, y: (x, y)
+    panel.click_mode = _Var("pick")
+    panel.ent_label = _Var("button")
+    panel.ent_zg = _Var("205.6")
+    panel.ent_w = _Var(30.0)
+    panel.drag_span_var = _Var(False)
+    panel.pin_center_var = _Var(False)
+    panel.use_6dof_dial = _Var(False)
+    panel.lock_manual_w_z = _Var(False)
+    panel.bridge = SimpleNamespace(
+        send_grasp_click=lambda u, v, **kw: sent.append((u, v, kw)),
+        log=lambda *_a: None,
+    )
+
+    # 1) 체크박스 해제: 이전 button 클릭의 ent_zg=205.6, ent_w=30.0이 전송되지 않아야 함
+    panel._on_left_release(SimpleNamespace(x=200, y=150))
+    assert sent[-1][2]["override_grasp_z_mm"] is None
+    assert sent[-1][2]["override_width_mm"] is None
+
+    # 2) 체크박스 활성: 명시적 수동 고정 값(145.0, 45.0)이 정상 전송되어야 함
+    panel.lock_manual_w_z = _Var(True)
+    panel.ent_zg = _Var("145.0")
+    panel.ent_w = _Var(45.0)
+    panel._drag_start_canvas = (200, 150)
+    panel._on_left_release(SimpleNamespace(x=200, y=150))
+    assert sent[-1][2]["override_grasp_z_mm"] == 145.0
+    assert sent[-1][2]["override_width_mm"] == 45.0
+
+
