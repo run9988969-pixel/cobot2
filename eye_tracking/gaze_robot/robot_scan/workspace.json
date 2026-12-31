@@ -1,0 +1,22 @@
+{
+ "table_box_mm": [
+  -40,
+  930,
+  -320,
+  330
+ ],
+ "map_box_mm": [
+  -40,
+  930,
+  -320,
+  800
+ ],
+ "wall_box_mm": [
+  -770,
+  560,
+  -21,
+  670
+ ],
+ "note": "Fixed picture ranges (robot base frame, mm): table x0,x1,y0,y1, wall y0,y1,z0,z1 and the wall plane x (measured 927 mm on 2026-12-28). map_box = the table picture of the map: the table and the drawer box beside it (left of the wall, y 410..770). The live table keeps table_box. Taken from the full scans of 2026-12-28 (20261228_082620). photo_mosaic.py uses them unless --table-box / --wall-box is given; delete this file to go back to automatic ranges.",
+ "wall_x_mm": 927
+}
