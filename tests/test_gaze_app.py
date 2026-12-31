@@ -632,6 +632,31 @@ def test_every_word_of_the_guide_works():
     assert "대기 자세로" not in [w for w, _ in guide("idle", robot=False)[1]]
 
 
+def test_every_word_works_while_holding():
+    """물건을 들고 있을 때와 내려놓을 점을 물을 때의 안내도 모두 통한다."""
+    from cobot2_gaze.voice_words import guide, POINT
+    from test_voice_dialog import Holding, SAY
+    says = {"다른 곳에": SAY["where"], "정해진 자리에": SAY["fixed"], "원래 자리에": SAY["origin"]}
+    sends = {"로키": "LOOK_PLACE", "맞아": "YES", "취소": "CANCEL", "왼쪽": "DIRECTION", "오른쪽": "DIRECTION", "위쪽": "DIRECTION", "아래쪽": "DIRECTION"}
+    seen = set()
+    for stage, question in (("idle", "held"), ("point", "")):
+        for phrase, _ in guide(stage, count=1, question=question)[1]:
+            for word in phrase.split(" · "):
+                w = Holding()
+                assert w.dialog.question == "held"
+                if stage == "point":
+                    w.pointing()
+                assert w.quick({"로키": "로 키"}.get(word, word)) or w.sentence(word)
+                assert w.said[-1] == says[word] if word in says else [a for a, _ in w.sent] == [sends[word]], (stage, word)
+                seen.add(word)
+    assert seen == {*says, *sends}
+    for question in ("fixed", "origin"):
+        assert [w for w, _ in guide("idle", question=question)[1]] == ["응", "아니요"]
+    for problem, title in POINT.items():
+        words = guide("point", count=0, problem=problem)
+        assert words[0] == title and "맞아" not in [w for w, _ in words[1]]
+
+
 def test_guide_follows_the_state(app):
     from cobot2_msgs.msg import GazeStatus, VoiceSentence, VoiceStatus
     w, _, _, _, _, _, _ = app
@@ -643,12 +668,18 @@ def test_guide_follows_the_state(app):
     w.on_status(GazeStatus(stage="ask", number=1, count=3))
     assert "맞아" in w.guide.words.text() and "왼쪽" in w.guide.words.text()
     w.on_status(GazeStatus(stage="idle", result_id=1, result="confirmed"))
-    assert "무엇을 할까요" in w.guide.state.text()
+    assert "집을까요, 누를까요" in w.guide.state.text()
     w.on_sentence(VoiceSentence(status="sent"))
-    assert "무엇을 할까요" not in w.guide.state.text()
+    assert "집을까요, 누를까요" not in w.guide.state.text()
     w.on_voice(VoiceStatus(state="listening", question="press"))
     assert "정말로 눌러줍니까" in w.guide.state.text() and "응" in w.guide.words.text()
+    w.on_voice(VoiceStatus(state="listening", question="held"))
+    assert "들고 있습니다" in w.guide.state.text()
     w.on_voice(VoiceStatus(state="waiting"))
+    w.on_status(GazeStatus(stage="point", count=0, problem="edge", result_id=1))
+    assert "테이블 끝" in w.guide.state.text()
+    w.on_status(GazeStatus(stage="idle", result_id=2, result="confirmed"))      # 놓을 곳을 정한 것은 물건을 고른 것이 아니다
+    assert "집을까요" not in w.guide.state.text()
     w.stage_t -= 10
     w.calib.kind = None
     w.show_guide()

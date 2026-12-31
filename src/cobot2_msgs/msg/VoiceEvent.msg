@@ -1,7 +1,7 @@
 # Typed ordered voice event published by the headless voice node (Stage A sentence & Stage B streaming compatible)
 uint8 KIND_OBJECT=1               # deictic reference ("이거"/"그거"/"저거") or object mention
-uint8 KIND_COMMAND=2              # canonical task intent (PLACE_AT | HANDOVER | PRESS | RETURN_LOOKOUT)
-uint8 KIND_KEYWORD=3              # extracted entity keyword (object label or destination zone/slot)
+uint8 KIND_COMMAND=2              # canonical task intent (PLACE_AT | HANDOVER | PRESS | RETURN_LOOKOUT | PICK_HOLD | PLACE_HELD)
+uint8 KIND_KEYWORD=3              # extracted entity keyword (object label, or destination: zone/slot, "gaze_point", "origin")
 uint8 KIND_END=4                  # utterance finalized marker
 uint8 KIND_CONTROL=5              # voice-session control ("STOP_LISTEN" — distinct from robot E-Stop)
 

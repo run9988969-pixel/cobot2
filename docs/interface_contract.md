@@ -93,7 +93,7 @@ flowchart LR
 | `VoiceSentence.msg` | `/cobot2/voice_sentence` | `voice_gateway_node` → `voice_window`(`cobot2_hmi`), `gaze_app` | `id`, `text`, `source`, `status`, `receivers`, `events[]`, `error`. **표시 전용**이며 동작은 `/voice/events`로만 함 |
 | `OrchestratorState.msg` | `/cobot2/orchestrator_state` | `task_orchestrator_node` → HMI/모니터 | `state`(`WATCHING_IDLE` / `PRE_CHECK` / `EXECUTING` / `RETRY` / `NEED_OPERATOR`), `active_task_id`, `active_utterance_id`, `last_action`, `last_error_code`, `retry_count`, `scene_object_count`, `has_gaze_selection`, `executor_busy`, `holding_object` |
 | `GraspTarget.msg` | `/cobot2/primary_target` | `grasp_estimator_node` → HMI/실행기 | `grasp_ok`, `name`, `source`, `grasp_pose`, `approach_distance_m`, `width_m`, `height_m`, `clearance_width_m`, `score`, `recommended_force_n` |
-| `TaskGoalSpec.msg` | *(내포 타입)* | `ExecuteTask.Goal` | `task_id`, `action`, `target`, `secondary_target`, `destination_zone`, `destination_pose`, `release_mode`(`hybrid` / `force_pull` / `confirm` / `immediate`), `enable_closed_loop_refine` |
+| `TaskGoalSpec.msg` | *(내포 타입)* | `ExecuteTask.Goal` | `task_id`, `action`, `target`, `secondary_target`, `destination_zone`(`PLACE_HELD`는 `origin`도 받음), `destination_pose`, `release_mode`(`hybrid` / `force_pull` / `confirm` / `immediate`), `enable_closed_loop_refine` |
 | `ArmTelemetry.msg` | `/cobot2/telemetry` | `task_executor_node` → HMI/오케스트레이터 | `busy`, `active_task_id`, `active_phase`, `holding_object`, `environment`, `tcp_pose`, `joint_positions_deg`, `external_wrench`, `gripper_width_m`, `telemetry_source`, `rt_hz` |
 | `ButtonEvent.msg` | `/sim/button_event` | `cobot2_sim` → 모니터/테스트 | `name`, `pressed`, `displacement_m` |
 
@@ -102,7 +102,10 @@ flowchart LR
 - **시선 대화 (`gaze_dialog:=true` + `voice:=true`, 둘 다 기본 꺼짐)**: 사람의 말은 음성 노드가 해석하고, `gaze_node`에는 키보드와 같은 일을 하는 요청만 보냅니다. 물건에 시킨 명령은 `GazeStatus.result="confirmed"`를 받은 뒤에만 `/voice/events`로 나가므로 항상 `GazeSelection`이 먼저 나옵니다. 취소, 정지, 실패면 명령을 버립니다.
 - **`gaze_app`의 '로봇 정지'**: 음성 칸의 버튼은 `voice_window`처럼 `/cobot2/emergency_stop`만 부릅니다. `ExecuteTask` 작업도 멈춥니다. 앱은 이동을 직접 요청하지 않습니다.
 - **`GazeRequest.STOP`은 비상 정지가 아닙니다**: `gaze_node`가 시킨 카메라 이동만 멈춥니다(`gaze_node`가 `/cobot2/emergency_stop` 호출). `ExecuteTask` 작업에는 영향이 없습니다. `2 s` 넘은 요청은 버리지만 `STOP`은 늦어도 처리합니다. 두 노드를 다른 PC에서 켜면 시계를 맞춰야 합니다.
-- **한 번 더 묻는 명령 (`gaze_dialog:=true`)**: "눌러줘"(`PRESS`)와 "집어줘"(`HANDOVER`)는 "정말로 …?"에 "응"이라고 해야 `/voice/events`로 나갑니다. 마이크, `/voice/submit_utterance`, 글 토픽 모두 같습니다. 이미 나뉘어 들어오는 `/voice/keyword`는 묻지 않습니다.
+- **한 번 더 묻는 명령 (`gaze_dialog:=true`)**: "눌러줘"(`PRESS`)와 "집어줘"(`PICK_HOLD`)는 "정말로 …?"에 "응"이라고 해야 `/voice/events`로 나갑니다. 마이크, `/voice/submit_utterance`, 글 토픽 모두 같습니다. 이미 나뉘어 들어오는 `/voice/keyword`는 묻지 않습니다.
+- **집은 다음 묻기 (`PICK_HOLD` → `PLACE_HELD`, 제안. 팀 합의 전)**: `PICK_HOLD`가 끝나면 오케스트레이터가 관찰 자세로 보내고 `WATCHING_IDLE` + `holding_object=true`가 됩니다. 이때만 `PLACE_HELD`를 받고, 다른 명령은 `HOLDING_OBJECT`로 거절하되 `WATCHING_IDLE`에 머뭅니다. 이상이 생겨 들고 있는 상태(Fail-Hold)는 전처럼 `NEED_OPERATOR`입니다. 음성 노드는 `/cobot2/orchestrator_state`를 보고 어디에 놓을지 묻습니다. 답이 없으면 계속 들고 30초마다 다시 묻고, 스스로 내려놓지 않습니다.
+- **`PLACE_HELD`의 목적지**: `VoiceEvent`의 `destination` 키워드가 `gaze_point`(확정한 점), `origin`(집었던 자리), 구역 이름 중 하나여야 합니다. 없으면 `NO_DESTINATION`입니다. 점은 `GazeSelection.role="destination"`으로 **한 번만** 오고, 오케스트레이터가 30초 안에 한 번만 씁니다. 실행기는 잡은 방향과 높이를 그대로 쓰며, 작업대 위가 아니거나 팔이 닿지 않으면 **움직이기 전에** `PLACE_REJECTED`로 거절합니다(계속 들고 있음). 폭이 5 mm 넘게 줄었으면 `OBJECT_LOST`입니다.
+- **`GazeRequest.LOOK_PLACE`**: 로봇이 물건을 든 동안 쓰며 **로봇을 움직이지 않습니다.** 지금 자리의 사진에서 시선이 테이블과 만나는 점을 `GazeStatus.stage="point"`로 묻습니다. `DIRECTION`은 점을 3 cm 옮깁니다. 점 둘레 8 cm가 보이고 비어 있어야 `YES`를 받습니다.
 - **`GazeRequest.OPEN` ("헬로 로키")과 `SETUP_*`**: 시선 화면이 꺼져 있을 때 `gaze_app`이 받아, 먼저 설정할 것이 있는지 묻습니다. 묻는 동안 `gaze_app`이 `GazeStatus.stage="setup"`을 0.5초마다 보내고(시선 노드가 꺼져 있을 때만), 음성 노드가 물음을 말하고 답을 `SETUP_MAP`(테이블·벽 스캔), `SETUP_GAZE`(시선 보정), `SETUP_SKIP`(시작)으로 보냅니다. 앞의 둘은 화면의 안전 확인을 거쳐야 로봇이 움직입니다. `SETUP_SKIP`은 `gaze_node`를 `start:=wait`로 켜며, **3초 동안 알린 뒤 대기 자세로 이동을 요청합니다**(스페이스, Esc, `STOP`으로 막을 수 있음. 앱 설정이 '로봇 안 움직임'이면 이동 없음). 묻지 않은 답과 2초 지난 답은 버립니다.
 - **표준 메시지 토픽 `/cobot2/table_view/compressed`** (`sensor_msgs/CompressedImage`, `table_scene_node` → `gaze_app`): 위에서 본 테이블 사진. PNG `bgra8`이며 네 번째 채널은 최신 정도(`0` 본 적 없음, `128` 예전 모습, `255` 지금 모습)입니다. 화면 표시용이라 구독자가 있을 때만 보냅니다.
 - **표준 메시지 토픽 `/cobot2/scan_view/compressed`** (`sensor_msgs/CompressedImage`, `scan_node` → `gaze_app`): 웹캠 위치를 맞추는 동안의 두 카메라 화면. **얼굴이 나오므로 저장하거나 녹화하지 않습니다.**
@@ -124,7 +127,7 @@ flowchart LR
 ### 3.3 액션 (Actions)
 | 액션 | 이름 | 제공 노드 | 용도 |
 | :--- | :--- | :--- | :--- |
-| `ExecuteTask.action` | `/cobot2/execute_task` | `task_executor_node` | 7개 태스크(`HANDOVER`, `PLACE_AT`, `PLACE_ON_OBJECT`, `TIDY`, `RETURN_LOOKOUT`, `PRESS`, `PUSH_SLIDE`) 실행 |
+| `ExecuteTask.action` | `/cobot2/execute_task` | `task_executor_node` | 9개 태스크(`HANDOVER`, `PLACE_AT`, `PLACE_ON_OBJECT`, `TIDY`, `RETURN_LOOKOUT`, `PRESS`, `PUSH_SLIDE`, `PICK_HOLD`, `PLACE_HELD`) 실행 |
 | `ManualMove.action` | `/cobot2/manual_move` | `task_executor_node` | `jog`, `move_pose`, `move_above_point`, `move_joints`, `jog_joint`, `move_gripper`, `lookout` 수동 제어 |
 | `SegmentAll.action` | `/cobot2/segment_all` | `segment_action_server_node` | 스냅샷 한 장의 물체 후보 마스크 전체 반환 (시선 대상 선택용, 거르기·순위는 요청자 책임) |
 | `RunScan.action` | `/cobot2/run_scan` | `scan_node`(`cobot2_gaze`) | 테이블·벽·웹캠 위치 스캔 (`job`: `CHECK`, `SCAN`, `HOME`, `WEBCAM`, `CABLES`, 못 본 곳 더 찍기 `CHECK_GAPS`·`GAPS`). 이동은 `ManualMove`로만 함. 취소하거나 부른 쪽이 사라지면 그 자리에 멈추고, 스스로 다시 움직이지 않음 |

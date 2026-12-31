@@ -349,7 +349,7 @@ class App(QtWidgets.QMainWindow):
             return
         old, self.stage, self.stage_t = self.stage, m, time.monotonic()
         if old is not None and m.result_id != old.result_id:
-            self.chosen_t = time.monotonic() if m.result == "confirmed" else -CHOSEN_S
+            self.chosen_t = time.monotonic() if m.result == "confirmed" and old.stage != "point" else -CHOSEN_S
         self.show_guide()
 
     def on_sentence(self, m):
@@ -361,7 +361,7 @@ class App(QtWidgets.QMainWindow):
         now, m = time.monotonic(), self.stage
         on = m is not None and now - self.stage_t < STATUS_S
         self.guide.show_state(m.stage if on else "off", self.voice.state, robot=self.calib.voice_moves if m is not None and m.stage == "setup" else bool((self.state or {}).get("robot")) or m is not None and m.stage in ("moving", "stopped"),
-                              count=m.count if on else 0, chosen=now - self.chosen_t < CHOSEN_S, busy=self.calib is not None and self.calib.busy(), question=self.question)
+                              count=m.count if on else 0, problem=m.problem if on else "", chosen=now - self.chosen_t < CHOSEN_S, busy=self.calib is not None and self.calib.busy(), question=self.question)
 
     def switch_scores(self):
         self.scene.show_scores = not self.scene.show_scores

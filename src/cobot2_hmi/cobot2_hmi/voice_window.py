@@ -49,7 +49,7 @@ RESULTS = {  # 문장이 어떻게 되었는지: (글, 색)
     "ignored": ("부른 말이 아님", "#8a8f98"),
     "no_command": ("명령·키워드 없음", GRAY),
 }
-COMMANDS = {"PLACE_AT": "옮겨줘", "PRESS": "눌러줘", "HANDOVER": "가져다줘", "RETURN_LOOKOUT": "돌아가"}
+COMMANDS = {"PLACE_AT": "옮겨줘", "PRESS": "눌러줘", "HANDOVER": "가져다줘", "RETURN_LOOKOUT": "돌아가", "PICK_HOLD": "집어줘", "PLACE_HELD": "내려놔"}
 THIS = "이거·그거·저거"
 LOG_COLORS = {Log.WARN: ORANGE, Log.ERROR: RED, Log.FATAL: RED}
 

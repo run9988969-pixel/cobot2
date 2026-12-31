@@ -25,6 +25,13 @@ _MAP = re.compile(r"환경|(?<!\w)맵|지도")
 _EYES = re.compile(r"초[점첨]|촛점|시선|(?<!\w)눈")
 _SKIP = re.compile(r"(?<!\w)안\s?(?:해|할|하)|괜찮|됐어|필요\s?없")
 _SURE = re.compile(r"^\W*(?:네|예|응|그래|정말(?:로)?|진짜(?:로)?)(?!\w)")
+_PICK = re.compile(r"(?<!\w)(?:집(?:기|을게|을래|는\s?(?:거|것|걸)|자)|들어\s?(?:줘|올려))")
+_PRESS = re.compile(r"(?<!\w)누(?:르기|를게|를래|르는\s?(?:거|것|걸)|르자)")
+_ORIGIN = re.compile(r"제\s?자리|(?:원래|아까|있던|집었던|처음)\s?(?:있던\s?)?(?:자리|곳|데|대로)|원위치")
+_FIXED = re.compile(r"(?:정해진|정한|기본|지정된?)\s?(?:자리|곳|위치|데)")
+_HERE = re.compile(r"(?<!\w)(?:여기|저기|거기|요기|이쪽|저쪽|그쪽|(?:이|저|그)\s?(?:곳|자리))(?:다가|다|에다가|에다|에|로|으로)?(?!\w)")
+_ELSEWHERE = re.compile(r"다른\s?(?:곳|데|자리|쪽)")
+_PUT = re.compile(r"내려|내리|놓|놔|둬|두자|옮겨|옮기")
 _STOP = re.compile(r"(?<!\w)(?:멈춰(?:\s?줘)?|멈추세요|정지|스톱|스탑|stop)(?!\w)", re.IGNORECASE)
 _WAYS = {"left": r"왼\s?쪽|왼편|좌측", "right": r"오른\s?쪽|오른편|우측",
          "up": r"위\s?쪽|위(?:로|에)?|윗쪽|상단", "down": r"아래\s?쪽|아래(?:로|에)?|밑(?:으로|에|쪽)?|하단"}
@@ -103,7 +110,7 @@ def points(text):
 
 
 def commands(text):
-    """물건에 시키는 명령들 (PLACE_AT, HANDOVER, PRESS).
+    """물건에 시키는 명령들 (PLACE_AT, HANDOVER, PRESS, PICK_HOLD). 내려놓기는 들고 있을 때만 쓰는 말이라 put_answer가 맡는다.
 
     `voice_parser`는 "멈춰줘", "다시 말해줘", "이거 안 옮겨줘"의 "줘"를 건네 달라는 말로, "두 번째"의 "두"를 놓으라는 말로 본다.
     로봇이 움직이는 말이므로 "줘"만 있는 말은 "이거"와 함께 말했을 때만 받고, 하지 말라는 말은 받지 않는다.
@@ -112,7 +119,7 @@ def commands(text):
         return []
     this, found = points(text), []
     for e in _events(text):
-        if e.kind != KIND_COMMAND or e.canonical == "RETURN_LOOKOUT" or e.raw_text == "두":
+        if e.kind != KIND_COMMAND or e.canonical in ("RETURN_LOOKOUT", "PLACE_HELD") or e.raw_text == "두":
             continue
         if this or not _BARE_ASK.match(e.raw_text):
             found.append(e.canonical)
@@ -125,18 +132,61 @@ def really(text):
         for e in _events(text):
             if e.canonical == "PRESS":
                 return "press"
-            if e.canonical == "HANDOVER" and e.raw_text[0] in "집잡":
+            if e.canonical == "PICK_HOLD":
                 return "pick"
     return ""
 
 
+def what_answer(text):
+    """ "집을까요, 누를까요?"의 답을 시킬 말로 바꾸기: "집기요" → "이거 집어줘". 이미 명령이거나 모르면 빈 문자열"""
+    if commands(text) or _NEVER.search(text) or _NO.search(text):
+        return ""
+    pick, press = _PICK.search(text), _PRESS.search(text)
+    return "" if bool(pick) == bool(press) else "이거 집어줘" if pick else "이거 눌러줘"
+
+
+PUT = {"here": "본 곳에 내려놔", "fixed": "정해진 자리에 내려놔", "origin": "원래 자리에 내려놔"}        # 로봇 작업에 넘기는 말
+
+
+def put_answer(text):
+    """들고 있는 물건을 어떻게 할지의 답. here: 말하면서 본 곳, other: 다른 곳(보라고 한다), fixed: 정해진 자리, origin: 집었던 자리, cancel, 모르면 빈 문자열"""
+    if _NEVER.search(text) or is_stop(text):
+        return ""
+    if _CANCEL.search(text):
+        return "cancel"
+    found = [name for name, words in (("origin", _ORIGIN), ("fixed", _FIXED), ("other", _ELSEWHERE), ("here", _HERE)) if words.search(text)]
+    if len(found) > 1:                                           # "여기 말고 다른 곳에"
+        return "other" if found == ["other", "here"] else ""
+    return found[0] if found else "other" if _PUT.search(text) else ""
+
+
 def really_answer(text, kind, short_yes=False):
     """ "정말로 눌러줍니까?"의 답: yes, no. 모르거나 다른 명령이면 빈 문자열. short_yes: "응", "네" 한마디도 믿을지"""
+    if kind in ("fixed", "origin") and put_answer(text) not in ("", "cancel"):         # "응, 원래 자리에 내려놔"는 답이고, 다른 곳을 말하면 바꾼 것이다
+        return "yes" if put_answer(text) in (kind, "other" if not _ELSEWHERE.search(text) else kind) and not _NO.search(text) and (_SURE.match(text) or _YES.search(text)) else ""
     if commands(text):                                           # "응, 눌러줘"는 답이고, "아니 옮겨줘"는 새 명령이다
         return "yes" if really(text) == kind and not _NO.search(text) and (_SURE.match(text) or _YES.search(text)) else ""
     if _NO.search(text) or _CANCEL.search(text) or _NEVER.search(text) or _SKIP.search(text) or is_stop(text):
         return "no"
     return "yes" if _YES.search(text) or short_yes and _SHORT_YES.match(text) else ""
+
+
+def point_answer(text, short_yes=False):
+    """ "여기에 내려놓을까요?"의 답. ("yes", None), ("way", "left"), ("no", None), ("cancel", None), 모르거나 다른 곳을 말하면 (None, None)"""
+    if _NEVER.search(text) or is_stop(text):
+        return "no", None
+    if _CANCEL.search(text):
+        return "cancel", None
+    ways = [name for name, words in _WAY.items() if words.search(text)]
+    if ways:                                                     # "조금 왼쪽으로 옮겨줘"
+        return ("way", ways[0]) if len(ways) == 1 and not _YES.search(text) else (None, None)
+    where, no = put_answer(text), bool(_NO.search(text))
+    if where in ("origin", "fixed") or _ELSEWHERE.search(text) or no and where:
+        return None, None
+    if no:
+        return "no", None
+    put = where == "other" or where == "here" and _SURE.match(text)          # "내려놔", "응, 여기에 내려놔"
+    return ("yes", None) if put or _YES.search(text) or short_yes and _SHORT_YES.match(text) else (None, None)
 
 
 def split_end(text):

@@ -112,7 +112,7 @@ def test_press_and_pick_are_asked_once_more(text, kind, command):
     assert not world.quick("응") and world.team == [command]           # 한 번만 보낸다
     from cobot2_orchestrator.voice_parser import parse_utterance
     events = parse_utterance(command, utterance_id=1)
-    assert [e.canonical for e in events] == ["THIS", dict(press="PRESS", pick="HANDOVER")[kind], "END"]
+    assert [e.canonical for e in events] == ["THIS", dict(press="PRESS", pick="PICK_HOLD")[kind], "END"]
 
 
 @pytest.mark.parametrize("answer", ["아니", "아니요.", "취소", "누르지 마", "안 눌러", "멈춰", "안 할래"])
@@ -150,6 +150,155 @@ def test_press_without_choosing_is_also_asked(stage):
     assert world.sentence("버튼 눌러줘") and world.team == [] and world.said == [SAY["press"]]
     assert world.sentence("맞아") and world.team == ["버튼 눌러줘"]
     assert not world.sentence("해머 가져다줘")                           # 나머지 명령은 전처럼 바로 간다
+
+
+# ------------------------------------------------- 집은 다음 ---
+class Holding(World):
+    """오케스트레이터까지 흉내 낸다. 물건을 골라 "집어줘"라고 해서 로봇이 들고 있는 때부터 시작한다."""
+
+    def __init__(self, picked=True):
+        super().__init__()
+        self.uid = 7
+        self.orch("WATCHING_IDLE", False)
+        self.asking()
+        self.quick("맞아")
+        self.status("idle", result="confirmed")
+        assert self.said[-1] == SAY["what"] == "골랐습니다. 집을까요, 누를까요?"
+        assert self.sentence("집기요") and self.said[-1] == SAY["pick"] and self.sentence("응", "응") and self.team == ["이거 집어줘"]
+        self.said.clear()
+        self.orch("WATCHING_IDLE", False)                               # 아직 받기 전의 소식
+        self.uid += 1
+        self.orch("PRE_CHECK", False)
+        self.orch("EXECUTING", True)
+        assert self.said == [] and not self.dialog.holding
+        self.orch("WATCHING_IDLE", picked, "" if picked else "GRASP_MISSED")
+        self.team.clear()
+        self.sent.clear()
+
+    def orch(self, state, holding, error=""):
+        self.dialog.on_task(dict(state=state, holding=holding, action="", error=error, utterance=self.uid))
+        self.dialog.run_waiting()
+
+    def later(self, seconds):
+        self.now += seconds
+        self.dialog.seen = self.dialog.task_seen = self.now
+        self.dialog.tick()
+
+    def pointing(self, **problem):
+        assert self.sentence("로키") and self.sent == [("LOOK_PLACE", None)]
+        self.said.clear()
+        self.sent.clear()
+        self.status("point", 0, 0 if problem else 1, **problem)
+        self.orch("WATCHING_IDLE", True)
+
+
+def test_after_picking_asks_where_to_put_it_and_never_gives_up():
+    world = Holding()
+    assert world.said == [SAY["held"]] and world.dialog.question == "held" and world.woken
+    world.orch("WATCHING_IDLE", True)
+    world.later(20)
+    assert len(world.said) == 1
+    for n in range(2, 5):                                               # 답이 없으면 계속 들고 다시 묻는다
+        world.later(31)
+        assert len(world.said) == n and world.said[-1] == SAY["held_again"]
+    assert world.team == [] and world.sent == []
+    world = Holding(picked=False)
+    assert world.said == [SAY["pick_no"]] and not world.dialog.question
+    world.later(40)
+    assert len(world.said) == 1
+
+
+@pytest.mark.parametrize("text", ["여기에 내려줘", "저기에 놔줘", "로키", "로키, 여기", "이쪽에다 내려놔"])
+def test_look_at_the_place_then_yes(text):
+    world = Holding()
+    assert world.sentence(text) and world.sent == [("LOOK_PLACE", None)] and world.team == []
+    world.said.clear()
+    world.status("point", 0, 1)
+    assert world.said == [SAY["point"]]
+    assert world.sentence("왼쪽으로 조금 옮겨줘") and world.sent[-1] == ("DIRECTION", "left")
+    world.status("point", 0, 1)
+    world.status("point", 0, 1)
+    assert world.said == [SAY["point"]] * 2 and world.team == []        # 옮긴 다음 다시 묻는다
+    assert world.quick("맞아") and world.sent[-1] == ("YES", None) and world.team == []
+    world.status("idle", result="confirmed")
+    assert world.team == ["본 곳에 내려놔"] and not world.dialog.holding
+    world.uid += 1
+    world.orch("EXECUTING", True)
+    world.orch("WATCHING_IDLE", False)
+    assert world.said[-1] == SAY["placed"] and not world.dialog.question
+
+
+def test_other_answers_at_the_point():
+    for text in ("네", "응, 여기에 내려놔", "내려놔", "여기 맞아"):
+        world = Holding()
+        world.pointing()
+        assert world.sentence(text, text) and world.sent == [("YES", None)], text
+    world = Holding()
+    world.pointing()
+    assert world.sentence("네", "") and world.sent == []                 # 짧은 "네"는 두 방법 모두 들어야 한다
+    for text, said in (("아니", "point_other"), ("음 글쎄", "again"), ("다른 곳에", "where")):
+        world = Holding()
+        world.pointing()
+        assert world.sentence(text) and world.said[-1] == SAY[said] and world.sent == [] and world.team == [], text
+    world = Holding()
+    world.pointing()
+    assert world.sentence("취소") and world.sent == [("CANCEL", None)]
+    world.status("idle", result="cancelled")
+    assert world.said[-1] == SAY["held_again"] and world.team == []
+    world = Holding()                                                   # 점 대신 정해진 자리로 바꾸기
+    world.pointing()
+    assert world.sentence("그냥 정해진 자리에 놔줘") and world.sent == [("CANCEL", None)] and world.said[-1] == SAY["fixed"]
+    world.status("point", 0, 1)
+    world.status("idle", result="cancelled")
+    assert world.said[-1] == SAY["fixed"] and world.sentence("응", "응") and world.team == ["정해진 자리에 내려놔"]
+    world = Holding()
+    world.pointing(problem="not_free")
+    assert world.said == [SAY["not_free"]]
+    world.later(31)
+    assert world.said == [SAY["not_free"]] * 2
+
+
+@pytest.mark.parametrize("text, kind, command", [
+    ("정해진 자리에 놓아줘", "fixed", "정해진 자리에 내려놔"), ("원래 자리에 내려놔", "origin", "원래 자리에 내려놔"), ("제자리에", "origin", "원래 자리에 내려놔"),
+    ("취소", "origin", "원래 자리에 내려놔")])
+def test_put_down_without_looking_is_asked_once_more(text, kind, command):
+    from cobot2_orchestrator.voice_parser import parse_utterance
+    world = Holding()
+    assert world.sentence(text) and world.said[-1] == SAY[kind] and world.team == [] and world.dialog.question == kind
+    assert world.sentence("아니") and world.said[-1] == SAY["held_again"] and world.team == []
+    assert world.sentence(text) and world.quick("응") and world.team == [command]
+    events = [e.canonical for e in parse_utterance(command, utterance_id=1)]
+    assert events == [dict(fixed="place_default", origin="origin")[kind], "PLACE_HELD", "END"]
+
+
+def test_words_that_do_nothing_while_holding():
+    world = Holding()
+    for text in ("이거 눌러줘", "로키 이거 가져다줘", "내려놓지 마", "대기 자세로", "안녕하세요", "멈춰", "환경 설정"):
+        world.sentence(text)
+    assert world.team == [] and all(a == "LOOK_PLACE" for a, _ in world.sent)
+    world = Holding()
+    assert world.sentence("다른 곳에 내려줘") and world.said[-1] == SAY["where"] and world.sent == []
+    world.sentence("로키")
+    world.status("idle", result="refused")
+    assert world.said[-1] == SAY["where"]
+
+
+def test_place_refused_or_stopped():
+    world = Holding()
+    world.sentence("정해진 자리에")
+    world.sentence("응", "응")
+    world.uid += 1
+    world.orch("EXECUTING", True)
+    world.orch("WATCHING_IDLE", True, "PLACE_REJECTED")
+    assert world.said[-1] == SAY["place_no"] and world.dialog.holding
+    world.sentence("정해진 자리에")
+    world.sentence("응", "응")
+    world.uid += 1
+    world.orch("NEED_OPERATOR", True, "CANCELED")
+    n = len(world.said)
+    assert world.said[-1] == SAY["operator"] and not world.dialog.holding
+    world.later(40)
+    assert len(world.said) == n                                          # 사람이 확인할 때까지 묻지도 움직이지도 않는다
 
 
 def asked():
@@ -430,7 +579,7 @@ def test_not_a_command_for_the_robot(text):
 
 
 @pytest.mark.parametrize("text, wanted", [("이거 옮겨줘", "PLACE_AT"), ("이거 3번으로 옮겨줘", "PLACE_AT"), ("이거 눌러줘", "PRESS"), ("저거 가져와", "HANDOVER"),
-                                          ("저거 집어줘", "HANDOVER"), ("해머 가져다줘", "HANDOVER"), ("이거 안으로 옮겨줘", "PLACE_AT")])
+                                          ("저거 집어줘", "PICK_HOLD"), ("해머 가져다줘", "HANDOVER"), ("이거 안으로 옮겨줘", "PLACE_AT")])
 def test_commands(text, wanted):
     assert commands(text)[:1] == [wanted] and to_team(text) and team_command(text)
 
@@ -750,7 +899,8 @@ def talk(robot):  # noqa: F811
     from rclpy.parameter import Parameter
     from sensor_msgs.msg import CompressedImage
     from test_gaze_robot import FakeScreen, H, LOOK, Tracker, W
-    _, back, world, _, _ = robot
+    _, back, world, control, _ = robot
+    world["control"] = control
 
     def segment(handle):
         masks = []
@@ -840,6 +990,62 @@ def test_talk_goes_through_the_team_orchestrator(talk, together):
             t.say("이거 옮겨줘")
         t.wait(lambda: ("PLACE_AT", "SUCCEEDED") in states, 20.0)
         assert [mode for mode, *_ in asked] == ["click"] and asked[0][1] > 0
+    finally:
+        team.shutdown_worker()
+        t.world["executor"].remove_node(team)
+        team.destroy_node()
+
+
+def test_talk_pick_hold_look_and_put_down(talk):
+    """집기 → 들고 묻기 → 본 곳에 점 찍기 → 옮기기 → 확인 → 그 점에 내려놓기. 시선 쪽은 든 채로 로봇을 움직이지 않는다."""
+    from cobot2_msgs.msg import GraspTarget
+    from cobot2_msgs.srv import EstimateGrasp
+    from cobot2_orchestrator.task_orchestrator_node import TaskOrchestratorNode
+    from rclpy.callback_groups import ReentrantCallbackGroup
+    t, goals = talk, []
+
+    def estimate(req, res):
+        res.success, res.target = True, GraspTarget(grasp_ok=True, name="x", width_m=0.045, height_m=0.05)
+        res.target.header.frame_id = res.target.grasp_pose.header.frame_id = "base_link"
+        p = res.target.grasp_pose.pose
+        p.position.x, p.position.z, p.orientation.x, p.orientation.w = 0.45, 0.1, 1.0, 0.0
+        return res
+    t.world["node"].create_service(EstimateGrasp, "/cobot2/estimate_grasp", estimate, callback_group=ReentrantCallbackGroup())
+    send = t.back.send_move_line
+    t.back.send_move_line = lambda goal, *a, **k: (goals.append(list(goal)), send(goal, *a, **k))[1]
+    team = TaskOrchestratorNode()
+    t.world["executor"].add_node(team)
+    engine = t.world["control"].executor_engine
+    try:
+        t.wait(lambda: t.node._dialog.task is not None)
+        t.say("로키")
+        t.wait(lambda: any(ASK in s for s in t.said))
+        t.say("맞아")
+        t.wait(lambda: SAY["what"] in t.said)
+        t.say("집어줘")
+        t.wait(lambda: SAY["pick"] in t.said)
+        assert not goals
+        t.say("응")
+        t.wait(lambda: SAY["held"] in t.said, 25.0)
+        assert engine.holding_object and np.allclose(t.back.joints, engine.zone_config.lookout_joints_deg, atol=1.0)
+        moves, n = len(t.world["moves"]), len(goals)
+        eye = t.gaze.voice.past[-1][0].eye
+        way = np.array([330.0, 90.0, 0.0]) - eye
+        t.gaze.way = lambda look: way / np.linalg.norm(way)              # 테이블의 그 점을 본다
+        time.sleep(1.2)
+        t.say("여기에 내려줘")
+        t.wait(lambda: SAY["point"] in t.said)
+        spot = t.gaze.question.found[0]["point"].copy()
+        assert np.allclose(spot[:2], [330.0, 90.0], atol=5)
+        t.say("오른쪽")
+        t.wait(lambda: abs(t.gaze.question.found[0]["point"][0] - spot[0] - 30) < 1)
+        assert len(t.world["moves"]) == moves and len(goals) == n and engine.holding_object
+        t.wait(lambda: t.said.count(SAY["point"]) == 2)
+        t.say("맞아")
+        t.wait(lambda: SAY["placed"] in t.said, 25.0)
+        low = min(goals[n:], key=lambda p: p[2])
+        assert np.allclose(low[:2], spot[:2] + [30, 0], atol=2) and not engine.holding_object
+        assert t.log[-3:] == ["gaze_point", "PLACE_HELD", "END"] and t.log.count("selection") == 2
     finally:
         team.shutdown_worker()
         t.world["executor"].remove_node(team)

@@ -32,6 +32,7 @@ from .lens_looks import LensLooks
 from .live_view import advice, BLUE, BROWN, GREEN, ORANGE, webcam_picture
 from .look_flow import LookFlow
 from .look_plan import load_look, LookPlan
+from .place_question import PlaceQuestion
 from .question import Question
 from .robot_look import RobotLook
 from .screen import AppScreen
@@ -227,6 +228,8 @@ class GazeNode(Node):
                 self.hear_look(m, now)
             elif m.action == GazeRequest.HOME:
                 self.hear_home(now)
+            elif m.action == GazeRequest.LOOK_PLACE:
+                self.hear_place(m, now)
             elif m.action in SPOKEN and self.question is not None:
                 self.question.hear(SPOKEN[m.action], now, m.number, m.direction)
             if v.stops != stops:                        # 처리하는 사이에 멈추라고 했다
@@ -258,6 +261,21 @@ class GazeNode(Node):
             self.go("back", now)
         else:
             self.look_at(look, now)
+
+    def hear_place(self, m, now):
+        """들고 있는 물건을 내려놓을 곳 묻기: 말하기 시작한 때 보던 테이블 위의 점. 로봇은 움직이지 않는다."""
+        v, look = self.voice, self.steady(now, self.voice.looks_at(m.heard), "'로키'라고 말하세요")
+        asking = isinstance(self.question, PlaceQuestion)
+        if look is None or self.flow is not None or self.question is not None and not asking or self.robot is not None and self.robot.busy():
+            v.finished("refused")
+            return
+        try:
+            photo = self.camera.photo()
+        except NoPicture as e:
+            self.hint = now, in_words(str(e))
+            v.finished("no_camera")
+            return
+        self.question = PlaceQuestion(photo, *look, now, self.maps.table_z, self.maps.table_box)
 
     def hear_home(self, now):
         v = self.voice
@@ -364,6 +382,10 @@ class GazeNode(Node):
     def confirmed(self, q, now, tell=True):
         """확정한 물건을 알리고 보정에 더한다. tell=False: 로봇이 멈춘 상태라 다른 노드에 알리지 않는다."""
         point = np.round(q.answer["point"], 1).tolist()
+        if q.answer["kind"] == "place":                 # 사람이 옮긴 점일 수 있어 시선 보정에는 쓰지 않는다
+            self.selection.place_at(point)
+            self.sure = now, q.surface, point, q.answer["name"]
+            return
         if tell:
             self.selection.confirm(point, q.answer["name"])
             self.sure = now, q.surface, point, q.answer["name"]
