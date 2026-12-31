@@ -51,7 +51,7 @@ DEFAULT_COMMAND_SPECS: Dict[str, dict] = {
     "HANDOVER": {
         "spoken": ("가져와", "가지고 와", "줘", "건네"),
         "stem": ("가져오", "가지고 오", "건네"),
-        "with_ask": ("가져다", "갖다"),
+        "with_ask": ("가져다", "갖다", "집어", "잡아"),
     },
     "RETURN_LOOKOUT": {
         "spoken": ("복귀", "돌아가", "관찰자세", "홈으로"),

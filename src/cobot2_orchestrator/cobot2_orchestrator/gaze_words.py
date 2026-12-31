@@ -24,6 +24,7 @@ _HOME = re.compile(r"^\W*(?:로봇(?:아|은|을)?\W+)?(?:이제\s+)?(?:다시\s
 _MAP = re.compile(r"환경|(?<!\w)맵|지도")
 _EYES = re.compile(r"초[점첨]|촛점|시선|(?<!\w)눈")
 _SKIP = re.compile(r"(?<!\w)안\s?(?:해|할|하)|괜찮|됐어|필요\s?없")
+_SURE = re.compile(r"^\W*(?:네|예|응|그래|정말(?:로)?|진짜(?:로)?)(?!\w)")
 _STOP = re.compile(r"(?<!\w)(?:멈춰(?:\s?줘)?|멈추세요|정지|스톱|스탑|stop)(?!\w)", re.IGNORECASE)
 _WAYS = {"left": r"왼\s?쪽|왼편|좌측", "right": r"오른\s?쪽|오른편|우측",
          "up": r"위\s?쪽|위(?:로|에)?|윗쪽|상단", "down": r"아래\s?쪽|아래(?:로|에)?|밑(?:으로|에|쪽)?|하단"}
@@ -116,6 +117,26 @@ def commands(text):
         if this or not _BARE_ASK.match(e.raw_text):
             found.append(e.canonical)
     return found
+
+
+def really(text):
+    """보내기 전에 한 번 더 물을 명령인지: press(눌러줘), pick(집어줘), 아니면 빈 문자열"""
+    if commands(text):
+        for e in _events(text):
+            if e.canonical == "PRESS":
+                return "press"
+            if e.canonical == "HANDOVER" and e.raw_text[0] in "집잡":
+                return "pick"
+    return ""
+
+
+def really_answer(text, kind, short_yes=False):
+    """ "정말로 눌러줍니까?"의 답: yes, no. 모르거나 다른 명령이면 빈 문자열. short_yes: "응", "네" 한마디도 믿을지"""
+    if commands(text):                                           # "응, 눌러줘"는 답이고, "아니 옮겨줘"는 새 명령이다
+        return "yes" if really(text) == kind and not _NO.search(text) and (_SURE.match(text) or _YES.search(text)) else ""
+    if _NO.search(text) or _CANCEL.search(text) or _NEVER.search(text) or _SKIP.search(text) or is_stop(text):
+        return "no"
+    return "yes" if _YES.search(text) or short_yes and _SHORT_YES.match(text) else ""
 
 
 def split_end(text):

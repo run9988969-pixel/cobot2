@@ -615,6 +615,9 @@ def test_every_word_of_the_guide_works():
                 if word == "헬로 로키":
                     assert asked
                 elif word.endswith("줘"):
+                    if chosen and word in ("집어줘", "눌러줘"):                # 한 번 더 묻는다
+                        assert not w.team and [x for x, _ in guide(stage, question=w.dialog.question)[1]] == ["응", "아니요"]
+                        w.quick("응")
                     assert w.team if chosen else got == ["LOOK"] and w.dialog.pending, (stage, word)
                 elif word == "아니":
                     assert got == ["KEEP"]
@@ -643,6 +646,9 @@ def test_guide_follows_the_state(app):
     assert "무엇을 할까요" in w.guide.state.text()
     w.on_sentence(VoiceSentence(status="sent"))
     assert "무엇을 할까요" not in w.guide.state.text()
+    w.on_voice(VoiceStatus(state="listening", question="press"))
+    assert "정말로 눌러줍니까" in w.guide.state.text() and "응" in w.guide.words.text()
+    w.on_voice(VoiceStatus(state="waiting"))
     w.stage_t -= 10
     w.calib.kind = None
     w.show_guide()

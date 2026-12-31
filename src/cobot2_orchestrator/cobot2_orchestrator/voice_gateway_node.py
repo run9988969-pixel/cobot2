@@ -194,7 +194,7 @@ class VoiceGatewayNode(Node):
         return True
 
     def _send_status(self, d: dict) -> None:
-        msg = VoiceStatus(**d)
+        msg = VoiceStatus(**d, question=self._dialog.question if self._dialog is not None else "")
         msg.header.stamp = self.get_clock().now().to_msg()
         self._pub_status.publish(msg)
 

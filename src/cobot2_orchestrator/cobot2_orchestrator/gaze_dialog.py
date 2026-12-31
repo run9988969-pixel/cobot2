@@ -6,6 +6,7 @@
 "맞아"             그 물건으로 정하고, 미리 말한 명령이 있으면 넘기기. 없으면 무엇을 할지 묻기
 "왼쪽", "3번"      다른 물건으로 바꾸고 다시 묻기
 "대기 자세"        로봇을 대기 자세로 돌려보내기
+"눌러줘", "집어줘"  보내기 전에 "정말로 눌러줍니까?" 하고 한 번 더 묻고, "응"일 때만 넘기기
 "취소", "멈춰"     그만두기, 카메라를 보내는 로봇 멈추기 (비상정지를 대신하지 않는다)
 
 길 가까이에 물건이 보일 때는 말로 답할 수 없고 키보드로만 답한다. 멈춘 뒤에는 "대기 자세로"만 받는다.
@@ -25,6 +26,7 @@ log = logging.getLogger("cobot2.voice.gaze")
 GAZE_ALIVE_SECONDS = 3.0        # 상태가 이만큼 안 오면 꺼진 것으로 본다
 GAZE_COMMAND_SECONDS = 90.0     # "로키, 이거 옮겨줘"의 명령을 확인이 끝날 때까지 기억하는 시간
 GAZE_HELD_SECONDS = 25.0        # "무엇을 할까요?" 하고 물은 뒤 답을 기다리는 시간. 오케스트레이터는 고른 물건을 30초 동안 쓴다
+REALLY_SECONDS = 25.0           # "정말로 눌러줍니까?"의 답을 기다리는 시간
 OFF_SECONDS = 20.0              # 꺼져 있다는 안내를 되풀이하지 않는 시간
 SETUP_GAP_SECONDS = 2.0         # 설정 물음에 답한 뒤 이 동안 온 "묻는 중" 소식은 늦게 온 것으로 본다
 STOP_FRAMES = 3                 # "멈춰" 만 이만큼 이어서 들리면 멈춘다. 다른 말이 잠깐 그렇게 들리는 것을 거른다
@@ -48,6 +50,10 @@ SAY = {
     "keyboard": "화면을 확인하고 키보드로 답해 주세요.",
     "stopped": "멈췄습니다. 주변을 확인하고, 대기 자세로 라고 말해 주세요.",
     "what": "골랐습니다. 무엇을 할까요?",
+    "press": "정말로 눌러줍니까?",
+    "pick": "정말로 집어서 건네줍니까?",
+    "yes_or_no": "응이나 아니요로 답해 주세요.",
+    "late": "시간이 지나서 보내지 않았습니다. 다시 말해 주세요.",
     "sent": "명령을 보냈습니다.",
     "off": "팀 로봇 작업 프로그램이 꺼져 있어 보내지 못했습니다.",
     "cut_end": "물체가 잘려 있어 고를 수 없습니다. 다른 물체를 말해 주세요.",
@@ -76,6 +82,7 @@ class GazeDialog:
         self.stops = 0                                # "멈춰" 가 이어서 들린 횟수
         self.redo_at, self.puzzled = None, False      # 물체를 바꾸라고 한 뒤 다시 물을 때, "다시 말해 주세요" 를 했는지
         self.setup_at, self.starting = -SETUP_GAP_SECONDS, False     # 설정 물음에 답한 때, 답이 "아니요"라 대기 자세로 가며 시작하는지
+        self.really = None                            # 한 번 더 묻는 중: (press나 pick, 명령, 언제까지)
         self.events = queue.Queue()
 
     def start(self):
@@ -116,6 +123,8 @@ class GazeDialog:
             if fresh:
                 self.result_id, self.greeted, self.asked = new["result_id"], False, None
                 self._forget()
+            if new["stage"] != "idle":                # 그새 다른 일을 시작했다
+                self.really = None
             if new["result_id"] != self.result_id:
                 self.result_id = new["result_id"]
                 self._result(new["result"])
@@ -177,6 +186,7 @@ class GazeDialog:
         if result == "confirmed" and self.pending and self.clock() - self.pending_at < GAZE_COMMAND_SECONDS:
             command = self.pending
             self._forget()
+            self.what_until = self.clock() + GAZE_HELD_SECONDS
             self._send(command)
         elif result == "confirmed" and mine:
             self._forget()
@@ -188,14 +198,62 @@ class GazeDialog:
             if mine:
                 self.say(SAY[{"cancelled": "cancelled", "no_camera": "no_camera", "home": "home_end"}.get(result, "refused")])
 
+    @property
+    def question(self):
+        """한 번 더 묻는 중이면 press나 pick (화면용)"""
+        really = self.really
+        return really[0] if really and self.clock() < really[2] else ""
+
     def _send(self, command):
+        """눌러줘와 집어줘는 한 번 더 묻고, 나머지는 바로 보낸다."""
+        kind, now = words.really(command), self.clock()
+        if not kind:
+            self._send_now(command)
+            return
+        # 고른 물건은 오케스트레이터가 30초만 쓰므로, 고른 뒤라면 그 안에 끝나게 한다
+        self.really, self.puzzled = (kind, command, self.what_until + 3 if now < self.what_until else now + REALLY_SECONDS), False
+        self.say(SAY[kind])
+        self.wake()
+
+    def _really(self, text, short_yes):
+        """한 번 더 물은 것의 답이면 처리하고 True. 다른 명령이나 "로키"면 묻던 것을 버리고 False"""
+        with self.lock:
+            if self.really is None:
+                return False
+            kind, command, until = self.really
+            answer, late = words.really_answer(text, kind, short_yes), self.clock() > until
+            other = late or words.commands(text) or words.is_hello(text) or words.split_look(text)[0] or words.is_home(text)
+            if answer or other:
+                self.really = None
+            if answer == "no":
+                self._forget()
+        if answer == "no":
+            self.say(SAY["cancelled"])
+        elif answer:
+            self.say(SAY["late"]) if late else self.events.put(lambda: self._send_now(command))
+        elif other:
+            return False
+        elif not self.puzzled:                        # 잡음에 자꾸 대답하지 않게 한 번만
+            self.puzzled = True
+            self.say(SAY["yes_or_no"])
+            self.wake()
+        return True
+
+    def _direct(self, text):
+        """시선으로 고르지 않고 한 말. 한 번 더 물을 명령이면 붙잡는다."""
+        if not words.really(text):
+            return False
+        self.events.put(lambda: self._send(text))
+        return True
+
+    def _send_now(self, command):
         self.what_until = 0.0
         good = self.send_team(command)
         log.info("확인한 물건에 시킴: %s (%s)", command, "넘김" if good else "받는 곳이 없음")
         self.say(SAY["sent" if good else "off"])
 
     def _forget(self):
-        self.pending, self.what_until = "", 0.0
+        self.pending, self.what_until, self.really = "", 0.0, None
 
     def _keep(self, command):
         self.pending, self.pending_at = command, self.clock()
@@ -240,6 +298,13 @@ class GazeDialog:
 
         free: 같은 소리를 실시간 글자(Vosk)가 들은 것. 둘이 다르면 처리하지 않고 Whisper 에 맡긴다."""
         text = text.strip()
+        if self.really is not None:
+            heard_too = set("응네예음그맞") & set(text if free is None else free)
+            if not words.sure(text, text if free is None else free):
+                return False
+            answer = words.really_answer(text, self.really[0], bool(heard_too))
+            if answer == "no" or answer and heard_too:
+                return self._really(text, True)
         if not self.active or not words.sure(text, text if free is None else free):
             return False
         stage = self.stage
@@ -262,11 +327,13 @@ class GazeDialog:
 
     def sentence(self, text, heard, quick_text=""):
         """Whisper 가 알아들은 문장. 시선 대화에서 처리했으면 True"""
+        if self._really(text, words.find_answer(quick_text, True)[0] == "yes"):      # "응"은 두 방법 모두 그렇게 들었을 때만
+            return True
         if not self.active:
             if words.is_hello(text):
                 self.hello()
                 return True
-            return False
+            return self._direct(text)
         stage = self.stage
         if words.is_hello(text):
             return True
@@ -302,7 +369,7 @@ class GazeDialog:
         if command and stage == "idle" and self.clock() < self.what_until:
             self.events.put(lambda: self._send(command))
             return True
-        return stage in ("moving", "masking", "keyboard", "stopped")
+        return stage in ("moving", "masking", "keyboard", "stopped") or self._direct(text)
 
     def _ask_again(self):
         with self.lock:

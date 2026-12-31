@@ -92,10 +92,10 @@ def test_hello_rokey_asks_for_the_gaze_window():
     w.dialog.launch = lambda: asked.append(1) or True
     w.dialog.hello()
     w.dialog.hello()
-    assert asked == [1] and w.said == [SAY["start"]]
+    assert asked == [1, 1] and w.said == []             # 묻는 말은 앱이 받아 "setup" 상태가 된 다음에 한다
     w.status("idle")
     w.dialog.hello()
-    assert asked == [1]
+    assert asked == [1, 1]                              # 이미 켜져 있다
     w = World()
     w.dialog.launch = lambda: False                     # 켜 줄 창이 없다
     w.dialog.hello()
@@ -166,8 +166,8 @@ def test_window_with_the_real_node(window):
     voice._display.state("listening"), voice._display.live("이거 옮")
     wait(lambda: w.sentence.text() == "이거 옮" and w.stop_button.isEnabled())
     n = voice._display.sentence(None, "", "mic", "writing")
+    wait(lambda: "바꾸는 중" in w.result.text())            # 두 토픽의 순서는 정해져 있지 않다
     voice._display.live("")
-    wait(lambda: "바꾸는 중" in w.result.text())
     assert w.sentence.text() == "이거 옮"
     voice._display.sentence(n, "이거 옮겨줘", "mic", "gaze")
     wait(lambda: "시선" in w.result.text())

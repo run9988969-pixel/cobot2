@@ -127,6 +127,7 @@ class App(QtWidgets.QMainWindow):
             x.setSpacing(0)
         row.addWidget(self.pages, 1)
         self.guide, self.side = VoiceGuide(), self.dark()
+        self.question = ""                              # 음성 노드가 한 번 더 묻는 중인 명령
         self.stage, self.stage_t, self.chosen_t = None, 0.0, -CHOSEN_S          # 시선 노드의 GazeStatus, 받은 때, 물건을 고른 때
         side = QtWidgets.QVBoxLayout(self.side)
         side.setContentsMargins(14, 14, 14, 14)
@@ -360,7 +361,7 @@ class App(QtWidgets.QMainWindow):
         now, m = time.monotonic(), self.stage
         on = m is not None and now - self.stage_t < STATUS_S
         self.guide.show_state(m.stage if on else "off", self.voice.state, robot=self.calib.voice_moves if m is not None and m.stage == "setup" else bool((self.state or {}).get("robot")) or m is not None and m.stage in ("moving", "stopped"),
-                              count=m.count if on else 0, chosen=now - self.chosen_t < CHOSEN_S, busy=self.calib is not None and self.calib.busy())
+                              count=m.count if on else 0, chosen=now - self.chosen_t < CHOSEN_S, busy=self.calib is not None and self.calib.busy(), question=self.question)
 
     def switch_scores(self):
         self.scene.show_scores = not self.scene.show_scores
@@ -536,6 +537,9 @@ class App(QtWidgets.QMainWindow):
     def on_voice(self, m):
         self.scene.voice = m.state, time.monotonic()
         self.voice.on_status(m)
+        if m.question != self.question:
+            self.question = m.question
+            self.show_guide()
 
     def on_picture(self, name, data):
         if not self.gaze_on() or name not in TITLES:

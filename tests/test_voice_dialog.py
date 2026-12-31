@@ -89,6 +89,69 @@ def test_hello_says_when_the_gaze_window_is_closed():
     assert world.said[1:] == [SAY["ready"]]
 
 
+def pressing(text="눌러줘"):
+    """물건을 고른 뒤 "눌러줘"라고 해서 한 번 더 묻는 때"""
+    world = World()
+    world.asking()
+    world.quick("맞아")
+    world.status("idle", result="confirmed")
+    assert world.sentence(text) and world.team == []
+    world.said.clear()
+    return world
+
+
+@pytest.mark.parametrize("text, kind, command", [("눌러줘", "press", "이거 눌러줘"), ("눌러 주세요", "press", "이거 눌러 주세요"), ("집어줘", "pick", "이거 집어줘"), ("이거 집어 주세요", "pick", "이거 집어 주세요")])
+def test_press_and_pick_are_asked_once_more(text, kind, command):
+    world = World()
+    world.asking("로키, " + text)                                      # 부르면서 미리 말한 명령도 똑같이 묻는다
+    world.quick("맞아")
+    world.said.clear()
+    world.status("idle", result="confirmed")
+    assert world.said == [SAY[kind]] and world.team == [] and world.dialog.question == kind
+    assert world.quick("응") and world.team == [command] and world.said[1:] == [SAY["sent"]] and not world.dialog.question
+    assert not world.quick("응") and world.team == [command]           # 한 번만 보낸다
+    from cobot2_orchestrator.voice_parser import parse_utterance
+    events = parse_utterance(command, utterance_id=1)
+    assert [e.canonical for e in events] == ["THIS", dict(press="PRESS", pick="HANDOVER")[kind], "END"]
+
+
+@pytest.mark.parametrize("answer", ["아니", "아니요.", "취소", "누르지 마", "안 눌러", "멈춰", "안 할래"])
+def test_no_to_the_second_question_sends_nothing(answer):
+    world = pressing()
+    assert world.sentence(answer) and world.said == [SAY["cancelled"]] and world.team == []
+    world.sentence("응", "응")
+    assert world.team == []
+
+
+def test_other_words_at_the_second_question():
+    world = pressing()
+    assert not world.dialog.quick("응", world.now, "저거")              # 다른 말을 억지로 "응"으로 들은 것
+    assert world.sentence("네.", "") and world.sentence("안녕하세요") and world.said == [SAY["yes_or_no"]] and world.team == []
+    assert world.sentence("눌러줘") and world.team == [] and world.said[-1] == SAY["press"]      # 같은 말만 되풀이하면 다시 묻는다
+    assert world.sentence("응, 눌러줘") and world.team == ["이거 눌러줘"]
+    world = pressing()
+    assert world.sentence("아니 옮겨줘") and world.team == ["이거 아니 옮겨줘"]      # 다른 명령으로 바꿈
+    world = pressing()
+    assert world.quick("로 키") and world.sent[-1][0] == "LOOK" and not world.dialog.question
+    world.quick("응")
+    assert world.team == []
+    world = pressing()
+    world.now += 40
+    world.dialog.seen = world.now
+    assert world.sentence("응", "응") and world.said == [SAY["late"]] and world.team == []
+
+
+@pytest.mark.parametrize("stage", ["", "idle"])
+def test_press_without_choosing_is_also_asked(stage):
+    world = World()
+    if stage:
+        world.status(stage)
+    world.said.clear()
+    assert world.sentence("버튼 눌러줘") and world.team == [] and world.said == [SAY["press"]]
+    assert world.sentence("맞아") and world.team == ["버튼 눌러줘"]
+    assert not world.sentence("해머 가져다줘")                           # 나머지 명령은 전처럼 바로 간다
+
+
 def asked():
     """앱이 "헬로 로키"를 받아 설정할 것이 있는지 묻는 때"""
     world, opened = World(), []
@@ -166,7 +229,8 @@ def test_command_can_follow_later():
     world.status("moving")
     world.status("idle", result="confirmed")
     assert world.said[-1] == SAY["what"] and world.team == []
-    assert world.sentence("눌러줘") and world.team == ["이거 눌러줘"]
+    assert world.sentence("눌러줘") and world.team == [] and world.said[-1] == SAY["press"]
+    assert world.sentence("응", "응") and world.team == ["이거 눌러줘"]
     assert not world.sentence("이거 옮겨줘")            # 그다음 말은 평소처럼 처리한다
 
 
