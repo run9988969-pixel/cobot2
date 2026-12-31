@@ -19,7 +19,7 @@ import rclpy
 from rclpy.signals import SignalHandlerOptions
 
 from .app_link import AppLink
-from .calibration_window import GAPS, use_own_qt, when, Window
+from .calibration_window import GAPS, HOME, use_own_qt, when, Window
 from .calibration_words import ITEMS, STYLE
 from .data_store import DataStore, in_korean
 from .fine_picture import source
@@ -28,7 +28,7 @@ from .json_files import read_json, save_json
 from .scene_view import CARD, CYAN, EDGE, H, INK, Picture, Scene, SOFT, W
 
 NAME = "아이트래킹"
-TABLE_BOX = (-40, 930, -320, 330)       # workspace.json이 없을 때의 테이블
+TABLE_BOX, WALL_X = (-40, 930, -320, 330), 927.0       # workspace.json에 없을 때의 테이블과 벽
 KEYS = {Qt.Key_Space: 32, Qt.Key_Return: 13, Qt.Key_Enter: 13, Qt.Key_Escape: 27}
 ARROWS = {Qt.Key_Left: "left", Qt.Key_Up: "up", Qt.Key_Right: "right", Qt.Key_Down: "down"}
 ONLY_MOD = {Qt.Key_Shift, Qt.Key_Control, Qt.Key_Alt, Qt.Key_AltGr, Qt.Key_Meta, Qt.Key_Hangul, Qt.Key_CapsLock, Qt.Key_NumLock}
@@ -74,11 +74,11 @@ class Calibration(Window):
             self.app.ended(kind, code)
 
     def on_result(self, r):
-        widened = self.kind == "robot" and self.keys == [GAPS]
+        mapping = self.kind if self.keys == [GAPS] else None
         super().on_result(r)
         self.app.new_picture()
-        if widened and r is not None and r.success and source(self.app.at):
-            self.app.make_fine()                        # 넓힌 맵은 바로 정밀 맵으로 만든다
+        if mapping == "robot":
+            self.app.photographed(r)
 
     def say(self, text, kind="info"):
         super().say(text, kind)
@@ -103,18 +103,19 @@ class App(QtWidgets.QMainWindow):
         s.start.connect(self.begin)
         s.stop.connect(self.stop_robot)
         s.off.connect(self.calib.stop)
+        s.home.connect(self.go_home)
         s.look.connect(lambda: self.key(32))
         s.menu.connect(self.menu)
         s.table.connect(self.switch_scores)
         saved = read_json(self.saved) or {}
-        s.show_scores, self.want_fine = bool(saved.get("scores")), bool(saved.get("fine"))
-        self.maker, self.heard, self.at, self.words = None, "", None, ""       # maker: 정밀 맵을 만드는 프로그램, at: 지금 배경의 폴더
+        s.show_scores, self.want_fine, s.show_reach = bool(saved.get("scores")), bool(saved.get("fine")), {**s.show_reach, **(saved.get("reach") or {})}
+        self.maker, self.heard, self.at, self.words, self.job_from = None, "", None, "", 0.0       # maker: 정밀 맵을 만드는 프로그램, at: 지금 배경의 폴더
         link.view.connect(self.on_view)
         link.scene.connect(self.on_scene)
         link.table.connect(self.on_table)
         link.picture.connect(self.on_picture)
         link.voice.connect(self.on_voice)
-        self.alive = QtCore.QTimer(self, interval=200, timeout=lambda: self.gaze_on() and link.tell(GazeInput.ALIVE))
+        self.alive = QtCore.QTimer(self, interval=200, timeout=self.tick)
         self.alive.start()
         QtWidgets.QApplication.instance().installEventFilter(self)
         self.new_picture()
@@ -186,10 +187,15 @@ class App(QtWidgets.QMainWindow):
         self.scene.update()
         self.save()
 
+    def switch_reach(self, key):
+        self.scene.show_reach[key] = not self.scene.show_reach[key]
+        self.scene.update()
+        self.save()
+
     def save(self):
         try:
             self.saved.parent.mkdir(exist_ok=True)
-            save_json(self.saved, dict(scores=self.scene.show_scores, fine=self.want_fine))
+            save_json(self.saved, dict(scores=self.scene.show_scores, fine=self.want_fine, reach=self.scene.show_reach))
         except OSError:
             pass
 
@@ -201,9 +207,10 @@ class App(QtWidgets.QMainWindow):
                 at = d / "mosaic" / "fine" if fine else d / "mosaic"
                 info, pic = read_json(at / "scene.json"), QtGui.QPixmap(str(at / "scene.png"))
                 if info and not pic.isNull():
+                    fixed = self.store.workspace()
                     self.at = d
                     self.words = f"배경: {when(d.name)} {'로봇이 넓힌' if d.name.endswith('gaps') else '스캔'} 사진{' (정밀 맵)' if fine else ''}"
-                    self.scene.load(pic, info, self.store.workspace().get("table_box_mm", TABLE_BOX), self.words)
+                    self.scene.load(pic, info, fixed.get("table_box_mm", TABLE_BOX), self.words, fixed.get("wall_x_mm") or WALL_X)
                     return
 
     # ----------------------------------------------------------- 정밀 맵 ---
@@ -223,6 +230,7 @@ class App(QtWidgets.QMainWindow):
         p.errorOccurred.connect(lambda e: self.fine_done(False) if e == QtCore.QProcess.FailedToStart else None)
         p.start("nice", ["-n", "15", sys.executable, "-m", "cobot2_gaze.fine_picture", str(self.at)])
         self.fine_note("정밀 맵 만드는 중 0%")
+        self.tick()
 
     def fine_says(self):
         self.heard = (self.heard + bytes(self.maker.readAll()).decode(errors="replace"))[-4000:]
@@ -238,9 +246,12 @@ class App(QtWidgets.QMainWindow):
             self.want_fine = True
             self.save()
             self.new_picture()
+            self.scene.said = f"정밀 맵을 만들었습니다. {''.join([x for x in self.heard.strip().split(chr(10)) if '%를' in x][-1:])}"
         else:
             why = [x for x in self.heard.strip().split("\n") if x and not x.startswith("progress ")][-1:]
             self.fine_note(f"정밀 맵을 만들지 못했습니다. {''.join(why)[:60]}")
+            self.scene.said = "정밀 맵을 그리지 못했습니다. 찍은 사진은 남아 있습니다"
+        self.tick()
 
     def switch_fine(self):
         self.want_fine = not self.want_fine
@@ -255,12 +266,13 @@ class App(QtWidgets.QMainWindow):
         for key, name, _ in ITEMS:
             m.addAction(f"{name}      {'완료' if good[key] else '필요함'}", lambda k=key: self.open_calibration([k])).setEnabled(idle)
         m.addAction("여러 개 골라 한 번에 하기", self.open_calibration)
+        m.addAction("로봇을 시작 자세로 보내기", self.go_home).setEnabled(idle and not self.maker)
         m.addSeparator()
         m.addAction("정밀 맵").setEnabled(False)
-        m.addAction("로봇이 찍으며 맵 넓히기      테이블 스캔 없이도 됨, 많아야 10분", self.fill_gaps).setEnabled(idle)
+        m.addAction("정밀 맵 만들기      로봇이 찍으며 넓힘, 많아야 30분", self.fill_gaps).setEnabled(idle and not self.maker)
         have, can = bool(self.at and (self.at / "mosaic" / "fine" / "scene.png").is_file()), bool(self.at and source(self.at))
-        state = "만드는 중" if self.maker else "완료, 다시 만들기" if have and can else "약 1분, 로봇은 안 움직임" if can else "먼저 맵 넓히기나 테이블 스캔을 하세요"
-        m.addAction(f"정밀 맵 만들기      {state}", self.make_fine).setEnabled(can and not self.maker)
+        state = "만드는 중" if self.maker else "약 1분, 로봇은 안 움직임" if can else "이동 중에 찍은 사진이 없음"
+        m.addAction(f"지금 사진으로 정밀 맵 다시 그리기      {state}", self.make_fine).setEnabled(can and not self.maker)
         m.addAction("보통 맵으로 보기" if self.want_fine and have else "정밀 맵으로 보기", self.switch_fine).setEnabled(have)
         m.addSeparator()
         who = m.addMenu(f"보는 사람: {in_korean(self.store.user())}")
@@ -270,6 +282,12 @@ class App(QtWidgets.QMainWindow):
                 who.addAction(f"{code}, {words}", lambda a=code, b=glasses: self.choose(a, b))
         m.addAction("정확도 검사 (테이블에 점을 그려 두었을 때)", c.test).setEnabled(idle)
         m.addAction("점수표 끄기" if self.scene.show_scores else "점수표 켜기", self.switch_scores)
+        m.addSeparator()
+        m.addAction("로봇이 닿는 범위 (테이블 높이)").setEnabled(False)
+        for key, words in (("far", "바깥 선: 손끝(TCP)이 닿는 끝"), ("down", "안쪽 선: 수직으로 내려서 닿는 끝")):
+            on = self.scene.show_reach[key]
+            m.addAction(f"{'☑' if on else '☐'}  {words}", lambda k=key: self.switch_reach(k))
+        m.addSeparator()
         m.addAction("사용 방법 (캘리브레이션)", c.show_help)
         m.addSeparator()
         m.addAction("앱 끄기", self.close)
@@ -284,8 +302,47 @@ class App(QtWidgets.QMainWindow):
             self.calib.suggest()
 
     def fill_gaps(self):
-        self.open_calibration()
+        """정밀 맵 만들기: 로봇이 찍으며 넓히고, 끝나면 그 사진으로 그린다. 맵 화면에서 그대로 보여 준다."""
+        self.show_scene()
         self.calib.fill_gaps()
+        self.tick()
+
+    def photographed(self, r):
+        """로봇의 촬영이 끝났다. 잘 끝났으면 바로 그린다. 아니면 이유가 화면에 남고 '시작 자세로'를 누를 수 있다."""
+        if r is None or not r.success:
+            return
+        if source(self.at):
+            self.make_fine()
+        else:
+            self.scene.said = f"{r.message} 이동 중에 찍은 사진이 적어 보통 맵으로 보여 줍니다"
+
+    def go_home(self):
+        """시작 자세로 보내기. 확인을 받고, 길이 안전하지 않으면 움직이지 않고 이유를 알린다."""
+        if not self.maker:
+            self.show_scene()
+            self.calib.go_back()
+            self.tick()
+
+    def scanning(self):
+        """스캔 노드에 일을 시킨 동안: "check"(계산만), "robot", 아니면 None"""
+        return self.calib.kind if self.calib.kind in ("check", "robot") else None
+
+    def tick(self):
+        """0.2초마다: 시선 노드에 앱이 살아 있음을 알리고, 정밀 맵의 진행을 맵 화면에 적는다."""
+        if self.gaze_on():
+            self.link.tell(GazeInput.ALIVE)
+        now, job, keys = self.scanning() or ("draw" if self.maker else None), None, self.calib.keys
+        self.job_from = (self.job_from or time.monotonic()) if now else 0.0
+        if now:
+            spent = f"{time.monotonic() - self.job_from:.0f}초째"
+            got = [x.split()[1] for x in self.heard.split("\n") if x.startswith("progress ")] if now == "draw" else []
+            fine = keys == [GAPS]
+            job = dict(check=(f"{'정밀 맵 1/3  ·  ' if fine else ''}안전 검사 중  ·  {spent}", "로봇은 아직 움직이지 않습니다. 끝나면 확인 창이 나옵니다", "그만하기", False),
+                       robot=(f"{'정밀 맵 2/3  ·  로봇이 찍는 중' if fine else '시작 자세로 가는 중' if keys == [HOME] else '로봇이 촬영 중'}  ·  {spent}", self.scene.said, "로봇 정지", True),
+                       draw=(f"정밀 맵 3/3  ·  그리는 중 {got[-1] if got else 0}%", "로봇은 움직이지 않습니다. 끝나면 배경이 바뀝니다", "", False))[now]
+        if job != self.scene.job:
+            self.scene.job = job
+            self.scene.update()
 
     # ------------------------------------------------------------ 하는 일 ---
     def gaze_on(self):
@@ -373,6 +430,10 @@ class App(QtWidgets.QMainWindow):
     def eventFilter(self, target, e):  # noqa: N802  Qt가 부르는 이름
         """시선 노드가 켜져 있으면 키를 그쪽으로 보낸다. 지금 화면에서 뜻이 있는 것만 보낸다."""
         kinds = QtCore.QEvent.KeyPress, QtCore.QEvent.ShortcutOverride
+        if e.type() in kinds and self.scanning() == "robot" and self.pages.currentWidget() is self.scene and isinstance(target, QtWidgets.QWidget) and target.window() is self and e.key() not in ONLY_MOD:
+            e.accept()                                    # 맵 화면을 보는 동안에는 어떤 키든 멈춘다
+            self.calib.stop()
+            return True
         if e.type() not in kinds or not self.gaze_on() or not isinstance(target, QtWidgets.QWidget) or target.window() is not self:
             return False
         page, k, d = self.pages.currentWidget(), e.key(), self.state or {}

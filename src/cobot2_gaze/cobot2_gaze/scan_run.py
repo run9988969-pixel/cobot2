@@ -154,12 +154,14 @@ class ScanRun:
             raise
         self.keep_film(here, joints)
 
-    def keep_film(self, a, b):
-        """a에서 b로 가는 동안 모은 사진을 저장한다. 관절 이동이라 카메라의 위치로 그때의 관절을 안다."""
+    def keep_film(self, a, b, each=1):
+        """a에서 b로 가는 동안 모은 사진을 each장마다 하나씩 저장한다. 관절 이동이라 카메라의 위치로 그때의 관절을 안다."""
         try:
             Q = arm.between(a, b, 100)
             ways = np.array([(arm.tool0(q) @ self.camera.mount)[:3].ravel() * ([1, 1, 1, 0.01] * 3) for q in Q])
-            for frame in self.camera.filmed():
+            for n, frame in enumerate(self.camera.filmed()):
+                if n % each:
+                    continue
                 k = np.linalg.norm(ways - np.asarray(frame[4])[:3].ravel() * ([1, 1, 1, 0.01] * 3), axis=1).argmin()
                 save_frame(self.session, frame, Q[k])
         except (OSError, NoPicture):
