@@ -1,5 +1,7 @@
 # cobot2_gaze
 
+> **`feat/gaze-map` 브랜치는 아직 `main`에 합치지 마세요.** 이유와 합치는 법: [`docs/gaze/합치기전에.md`](../../docs/gaze/합치기전에.md) (합칠 때 이 줄은 지웁니다)
+
 웹캠으로 사람이 보는 곳을 계산하고, 확정한 물건의 위치를 `/cobot2/gaze_selection`으로 보냅니다. 기본으로는 로봇을 움직이지 않고, `move_robot:=true`일 때만 카메라를 본 쪽으로 보냅니다.
 
 처음 쓰는 사람은 [시선·음성 사용 설명서](../../docs/gaze_voice_guide.md)부터 보세요.
