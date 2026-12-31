@@ -162,6 +162,7 @@ ros2 launch cobot2_orchestrator orchestrator_stage_a.launch.py use_voice_gateway
 
 | 증상 | 확인할 것 |
 | :--- | :--- |
+| 로봇 위치나 카메라 영상이 자꾸 끊긴다고 나옴 | 모든 터미널에 `RMW_IMPLEMENTATION=rmw_cyclonedds_cpp`가 있는지 (`echo $RMW_IMPLEMENTATION`) |
 | 로봇이나 카메라를 못 찾음 | 모든 터미널이 같은 `unicast 4` 또는 `local 4`인지 |
 | 창이 바로 꺼짐 (`exit code -6`) | 최신 코드로 `cobot2_gaze`를 다시 빌드했는지 |
 | "마이크 안 씀" | 그 터미널에 `OPENAI_API_KEY`가 있는지 |

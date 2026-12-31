@@ -430,7 +430,7 @@
   - JSON 파일은 `json_files.py`에서만 읽고 씀(시험으로 막음). 다른 패키지와 브랜치에 함께 쓰라고 만든 저장 코드는 없음. `bag_recorder.py`, `taught_poses.py`, `boundary_adapters.py`는 각자 용도가 달라 가져다 쓰지 않음.
   - `eye_tracking/`의 옛 파이썬 8개를 지움(깃 기록 `12588e9`). 작업대에서 잰 값은 `src/cobot2_gaze/config/site/`, 기록과 결과는 `docs/gaze/`로 옮김(내용 그대로).
   - `scripts/start_gaze_app.sh`: 이 PC에 작업 실행기가 없으면 따로 된 터미널에서 켠 뒤 앱을 엶. 로봇을 여러 PC가 함께 쓰므로 기본은 `unicast 4`. 통신 설정이 다르거나 시뮬레이션이 같은 통신망에 있으면 켜지 않음.
-- **검증 결과**: 실제 `TaskExecutorNode`에 가짜 팔, 노트북, 파일마다 따로 실행. `287`개 중 `286`개 통과. 실패 1개는 전부터 실패하던 `test_ros2_combined_mock_e2e_and_mcap_roundtrip`(없는 모듈 `test_robot_tasks`). 노트북에서는 `test_gaze_calibration_window` 2개와 `test_gaze_scan` 1개가 60초 제한을 넘겨, 제한을 400초로 늘린 복사본으로 통과를 확인함(저장소의 제한은 그대로). `test_start_gaze_app` 13개는 가짜 명령으로 확인. 시험별 목적과 내용은 `docs/gaze/시험기록.md`. 미검증: 실제 로봇, 웹캠, 모니터, MSI에서의 시작 스크립트.
+- **검증 결과**: 실제 `TaskExecutorNode`에 가짜 팔, 노트북, 파일마다 따로 실행. `287`개 중 `286`개 통과. 실패 1개는 전부터 실패하던 `test_ros2_combined_mock_e2e_and_mcap_roundtrip`(`GRIPPER_OCCUPIED`, 가짜 그리퍼가 접근 중에 폭 60 mm를 알림). 노트북에서는 `test_gaze_calibration_window` 2개와 `test_gaze_scan` 1개가 60초 제한을 넘겨, 제한을 400초로 늘린 복사본으로 통과를 확인함(저장소의 제한은 그대로). `test_start_gaze_app` 13개는 가짜 명령으로 확인. 시험별 목적과 내용은 `docs/gaze/시험기록.md`. MSI(원래 제한, CycloneDDS)에서는 `287`개 중 `284`개 통과: 위 1개, `test_live_segment_action_and_grasp_estimator_integration`(OpenCV 4.11), 가끔 실패하는 `test_voice_dialog` 1개. 모든 노드를 MSI에서 따로 켠 통합 시험(가짜 팔, 저장된 사진, 글자 입력): `PLACE_AT` 3/3 성공, 이동 중 정지 5/5, GPU 최대 `5.3 GB`. 미검증: 실제 로봇, 웹캠, 마이크, 모니터, MSI에서의 시작 스크립트.
 - **5대 항목 점검 결과**:
   1. **계층 분리**: 통과 — PyQt5는 앱 쪽 파일 5개에만, OpenCV 창 `0`개. 시선 추론과 화면은 항상 다른 프로세스.
   2. **프로세스·제어권 경계**: 통과 — 앱이 켜는 것은 같은 패키지의 노드뿐. 작업 실행기는 코드가 아니라 사람이 실행하는 시작 스크립트가 켬.
