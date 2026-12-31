@@ -26,6 +26,7 @@ from .fine_picture import source
 from .gaze_geometry import to_objects
 from .json_files import read_json, save_json
 from .scene_view import CARD, CYAN, EDGE, H, INK, Picture, Scene, SOFT, W
+from .solid_view import read_solid, SolidView
 
 NAME = "아이트래킹"
 TABLE_BOX, WALL_X = (-40, 930, -320, 330), 927.0       # workspace.json에 없을 때의 테이블과 벽
@@ -36,10 +37,12 @@ ONLY_MOD = {Qt.Key_Shift, Qt.Key_Control, Qt.Key_Alt, Qt.Key_AltGr, Qt.Key_Meta,
 TITLES = dict(question=("여기가 맞나요?", "네, 맞아요  (스페이스)", "아니요  (Esc)", True), lens=("시선 보정", "계속  (스페이스)", "그만하기  (Esc)", True),
               test=("정확도 검사", "", "그만하기  (Esc)", False), result=("정확도 검사 결과", "", "닫기  (Esc)", False),
               collect=("학습 자료 모으기", "보고 있어요  (스페이스)", "그만하기  (Esc)", False))
+MADE = dict(fine_picture="정밀 맵", solid_map="3D 맵")          # 만드는 프로그램: 이름
 SHOWN = ("live", "gaze", "test", "collect")     # 앱에 그림을 보내는 일
 DARK = f"""
 QWidget#dark {{ background: #0f131b; }}
 QWidget#dark QLabel#big {{ color: {INK}; font-size: 30px; font-weight: 700; }}
+QWidget#dark QLabel#small {{ color: {SOFT}; font-size: 17px; }}
 QPushButton#b {{ background: #2a3140; color: {INK}; border: none; border-radius: 14px; padding: 14px 26px; font-size: 21px; font-weight: 700; }}
 QPushButton#b:hover {{ background: #364056; }}
 QPushButton#b:disabled {{ color: {SOFT}; }}
@@ -99,6 +102,7 @@ class App(QtWidgets.QMainWindow):
         self.pages.addWidget(self.build_ask())
         self.calib = Calibration(link, store, python, self)
         self.pages.addWidget(self.build_calibration())
+        self.pages.addWidget(self.build_solid())
         s = self.scene
         s.start.connect(self.begin)
         s.stop.connect(self.stop_robot)
@@ -109,7 +113,7 @@ class App(QtWidgets.QMainWindow):
         s.table.connect(self.switch_scores)
         saved = read_json(self.saved) or {}
         s.show_scores, self.want_fine, s.show_reach = bool(saved.get("scores")), bool(saved.get("fine")), {**s.show_reach, **(saved.get("reach") or {})}
-        self.maker, self.heard, self.at, self.words, self.job_from = None, "", None, "", 0.0       # maker: 정밀 맵을 만드는 프로그램, at: 지금 배경의 폴더
+        self.maker, self.making, self.heard, self.at, self.words, self.job_from = None, "", "", None, "", 0.0       # maker: 맵을 그리는 프로그램(making), at: 지금 배경의 폴더
         link.view.connect(self.on_view)
         link.scene.connect(self.on_scene)
         link.table.connect(self.on_table)
@@ -174,6 +178,45 @@ class App(QtWidgets.QMainWindow):
         lay.addWidget(area, 1)
         return self.calib_page
 
+    def build_solid(self):
+        """3D 맵을 돌려 보는 화면. 그리는 것은 처음 열 때 만든다."""
+        self.solid_page, self.solid, self.solid_from = self.dark(), None, None
+        lay = QtWidgets.QVBoxLayout(self.solid_page)
+        lay.setContentsMargins(24, 18, 24, 18)
+        row, self.solid_words = QtWidgets.QHBoxLayout(), QtWidgets.QLabel(objectName="small")
+        row.addWidget(self.button("←  맵 화면으로", "b", self.show_scene))
+        row.addSpacing(16)
+        row.addWidget(self.solid_words, 1)
+        row.addWidget(self.button("처음 자리에서 보기", "b", lambda: self.solid.reset()))
+        lay.addLayout(row)
+        return self.solid_page
+
+    def show_solid(self):
+        """있으면 바로 보여 주고, 없으면 지금 사진으로 만든 뒤 보여 준다. 로봇은 움직이지 않는다."""
+        if self.at is None or self.maker:
+            return
+        file = self.at / "mosaic" / "solid.npz"
+        if not file.is_file():
+            self.make("solid_map")
+            return
+        mark = file, file.stat().st_mtime
+        if self.solid_from != mark:
+            try:
+                shape, words = read_solid(file)
+            except (OSError, ValueError, KeyError) as e:
+                self.scene.said = f"3D 맵을 읽지 못했습니다: {e}"
+                self.show_scene()
+                self.scene.update()
+                return
+            if self.solid is None:
+                self.solid = SolidView()
+                self.solid_page.layout().addWidget(self.solid, 1)
+            self.solid.load(shape)
+            self.solid.reset()
+            self.solid_from = mark
+            self.solid_words.setText(f"{when(self.at.name)} · {words}\n끌기: 돌리기  ·  오른쪽 버튼으로 끌기: 옮기기  ·  휠: 확대  ·  빈 곳은 아직 찍지 않은 곳")
+        self.pages.setCurrentWidget(self.solid_page)
+
     def show_scene(self):
         self.pages.setCurrentWidget(self.scene)
 
@@ -219,38 +262,47 @@ class App(QtWidgets.QMainWindow):
         self.scene.update()
 
     def make_fine(self):
-        """지금 배경의 스캔으로 정밀 맵을 만든다. 로봇은 움직이지 않는다. 시선 화면이 느려지지 않게 낮은 순위로 돌린다."""
+        self.make("fine_picture")
+
+    def make(self, program):
+        """지금 배경의 스캔으로 정밀 맵이나 3D 맵을 만든다. 로봇은 움직이지 않는다. 시선 화면이 느려지지 않게 낮은 순위로 돌린다."""
         if self.maker or self.at is None:
             return
-        self.heard, self.maker = "", QtCore.QProcess(self)
+        self.show_scene()
+        self.making, self.heard, self.maker = program, "", QtCore.QProcess(self)
         p = self.maker
         p.setProcessChannelMode(QtCore.QProcess.MergedChannels)
         p.readyRead.connect(self.fine_says)
         p.finished.connect(lambda code, how: self.fine_done(code == 0 and how == QtCore.QProcess.NormalExit))
         p.errorOccurred.connect(lambda e: self.fine_done(False) if e == QtCore.QProcess.FailedToStart else None)
-        p.start("nice", ["-n", "15", sys.executable, "-m", "cobot2_gaze.fine_picture", str(self.at)])
-        self.fine_note("정밀 맵 만드는 중 0%")
+        p.start("nice", ["-n", "15", sys.executable, "-m", f"cobot2_gaze.{program}", str(self.at)])
+        self.fine_note(f"{MADE[program]} 만드는 중 0%")
         self.tick()
 
     def fine_says(self):
         self.heard = (self.heard + bytes(self.maker.readAll()).decode(errors="replace"))[-4000:]
         got = [x.split()[1] for x in self.heard.split("\n")[:-1] if x.startswith("progress ")]
         if got:
-            self.fine_note(f"정밀 맵 만드는 중 {got[-1]}%")
+            self.fine_note(f"{MADE[self.making]} 만드는 중 {got[-1]}%")
 
     def fine_done(self, good):
         if self.maker is None:
             return
         self.maker = None
-        if good:
+        if good and self.making == "solid_map":
+            self.fine_note("")
+            self.scene.said = "3D 맵을 만들었습니다. '설정'에서 다시 열 수 있습니다"
+            if self.pages.currentWidget() is self.scene and not self.scanning() and not self.gaze_on():
+                self.show_solid()
+        elif good:
             self.want_fine = True
             self.save()
             self.new_picture()
             self.scene.said = f"정밀 맵을 만들었습니다. {''.join([x for x in self.heard.strip().split(chr(10)) if '%를' in x][-1:])}"
         else:
             why = [x for x in self.heard.strip().split("\n") if x and not x.startswith("progress ")][-1:]
-            self.fine_note(f"정밀 맵을 만들지 못했습니다. {''.join(why)[:60]}")
-            self.scene.said = "정밀 맵을 그리지 못했습니다. 찍은 사진은 남아 있습니다"
+            self.fine_note(f"{MADE[self.making]}을 만들지 못했습니다. {''.join(why)[:60]}")
+            self.scene.said = f"{MADE[self.making]}을 그리지 못했습니다. 찍은 사진은 남아 있습니다"
         self.tick()
 
     def switch_fine(self):
@@ -274,6 +326,10 @@ class App(QtWidgets.QMainWindow):
         state = "만드는 중" if self.maker else "약 1분, 로봇은 안 움직임" if can else "이동 중에 찍은 사진이 없음"
         m.addAction(f"지금 사진으로 정밀 맵 다시 그리기      {state}", self.make_fine).setEnabled(can and not self.maker)
         m.addAction("보통 맵으로 보기" if self.want_fine and have else "정밀 맵으로 보기", self.switch_fine).setEnabled(have)
+        ready = bool(self.at and (self.at / "mosaic" / "solid.npz").is_file())
+        m.addAction(f"3D 맵 돌려 보기      {'' if ready else '처음에는 만드는 데 약 1분, 로봇은 안 움직임'}".rstrip(), self.show_solid).setEnabled(bool(self.at) and not self.maker and idle)
+        if ready:
+            m.addAction("3D 맵 다시 만들기", lambda: self.make("solid_map")).setEnabled(not self.maker and idle)
         m.addSeparator()
         who = m.addMenu(f"보는 사람: {in_korean(self.store.user())}")
         who.setEnabled(idle)
@@ -339,7 +395,7 @@ class App(QtWidgets.QMainWindow):
             fine = keys == [GAPS]
             job = dict(check=(f"{'정밀 맵 1/3  ·  ' if fine else ''}안전 검사 중  ·  {spent}", "로봇은 아직 움직이지 않습니다. 끝나면 확인 창이 나옵니다", "그만하기", False),
                        robot=(f"{'정밀 맵 2/3  ·  로봇이 찍는 중' if fine else '시작 자세로 가는 중' if keys == [HOME] else '로봇이 촬영 중'}  ·  {spent}", self.scene.said, "로봇 정지", True),
-                       draw=(f"정밀 맵 3/3  ·  그리는 중 {got[-1] if got else 0}%", "로봇은 움직이지 않습니다. 끝나면 배경이 바뀝니다", "", False))[now]
+                       draw=(f"{'3D 맵' if self.making == 'solid_map' else '정밀 맵 3/3'}  ·  그리는 중 {got[-1] if got else 0}%", f"로봇은 움직이지 않습니다. 끝나면 {'3D 맵이 열립니다' if self.making == 'solid_map' else '배경이 바뀝니다'}", "", False))[now]
         if job != self.scene.job:
             self.scene.job = job
             self.scene.update()
@@ -430,7 +486,7 @@ class App(QtWidgets.QMainWindow):
     def eventFilter(self, target, e):  # noqa: N802  Qt가 부르는 이름
         """시선 노드가 켜져 있으면 키를 그쪽으로 보낸다. 지금 화면에서 뜻이 있는 것만 보낸다."""
         kinds = QtCore.QEvent.KeyPress, QtCore.QEvent.ShortcutOverride
-        if e.type() in kinds and self.scanning() == "robot" and self.pages.currentWidget() is self.scene and isinstance(target, QtWidgets.QWidget) and target.window() is self and e.key() not in ONLY_MOD:
+        if e.type() in kinds and self.scanning() == "robot" and self.pages.currentWidget() in (self.scene, self.solid_page) and isinstance(target, QtWidgets.QWidget) and target.window() is self and e.key() not in ONLY_MOD:
             e.accept()                                    # 맵 화면을 보는 동안에는 어떤 키든 멈춘다
             self.calib.stop()
             return True
