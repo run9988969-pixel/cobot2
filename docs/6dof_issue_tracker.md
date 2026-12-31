@@ -211,3 +211,31 @@ flowchart TD
   - 실물리 Gazebo `fruits` `pineapple` (`runs/core4dof_6dof_verify/gz_pineapple_e2e.json`): `W=51.8~57.2 mm`, `grip_dist=25.5~26.4 mm`, `tilt=70.9°~73.0°`, `z_top=289.1 >= Zg=243.4 mm`, **`HANDOVER SUCCEEDED`**.
   - `pytest` 회귀 `25/25 passed` (기준선 체크포인트 `ee6d401` 대비).
 
+---
+
+## I-13 — Sim-to-Real 6-DoF 파지·세그멘테이션 분리 검증 및 연산 병목 해소 *(방식 B 반영 완료)*
+- **문제 정의**: `storage_box` 위 `pineapple` 클릭 시 사선/얕은 파지(`roll=-30°`, `d=10.5 mm`), 이웃 물체(`banana`/상판) 이탈, `palm_object_collision=132/353`, `RefineGrasp` 타임아웃(`3.5 s`) 뒤늦은 덮어쓰기 발생.
+- **상세 리포트 & 시각 해설서**:
+  - [`docs/sim_to_real_grasp_segmentation_report.md`](sim_to_real_grasp_segmentation_report.md) / [`docs/sim_to_real_grasp_segmentation_report.html`](sim_to_real_grasp_segmentation_report.html)
+  - [`docs/seg_mask_halo_and_corridor_explained.html`](seg_mask_halo_and_corridor_explained.html)
+- **규명된 원인 4건 (단일 시점 가시 표면 전용 검증)**:
+  1. **비-seg 클릭 모드 3D CC 상판 병합**: `pineapple`/`banana`/`apple` `pts_obj=27,346~37,395`, `support_z=99.0 mm` 오인식 → `gt_oracle` 분리 시 `support_z=181.0 mm` 자동 복원, `pineapple` `palm_col: 131→2`.
+  2. **4-DoF `corridor_blocked` 중복 검사 + `self-halo` 누락**: `pineapple` `r<45 mm` 69점 중 `banana=0점`, `pineapple+12 mm=69/69 (100%)`. `smartphone` `gt_oracle`은 `GT+3 mm(111 mm)` 컷으로 자기 화면 `782점(111~115 mm)` 누출.
+  3. **전 후보 7-링크 STL/FK/백분위 지연 (`cProfile`)**: `filter_points_base` `31.5%`, `evaluate_plane_cross_section` `21.7%`, `compute_rg2_link_transforms` `13.5%`, `cKDTree` `1.9%`.
+  4. **화각 내 로봇 본체 혼입**: `orange` 좌하단 로봇 숄더가 `obs_pts`에 섞여 `obs_grasp=95~157`건 기각 *(후속 P2 과제)*.
+- **적용된 단순화 수정 (방식 B — 레거시 분리 + 단일화)**:
+  - `urdf_self_filter.py`: 정적 4-bar 링크 오프셋 사전 계산 및 `RotX` 직접 행렬 연산(`from_euler`/`np.eye` 반복 제거).
+  - `grasp_selector.py`: 정렬된 `_local_connected_piece()` 배열의 `np.percentile()` → O(1) 인덱스 보간.
+  - `grasp_6dof_selector.py`: `enable_corridor_check=False` 기본화(6-DoF는 실제 RG2 7-링크 STL 검사를 단일 진실 원본으로 사용, 4-DoF 기존 동작 유지) + 로컬 그리퍼 바운딩 박스 사전 컷.
+  - `grasp_estimator_node.py`: `_backproject_roi_around_mask()` 단순 1줄 물리 팽창 제외(`exclude_halo_m=0.004`), `_srv_refine_grasp()` `generation` + ROS 시계 `header.stamp` 만료 가드.
+- **Before → After 검증 (`runs/method_b_after/`)**:
+  - `gt_oracle` 연산 시간 **2.2×~4.2× 단축** (`raw_cc` `orange` **5.0×**: `6.98→1.40 s`), **전 케이스 `0.53~1.40 s` (`3.5 s` 타임아웃 하회)**:
+    - `pineapple`: `2.37→1.09 s`, `passed 117→209/315`, `best` 동일 (`W=56.0, d=28.0, roll=0°`)
+    - `banana`: `2.65→0.89 s`, `passed 35→70/390`, `W=21.8, d=18.4, tilt=17.3°`
+    - `apple`: `2.26→0.85 s`, `passed 124→170/213`
+    - `orange`: `4.39→1.04 s`, `passed 81→110/234`, `best` 동일 (`W=54.1, d=25.8, roll=0°`)
+    - `watermelon_slice`: `2.70→0.96 s`, `passed 50→76/328`, `best` 동일 (`W=49.2, d=22.6`)
+    - `smartphone`: `1.64→0.71 s`, `passed 2→36/389`, `corridor_blocked 251→0`
+  - 요약 차트: `runs/method_b_after/01_method_b_before_after_summary.png`.
+- **후속 과제 (P2)**: 화각 내 로봇 팔 링크(`link_1..6`) self-filter 확장, 비-seg 폴백용 국부 수평 평면 마스킹, 장기적으로 표면 패치 샘플링 A/B 비교.
+

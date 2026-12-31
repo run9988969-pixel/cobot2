@@ -86,6 +86,7 @@ class Grasp6DConfig:
     obs_voxel_m: float = 0.004
     enable_palm_object_check: bool = True
     palm_collision_min_pts: int = 2
+    enable_corridor_check: bool = False  # 6-DoF는 실제 RG2 7-링크 STL 충돌 검사를 단일 진실 원본으로 사용 (4-DoF 근사 회랑 박스 중복 제거)
     # 점수 가중치: 기존 4-DoF 100점 코어 재사용 + 6-DoF 점진 확장 가점(방향 정렬·깊이 안정화)
     w_center: float = 30.0
     w_side: float = 30.0
@@ -621,18 +622,28 @@ def _check_stl_safety_and_clearance(
         return "support_collision", tip_z_closed, min_mesh_z, 0.0
 
     # 2) 파지 포즈 및 50 mm 사전 접근 포즈에서 인접 장애물 점군 대 STL 볼록껍질 충돌 검사
+    #    (그리퍼 외곽을 여유 있게 감싸는 로컬 바운딩 박스로 원거리 점을 먼저 제거해 정확도 손실 없이 고속화)
     if obs_pts.shape[0] > 0:
-        hit_open, _ = self_filter.filter_points_base(
-            obs_pts, tfs_open, padding_m=float(cfg.obstacle_padding_m)
+        p_loc_g = (obs_pts - p_grasp[None, :]) @ R_grasp
+        in_grp_box = (
+            (np.abs(p_loc_g[:, 0]) <= 0.110)
+            & (np.abs(p_loc_g[:, 1]) <= 0.125)
+            & (p_loc_g[:, 2] >= -(tip_z_open + float(cfg.approach_check_dist_m) + 0.030))
+            & (p_loc_g[:, 2] <= 0.035)
         )
-        if bool(np.any(hit_open)):
-            return "obstacle_collision_grasp", tip_z_closed, min_mesh_z, 0.0
+        obs_near = obs_pts[in_grp_box]
+        if obs_near.shape[0] > 0:
+            hit_open, _ = self_filter.filter_points_base(
+                obs_near, tfs_open, padding_m=float(cfg.obstacle_padding_m)
+            )
+            if bool(np.any(hit_open)):
+                return "obstacle_collision_grasp", tip_z_closed, min_mesh_z, 0.0
 
-        hit_pre, _ = self_filter.filter_points_base(
-            obs_pts, tfs_pre, padding_m=float(cfg.obstacle_padding_m)
-        )
-        if bool(np.any(hit_pre)):
-            return "obstacle_collision_pregrasp", tip_z_closed, min_mesh_z, 0.0
+            hit_pre, _ = self_filter.filter_points_base(
+                obs_near, tfs_pre, padding_m=float(cfg.obstacle_padding_m)
+            )
+            if bool(np.any(hit_pre)):
+                return "obstacle_collision_pregrasp", tip_z_closed, min_mesh_z, 0.0
 
     # 3) 손바닥/너클(`_RG2_NON_FINGER_LINKS`)이 대상 물체 자체에 부딪히는지 검사 (옵션/임계점 설정 가능)
     if cfg.enable_palm_object_check and obj_check_pts.shape[0] > 0:
@@ -820,17 +831,24 @@ def _evaluate_candidate_pose(
     if grip_dist_m < float(cfg.min_grip_dist_m) or grip_dist_m > float(cfg.max_grip_dist_m):
         return None, "grip_dist_out_of_range"
 
-    clearance_w_m = _compute_tcp_corridor_width(obs_pts, p_grasp, R_grasp, y_lo_c, y_hi_c)
-    if open_width_fn is not None:
-        open_w_m, corridor_blocked = open_width_fn(width_m, clearance_width_m=clearance_w_m)
+    if cfg.enable_corridor_check:
+        clearance_w_m = _compute_tcp_corridor_width(obs_pts, p_grasp, R_grasp, y_lo_c, y_hi_c)
+        if open_width_fn is not None:
+            open_w_m, corridor_blocked = open_width_fn(width_m, clearance_width_m=clearance_w_m)
+        else:
+            req_min = width_m + 0.008
+            desired = max(0.025, width_m + 0.022)
+            w_cap = min(0.095, clearance_w_m - 0.018) if clearance_w_m > 0.0 else 0.095
+            corridor_blocked = w_cap < req_min
+            open_w_m = max(0.0, min(max(desired, req_min), w_cap))
+        if corridor_blocked:
+            return None, "corridor_blocked"
     else:
-        req_min = width_m + 0.008
-        desired = max(0.025, width_m + 0.022)
-        w_cap = min(0.095, clearance_w_m - 0.018) if clearance_w_m > 0.0 else 0.095
-        corridor_blocked = w_cap < req_min
-        open_w_m = max(0.0, min(max(desired, req_min), w_cap))
-    if corridor_blocked:
-        return None, "corridor_blocked"
+        clearance_w_m = 0.0
+        if open_width_fn is not None:
+            open_w_m, _ = open_width_fn(width_m, clearance_width_m=0.0)
+        else:
+            open_w_m = max(width_m + 0.008, min(0.095, max(0.025, width_m + 0.022)))
 
     stl_err, tip_z_m, min_mesh_z, min_obs_dist = _check_stl_safety_and_clearance(
         sf, p_grasp, R_grasp, width_m, open_w_m, support_z_m, obs_pts, obs_tree, obj_check_pts, cfg

@@ -1,0 +1,198 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>cobot2 알고리즘 시각 해설 — ROI 역투영 · 2-Zone Self-Halo · 회랑폭(corridor_blocked)</title>
+  <style>
+    :root {
+      --bg: #0d1117; --surface: #161b22; --surface-2: #1c222b; --border: #30363d;
+      --text: #e6edf3; --muted: #9aa5b1; --accent: #58a6ff; --green: #3fb950;
+      --amber: #d29922; --red: #f85149; --purple: #bc8cff; --cyan: #39c5cf; --code-bg: #0b0f14;
+    }
+    * { box-sizing: border-box; }
+    html { scroll-behavior: smooth; }
+    body {
+      margin: 0; font-family: -apple-system, BlinkMacSystemFont, "Pretendard", "Noto Sans KR", "Segoe UI", sans-serif;
+      background: var(--bg); color: var(--text); line-height: 1.66; font-size: 14.5px;
+    }
+    .layout { display: grid; grid-template-columns: 215px minmax(0, 1fr); min-height: 100vh; }
+    nav.sidebar {
+      position: sticky; top: 0; height: 100vh; overflow-y: auto;
+      background: var(--surface); border-right: 1px solid var(--border); padding: 14px 10px;
+    }
+    nav.sidebar .brand { font-size: 15px; font-weight: 800; color: var(--accent); margin-bottom: 2px; }
+    nav.sidebar .sub { font-size: 11px; color: var(--muted); margin-bottom: 10px; }
+    nav.sidebar h2 { font-size: 10.5px; text-transform: uppercase; letter-spacing: 0.06em; color: var(--muted); margin: 14px 0 6px; padding-left: 6px; }
+    nav.sidebar a { display: block; padding: 5px 8px; margin: 1px 0; border-radius: 6px; color: var(--text); text-decoration: none; font-size: 12.5px; }
+    nav.sidebar a:hover { background: var(--surface-2); color: var(--accent); }
+    .pill-sm { display: inline-block; font-size: 10px; padding: 1px 5px; border-radius: 8px; background: rgba(88,166,255,0.14); color: var(--accent); margin-right: 5px; font-weight: 700; }
+    main { padding: 18px 24px 60px; width: 100%; max-width: 1680px; }
+    header.hero {
+      background: linear-gradient(135deg, #161b22 0%, #132238 100%);
+      border: 1px solid var(--border); border-radius: 10px; padding: 18px 22px; margin-bottom: 20px;
+    }
+    header.hero h1 { margin: 0 0 6px; font-size: 22px; }
+    header.hero p { margin: 0; color: var(--muted); font-size: 13.5px; }
+    section { margin-bottom: 28px; }
+    section h2 { font-size: 18.5px; margin: 0 0 10px; padding-bottom: 6px; border-bottom: 1px solid var(--border); }
+    section h3 { font-size: 15px; margin: 14px 0 6px; color: var(--accent); }
+    .card { background: var(--surface); border: 1px solid var(--border); border-radius: 10px; padding: 14px 16px; margin: 10px 0; }
+    .callout { border-left: 4px solid var(--accent); background: rgba(88,166,255,0.08); padding: 11px 15px; border-radius: 0 6px 6px 0; margin: 12px 0; }
+    .callout.good { border-color: var(--green); background: rgba(63,185,80,0.09); }
+    .callout.warn { border-color: var(--amber); background: rgba(210,153,34,0.09); }
+    figure { margin: 10px 0; background: var(--code-bg); border: 1px solid var(--border); border-radius: 8px; overflow: hidden; }
+    figure img { width: 100%; display: block; background: #fff; cursor: zoom-in; }
+    figure figcaption { font-size: 12.5px; color: var(--muted); padding: 7px 12px; background: var(--surface-2); }
+    code { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; background: var(--code-bg); padding: 1px 5px; border-radius: 4px; font-size: 12.5px; color: #c9d1d9; }
+    svg.diagram { width: 100%; height: auto; background: var(--code-bg); border: 1px solid var(--border); border-radius: 8px; }
+    table { width: 100%; border-collapse: collapse; font-size: 13px; background: var(--surface); border: 1px solid var(--border); border-radius: 8px; overflow: hidden; }
+    th, td { padding: 7px 10px; border-bottom: 1px solid var(--border); text-align: left; }
+    th { background: var(--surface-2); color: var(--muted); }
+    tr:last-child td { border-bottom: none; }
+    .two-col { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; }
+    #lightbox { display: none; position: fixed; inset: 0; z-index: 9999; background: rgba(0,0,0,0.88); align-items: center; justify-content: center; padding: 16px; cursor: zoom-out; }
+    #lightbox.open { display: flex; }
+    #lightbox img { max-width: 96vw; max-height: 90vh; background: #fff; border-radius: 6px; }
+    @media (max-width: 900px) {
+      .layout { grid-template-columns: 1fr; }
+      nav.sidebar { position: static; height: auto; border-right: none; border-bottom: 1px solid var(--border); }
+      .two-col { grid-template-columns: 1fr; }
+    }
+  </style>
+</head>
+<body>
+<div class="layout">
+  <nav class="sidebar">
+    <div class="brand">cobot2 알고리즘 해설</div>
+    <div class="sub">실측 데이터 기반 시각화</div>
+    <h2>목차</h2>
+    <a href="#roi"><span class="pill-sm">01</span>ROI 역투영 함수</a>
+    <a href="#halo"><span class="pill-sm">02</span>2-Zone Self-Halo 제거</a>
+    <a href="#corridor"><span class="pill-sm">03</span>corridor_blocked 원리</a>
+    <a href="#correction"><span class="pill-sm">04</span>실측 정정 (smartphone)</a>
+    <a href="#stale"><span class="pill-sm">05</span>지연·HMI 블로킹의 정석 해법</a>
+    <h2>연계 리포트</h2>
+    <a href="sim_to_real_grasp_segmentation_report.html">📊 6종 분리 검증 리포트</a>
+    <a href="6dof_issue_tracker.md">📋 6-DoF 이슈 트래커</a>
+  </nav>
+
+  <main>
+    <header class="hero">
+      <h1><code>_backproject_roi_around_mask</code> · <code>self-halo</code> · <code>corridor_blocked</code> 시각 해설</h1>
+      <p>실제 Gazebo 스냅샷(<code>orange</code>, <code>pineapple</code>, <code>smartphone</code>)의 픽셀·깊이 데이터로 세 단계가 어떻게 연결되는지, 그리고 <code>RefineGrasp</code> 지연·HMI 블로킹의 근본 해법까지 한눈에 정리한 해설서입니다. (모든 이미지 클릭 시 확대)</p>
+    </header>
+
+    <section id="roi">
+      <h2>01. <code>_backproject_roi_around_mask()</code> — 주변 환경 점군 뽑기</h2>
+      <p><code>remote_seg</code>가 주는 <code>res.target_cloud</code>에는 <strong>물체 본인 점군만</strong> 있습니다. 하지만 파지 알고리즘은 <em>“이 물체가 박스 위에 있는가(<code>support_z_m</code>)?”</em>, <em>“옆에 바나나나 벽이 있는가?”</em>를 알아야 합니다. 그래서 마스크 박스 바깥쪽으로 <strong>±96 px 여유 영역</strong>의 깊이 영상을 다시 3D로 역투영해 <code>all_roi_base</code>로 넘겨줍니다.</p>
+      <figure>
+        <img src="../runs/algo_explain_halo_corridor/03_backproject_roi_around_mask_pineapple.png" alt="pineapple ROI box">
+        <figcaption><strong>실측 <code>pineapple</code> 프레임:</strong> 하늘색 점선 = <code>_backproject_roi_around_mask()</code>가 역투영하는 ±96 px ROI 박스. 초록 = 타깃 마스크, 빨강 = 현재 함수에서 <strong>제외하지 않고 있어 문제되는 <code>self-halo</code>(약 5.5 mm)</strong>. 나머지 박스 안쪽(받침대 상판·바나나)은 정상적으로 유지해야 합니다.</figcaption>
+      </figure>
+      <div class="callout warn">
+        <strong>현재 코드 빈틈 (<code>grasp_estimator_node.py#L929-L975</code>):</strong>
+        마스크 안쪽 초록 점과 빨간 테두리(<code>self-halo</code>)를 빼지 않고 하늘색 박스 전체를 역투영해 <code>all_roi_base</code>로 넘깁니다.
+        (덤으로 초록 파인애플 몸통 위 빨간 작은 점들은 깊이 값이 <code>GT+3 mm</code>를 살짝 넘어 새어 나온 픽셀입니다.)
+      </div>
+    </section>
+
+    <section id="halo">
+      <h2>02. <code>raw_cc</code>의 2-Zone <code>self-halo</code> 링 제거 방식</h2>
+      <p>클릭 모드(<code>raw_cc</code>, <code>grasp_geometry.py#L728-L757</code>)는 물체 주변에 생기는 가짜 테두리 파편을 지우기 위해 <strong>카메라 거리에 비례하는 물리 반경 2단계 팽창 마스크</strong>를 만듭니다.</p>
+      <figure>
+        <img src="../runs/algo_explain_halo_corridor/01_raw_cc_2zone_halo_orange.png" alt="orange 2-zone halo">
+        <figcaption><strong>실측 <code>orange</code> RGB 크롭:</strong> ① 원본과 클릭 시드 → ② 실제 물리 반경으로 팽창한 2-Zone 마스크(빨강 <code>inner_halo = 3.0 mm</code>, 노랑 <code>bleed_halo = 5.5 mm</code>) → ③ 다른 CC 컴포넌트마다 85% 이상이 링 안에 들어오는지 판정해 제거(빨강·노랑)하거나 유지(하늘색: 로봇 숄더·박스).</figcaption>
+      </figure>
+      <table>
+        <thead><tr><th>영역</th><th>물리 반경 (<code>px = r × fx / Z</code>)</th><th>높이 조건</th><th>제거 대상</th><th>실제 옆 장애물 보호 원리</th></tr></thead>
+        <tbody>
+          <tr><td><strong>Zone 1 (<code>inner_halo</code>)</strong></td><td><code>3.0 mm</code> (최소 3 ~ 최대 10 px)</td><td>높이 무관</td><td>물체 테두리에서 14 mm 단차로 찢어진 <strong>자가 실루엣 링</strong></td><td>컴포넌트 픽셀의 <strong>85% 이상</strong>이 3 mm 링 안에 갇힌 얇은 껍질만 삭제</td></tr>
+          <tr><td><strong>Zone 2 (<code>bleed_halo</code>)</strong></td><td><code>5.5 mm</code> (inner+2 ~ 16 px)</td><td><code>z_p90 ≤ floor + 26 mm</code></td><td>시차 그림자(NaN) 너머 바닥 근처 <strong>스테레오 깊이 번짐</strong></td><td>바로 옆(4~5 mm)에 서 있는 <strong>키 큰 실제 장애물(&gt; 26 mm)</strong>은 유지</td></tr>
+          <tr><td><strong>소형 노이즈</strong></td><td>-</td><td>-</td><td><code>15 px</code>(FHD <code>35 px</code>) 미만 파편</td><td><code>min_comp_px</code> 컷</td></tr>
+        </tbody>
+      </table>
+    </section>
+
+    <section id="corridor">
+      <h2>03. <code>corridor_blocked</code> — 좌우 개방 회랑 폭 검사 도식</h2>
+      <p>그리퍼 손가락이 물체를 집으려고 벌릴 때(<code>open_width_m</code>), <strong>물체 좌우 바깥쪽 옆 공간에 다른 물체가 끼어 있는지</strong> 검사합니다(<code>grasp_6dof_selector.py#L657-L674, #L823-L833</code>).</p>
+      <svg class="diagram" viewBox="0 0 920 265" xmlns="http://www.w3.org/2000/svg">
+        <!-- Title -->
+        <text x="460" y="26" fill="#e6edf3" font-size="14" font-weight="700" text-anchor="middle">TCP 로컬 좌표에서 본 회랑 검사 상자 (위에서 내려다본 개념도: |x_orth| ≤ 15 mm, 깊이 [-28, +10] mm)</text>
+        <!-- Object -->
+        <rect x="370" y="95" width="180" height="76" rx="10" fill="rgba(63,185,80,0.22)" stroke="#3fb950" stroke-width="2.2"/>
+        <text x="460" y="130" fill="#3fb950" font-size="13" font-weight="700" text-anchor="middle">타깃 물체</text>
+        <text x="460" y="149" fill="#c9d1d9" font-size="11.5" text-anchor="middle">폭 W = y_hi - y_lo</text>
+        <!-- Corridor strip -->
+        <rect x="115" y="110" width="690" height="46" fill="rgba(188,140,255,0.10)" stroke="#bc8cff" stroke-dasharray="5,4"/>
+        <!-- y_lo - 2mm & y_hi + 2mm -->
+        <line x1="354" y1="62" x2="354" y2="205" stroke="#d29922" stroke-width="2" stroke-dasharray="6,4"/>
+        <text x="350" y="54" fill="#d29922" font-size="11.5" text-anchor="end">y_lo - 2 mm</text>
+        <line x1="566" y1="62" x2="566" y2="205" stroke="#d29922" stroke-width="2" stroke-dasharray="6,4"/>
+        <text x="570" y="54" fill="#d29922" font-size="11.5" text-anchor="start">y_hi + 2 mm</text>
+        <!-- Left fake self-halo point -->
+        <circle cx="332" cy="133" r="8" fill="#f85149"/>
+        <text x="228" y="96" fill="#f85149" font-size="12" font-weight="700" text-anchor="middle">가짜 장애물 (self-halo!)</text>
+        <line x1="255" y1="102" x2="325" y2="127" stroke="#f85149" stroke-width="1.5"/>
+        <!-- Right real obstacle far away -->
+        <rect x="705" y="98" width="70" height="70" rx="6" fill="rgba(56,189,248,0.22)" stroke="#38bdf8" stroke-width="1.8"/>
+        <text x="740" y="137" fill="#38bdf8" font-size="11.5" font-weight="700" text-anchor="middle">옆 물체</text>
+        <!-- Dimension arrows -->
+        <line x1="332" y1="186" x2="460" y2="186" stroke="#f85149" stroke-width="2"/>
+        <text x="396" y="204" fill="#f85149" font-size="11.5" font-weight="700" text-anchor="middle">d_left (아주 짧음!)</text>
+        <line x1="460" y1="186" x2="705" y2="186" stroke="#38bdf8" stroke-width="2"/>
+        <text x="582" y="204" fill="#38bdf8" font-size="11.5" text-anchor="middle">d_right (충분)</text>
+        <!-- Formula -->
+        <rect x="135" y="218" width="650" height="34" rx="6" fill="#161b22" stroke="#30363d"/>
+        <text x="460" y="240" fill="#e6edf3" font-size="12" text-anchor="middle">
+          clearance_w = 2 × min(d_left, d_right)  →  w_cap = clearance_w - 18 mm  &lt;  W + 8 mm  ⇒  corridor_blocked 기각!
+        </text>
+      </svg>
+    </section>
+
+    <section id="correction">
+      <h2>04. 실측 정정 — <code>smartphone</code>과 <code>pineapple</code>에서 실제로 걸린 점들</h2>
+      <div class="callout good">
+        <strong>실제 픽셀 확인 결과 (중요 발견!):</strong>
+        <ul>
+          <li><strong><code>pineapple</code> (<code>r &lt; 45 mm</code> 안의 <code>obs_pts</code> 69점):</strong> <code>banana = 0점</code>, <strong><code>pineapple + 12 mm = 69 / 69 (100%)</code></strong> — 전부 자기 자신의 외곽 테두리(전형적인 <code>self-halo</code>)였습니다!</li>
+          <li><strong><code>smartphone</code> (<code>obs_pts</code> 782점):</strong> 옆 테두리가 아니라 <strong>자기 자신의 파란 화면(<code>BGR=[125, 96, 75]</code>) 윗면</strong>이 <code>GT + 3 mm (111.0 mm)</code> 상한보다 <code>0.1 ~ 4.0 mm</code> 높게 관측되면서(<code>111.0 ~ 115.0 mm</code>) <code>obs_pts</code>로 쪼개져 들어간 것이었습니다!</li>
+        </ul>
+      </div>
+      <figure>
+        <img src="../runs/algo_explain_halo_corridor/02_smartphone_corridor_blocked_real.png" alt="smartphone corridor blocked proof">
+        <figcaption><strong>실측 <code>smartphone</code> 증거:</strong> 왼쪽 = GT 박스 정가운데(<code>x ∈ [-78, +78], y ∈ [-36, +35] mm</code>)에 빨간 <code>×</code>(<code>obs_pts</code>로 새어 나간 자기 화면 782점)가 쫙 깔려 회랑을 막음. 오른쪽 = Base Z 히스토그램! 깊이 분포가 <code>106~115 mm</code>인데 평가 하네스가 <code>111.0 mm</code>에서 칼같이 자르며 오른쪽 꼬리를 장애물로 오인했습니다.</figcaption>
+      </figure>
+    </section>
+
+    <section id="stale">
+      <h2>05. <code>RefineGrasp</code> 지연 · HMI 블로킹 · 근본 아키텍처 해법</h2>
+      <div class="two-col">
+        <div class="card">
+          <h3 style="margin-top:0">1) 왜 지금 문제가 생겼나? (두 버그의 공통점)</h3>
+          <ul style="margin:0;padding-left:18px">
+            <li><strong><code>RefineGrasp</code> 덮어쓰기:</strong> 연산이 <code>3.5 s</code>를 넘어 호출자가 타임아웃으로 포기했는데도, 서버가 끝난 결과를 공용 토픽(<code>/cobot2/primary_target</code>)에 뒤늦게 덮어씀.</li>
+            <li><strong>HMI <code>estimate_busy</code> 버튼 잠금:</strong> 사용자가 연타할 때 겹치는 호출을 막으려 넣은 <strong>UI 방어막(우회로)</strong>일 뿐, 음성/API/실행기 등 다른 호출자나 뒤늦은 결과 덮어쓰기는 못 막음.</li>
+          </ul>
+        </div>
+        <div class="card">
+          <h3 style="margin-top:0">2) 근본 해결 방향 (정석 3단계)</h3>
+          <ol style="margin:0;padding-left:18px">
+            <li><strong>1순위 — 연산 시간 자체 단축 (<code>4.4 s → ~0.5~0.8 s</code>):</strong> <code>from_euler</code>/<code>np.eye</code> 제거 + <code>filter_points_base</code> 바운딩 사전 컷 + 2단 Top-N STL 검사로 타임아웃 자체를 제거.</li>
+            <li><strong>2순위 — 소유권 분리 + 세대 번호(<code>generation</code>):</strong> <code>RefineGrasp</code>는 응답(<code>refined_target</code>)으로만 결과를 돌려주고, 공유 상태(<code>/cobot2/primary_target</code>) 갱신은 최신 <code>generation</code> &amp; 유효 <code>header.stamp</code> 경과 시간 안에 끝난 경우에만 허용.</li>
+            <li><strong>3순위 — 동시성 제어를 백엔드로 이동:</strong> HMI 잠금은 단순 더블클릭 방지 UX로만 축소하고, 구식 요청 폐기(또는 취소 가능한 ROS 2 Action)는 인식 노드 내부에서 보장.</li>
+          </ol>
+        </div>
+      </div>
+    </section>
+  </main>
+</div>
+<div id="lightbox" onclick="this.classList.remove('open')"><img id="lb-img" src="" alt="zoom"></div>
+<script>
+  const lb = document.getElementById('lightbox'), lbImg = document.getElementById('lb-img');
+  document.querySelectorAll('figure img').forEach(img => img.addEventListener('click', () => { lbImg.src = img.src; lb.classList.add('open'); }));
+  document.addEventListener('keydown', e => { if (e.key === 'Escape') lb.classList.remove('open'); });
+</script>
+</body>
+</html>

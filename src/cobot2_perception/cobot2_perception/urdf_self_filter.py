@@ -279,12 +279,22 @@ def _make_tf(xyz: Sequence[float], rpy: Sequence[float]) -> np.ndarray:
     return T
 
 
-def _rot_x(rad: float) -> np.ndarray:
-    T = np.eye(4, dtype=np.float64)
-    c, s = math.cos(rad), math.sin(rad)
-    T[1, 1], T[1, 2] = c, -s
-    T[2, 1], T[2, 2] = s, c
-    return T
+# 정적 링크 오프셋을 모듈 로드 시 1회 사전 계산 (후보당 from_euler/np.eye 반복 제거)
+_RG2_TF_L_OUTER = _make_tf([0.0, -0.017178, 0.125797], [0.0, 0.0, 0.0])
+_RG2_TF_L_INNER_K = _make_tf([0.0, -0.007678, 0.142297], [0.0, 0.0, 0.0])
+_RG2_TF_FINGER_OFF = _make_tf([0.0, -0.039592, 0.038177], [0.0, 0.0, 0.0])
+_RG2_TF_R_OUTER = _make_tf([0.0, 0.017178, 0.125797], [0.0, 0.0, math.pi])
+_RG2_TF_R_INNER_K = _make_tf([0.0, 0.007678, 0.142297], [0.0, 0.0, -math.pi])
+
+
+def _apply_rot_x_inplace(T_parent_off: np.ndarray, c: float, s: float) -> np.ndarray:
+    """`T_parent_off @ RotX(q)`를 4x4 행렬 생성 없이 직접 계산한다."""
+    out = T_parent_off.copy()
+    c1 = T_parent_off[:3, 1]
+    c2 = T_parent_off[:3, 2]
+    out[:3, 1] = c * c1 + s * c2
+    out[:3, 2] = -s * c1 + c * c2
+    return out
 
 
 def width_m_to_rg2_joint_rad(width_m: float) -> float:
@@ -312,22 +322,16 @@ def compute_rg2_link_transforms(
     """
     q = width_m_to_rg2_joint_rad(width_m) if finger_joint_rad is None else float(finger_joint_rad)
     T0 = np.asarray(T_base_rg2_base, dtype=np.float64)
+    cq, sq = math.cos(q), math.sin(q)
+    # rot_x(-q) => (cq, -sq), rot_x(+q) => (cq, +sq)
 
-    # Left 4-bar parallelogram:
-    #   rg2_finger_joint:              axis=(-1,0,0), val=+q  -> rot_x(-q)
-    #   rg2_left_inner_knuckle_joint:  axis=(+1,0,0), val=-q  -> rot_x(-q)
-    #   rg2_left_inner_finger_joint:   axis=(+1,0,0), val=+q  -> rot_x(+q) (cancels outer_knuckle -> parallel pad)
-    T_l_outer = T0 @ _make_tf([0.0, -0.017178, 0.125797], [0.0, 0.0, 0.0]) @ _rot_x(-q)
-    T_l_inner_k = T0 @ _make_tf([0.0, -0.007678, 0.142297], [0.0, 0.0, 0.0]) @ _rot_x(-q)
-    T_l_finger = T_l_outer @ _make_tf([0.0, -0.039592, 0.038177], [0.0, 0.0, 0.0]) @ _rot_x(+q)
+    T_l_outer = _apply_rot_x_inplace(T0 @ _RG2_TF_L_OUTER, cq, -sq)
+    T_l_inner_k = _apply_rot_x_inplace(T0 @ _RG2_TF_L_INNER_K, cq, -sq)
+    T_l_finger = _apply_rot_x_inplace(T_l_outer @ _RG2_TF_FINGER_OFF, cq, sq)
 
-    # Right 4-bar parallelogram (mirrored pi around Z):
-    #   rg2_right_outer_knuckle_joint: axis=(+1,0,0), val=-q  -> rot_x(-q)
-    #   rg2_right_inner_knuckle_joint: axis=(+1,0,0), val=-q  -> rot_x(-q)
-    #   rg2_right_inner_finger_joint:  axis=(+1,0,0), val=+q  -> rot_x(+q) (parallel pad)
-    T_r_outer = T0 @ _make_tf([0.0, 0.017178, 0.125797], [0.0, 0.0, math.pi]) @ _rot_x(-q)
-    T_r_inner_k = T0 @ _make_tf([0.0, 0.007678, 0.142297], [0.0, 0.0, -math.pi]) @ _rot_x(-q)
-    T_r_finger = T_r_outer @ _make_tf([0.0, -0.039592, 0.038177], [0.0, 0.0, 0.0]) @ _rot_x(+q)
+    T_r_outer = _apply_rot_x_inplace(T0 @ _RG2_TF_R_OUTER, cq, -sq)
+    T_r_inner_k = _apply_rot_x_inplace(T0 @ _RG2_TF_R_INNER_K, cq, -sq)
+    T_r_finger = _apply_rot_x_inplace(T_r_outer @ _RG2_TF_FINGER_OFF, cq, sq)
 
     return {
         "rg2_base_link": T0,

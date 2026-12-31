@@ -189,6 +189,7 @@ class GraspEstimatorNode(Node):
         self.last_click_uv: Optional[Tuple[int, int]] = None
         self.last_drag_uv: Optional[Tuple[int, int]] = None
         self._pending_remote_meta: Optional[dict] = None
+        self._target_gen: int = 0
 
         self.primary_pub = self.create_publisher(
             GraspTarget, str(self.get_parameter("primary_target_topic").value), 10
@@ -935,8 +936,13 @@ class GraspEstimatorNode(Node):
         *,
         margin_px: int = 96,
         stride: int = 2,
+        exclude_halo_m: float = 0.004,
     ) -> Optional[np.ndarray]:
-        """스냅샷 깊이의 마스크 주변 ROI를 `base_link` 점군으로 역투영해 로컬 지지면 추정에 전달합니다."""
+        """스냅샷 깊이의 마스크 주변 ROI를 `base_link` 점군으로 역투영해 로컬 지지면/장애물 검사에 전달합니다.
+
+        복잡한 2-Zone 규칙 대신 마스크 + 단순 1줄 물리 팽창(`exclude_halo_m`)만 제외해
+        자기 테두리 오탐을 막고, `15~65 mm` 지지면 링 및 주변 실제 장애물은 그대로 보존합니다.
+        """
         try:
             enc = str(depth_msg.encoding or "").lower()
             if enc == "16uc1" and depth_msg.data:
@@ -949,6 +955,10 @@ class GraspEstimatorNode(Node):
                 return None
             h, w = dm.shape[:2]
             u0, v0, u1, v1 = 0, 0, w, h
+            fx, fy, cx, cy = float(info_msg.k[0]), float(info_msg.k[4]), float(info_msg.k[2]), float(info_msg.k[5])
+            if fx <= 1e-6 or fy <= 1e-6:
+                return None
+            excl_roi: Optional[np.ndarray] = None
             if mask_msg is not None and mask_msg.data and mask_msg.height > 0 and mask_msg.width > 0:
                 m_arr = np.frombuffer(mask_msg.data, dtype=np.uint8).reshape(mask_msg.height, mask_msg.width)
                 ys, xs = np.nonzero(m_arr > 0)
@@ -959,12 +969,24 @@ class GraspEstimatorNode(Node):
                     u1 = min(w, int(math.ceil(float(xs.max()) * sx)) + margin_px + 1)
                     v0 = max(0, int(math.floor(float(ys.min()) * sy)) - margin_px)
                     v1 = min(h, int(math.ceil(float(ys.max()) * sy)) + margin_px + 1)
+                    if exclude_halo_m > 0.0:
+                        import cv2
+
+                        m_bin = (m_arr > 0).astype(np.uint8)
+                        if m_bin.shape != (h, w):
+                            m_bin = cv2.resize(m_bin, (w, h), interpolation=cv2.INTER_NEAREST)
+                        m_crop = m_bin[v0:v1, u0:u1]
+                        d_mask = dm[v0:v1, u0:u1][m_crop > 0]
+                        d_ok = d_mask[np.isfinite(d_mask) & (d_mask >= 0.12) & (d_mask <= 2.5)]
+                        z_med = float(np.median(d_ok)) if d_ok.size > 0 else 0.45
+                        r_px = int(np.clip(round(float(exclude_halo_m) * fx / max(0.15, z_med)), 2, 12))
+                        k = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (2 * r_px + 1, 2 * r_px + 1))
+                        excl_roi = (cv2.dilate(m_crop, k) > 0)[::stride, ::stride]
             sub = dm[v0:v1:stride, u0:u1:stride]
             valid = np.isfinite(sub) & (sub >= 0.12) & (sub <= 2.5)
+            if excl_roi is not None and excl_roi.shape == valid.shape:
+                valid = valid & (~excl_roi)
             if not np.any(valid):
-                return None
-            fx, fy, cx, cy = float(info_msg.k[0]), float(info_msg.k[4]), float(info_msg.k[2]), float(info_msg.k[5])
-            if fx <= 1e-6 or fy <= 1e-6:
                 return None
             uu, vv = np.meshgrid(np.arange(u0, u1, stride, dtype=np.float64), np.arange(v0, v1, stride, dtype=np.float64))
             z = np.where(valid, sub, 0.0)
@@ -1192,6 +1214,8 @@ class GraspEstimatorNode(Node):
         return est
 
     def _srv_estimate_grasp(self, request: EstimateGrasp.Request, response: EstimateGrasp.Response):
+        with self.lock:
+            self._target_gen += 1
         mode = (request.mode or "click").strip().lower()
         role = (request.role or "primary").strip().lower()
         label = (request.label or "object").strip()
@@ -1290,6 +1314,14 @@ class GraspEstimatorNode(Node):
         timeout_s = float(request.timeout_s) if request.timeout_s > 0.0 else 1.5
         roi_radius_m = float(request.roi_radius_m) if request.roi_radius_m > 0.0 else 0.085
         max_drift_m = float(request.max_drift_m) if request.max_drift_m > 0.0 else 0.065
+        max_age_s = max(timeout_s + 1.5, 3.5)
+        req_stamp = request.initial_target.header.stamp
+        req_stamp_ns = int(req_stamp.sec) * 1_000_000_000 + int(req_stamp.nanosec)
+        if req_stamp_ns <= 0:
+            req_stamp_ns = int(self.get_clock().now().nanoseconds)
+        with self.lock:
+            self._target_gen += 1
+            req_gen = self._target_gen
 
         with self.depth_cond:
             if request.wait_fresh_frame:
@@ -1353,13 +1385,24 @@ class GraspEstimatorNode(Node):
         response.width_delta_m = float(outcome.width_delta_m)
         response.recommended_open_width_m = float(outcome.recommended_open_width_m)
         if outcome.success and outcome.refined is not None:
-            # 실패한 재관측 결과로 기존 클릭 타깃(/cobot2/primary_target)을 덮어쓰지 않음
-            msg = self._publish_target(
-                outcome.refined,
-                role="primary",
-                open_width_m=outcome.recommended_open_width_m,
+            response.refined_target = estimate_to_ros_msg(
+                outcome.refined, stamp_msg=self.get_clock().now().to_msg()
             )
-            response.refined_target = msg
+            now_ns = int(self.get_clock().now().nanoseconds)
+            age_s = max(0.0, float(now_ns - req_stamp_ns) * 1e-9)
+            with self.lock:
+                is_latest = req_gen == self._target_gen
+            if is_latest and age_s <= max_age_s:
+                msg = self._publish_target(
+                    outcome.refined,
+                    role="primary",
+                    open_width_m=outcome.recommended_open_width_m,
+                )
+                response.refined_target = msg
+            else:
+                self.get_logger().warning(
+                    f"[RefineGrasp] stale 결과 발행 스킵 (gen={req_gen}/{self._target_gen}, age={age_s:.2f}s > {max_age_s:.2f}s)"
+                )
         self.get_logger().info(f"[RefineGrasp] ok={response.success} code={response.error_code} | {response.message}")
         return response
 

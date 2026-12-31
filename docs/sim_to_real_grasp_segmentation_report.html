@@ -1,0 +1,521 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>cobot2 Sim-to-Real — 6-DoF 파지·세그멘테이션 분리 검증 & 병목 분석 리포트</title>
+  <style>
+    :root {
+      --bg: #0d1117;
+      --surface: #161b22;
+      --surface-2: #1c222b;
+      --border: #30363d;
+      --text: #e6edf3;
+      --muted: #9aa5b1;
+      --accent: #58a6ff;
+      --green: #3fb950;
+      --amber: #d29922;
+      --red: #f85149;
+      --purple: #bc8cff;
+      --cyan: #39c5cf;
+      --code-bg: #0b0f14;
+    }
+    * { box-sizing: border-box; }
+    html { scroll-behavior: smooth; }
+    body {
+      margin: 0;
+      font-family: -apple-system, BlinkMacSystemFont, "Pretendard", "Noto Sans KR", "Segoe UI", sans-serif;
+      background: var(--bg);
+      color: var(--text);
+      line-height: 1.62;
+      font-size: 14px;
+    }
+    .layout { display: grid; grid-template-columns: 208px minmax(0, 1fr); min-height: 100vh; }
+    nav.sidebar {
+      position: sticky; top: 0; height: 100vh; overflow-y: auto;
+      background: var(--surface); border-right: 1px solid var(--border); padding: 14px 10px;
+    }
+    nav.sidebar .brand { font-size: 15.5px; font-weight: 800; color: var(--accent); margin-bottom: 2px; }
+    nav.sidebar .sub { font-size: 11px; color: var(--muted); margin-bottom: 10px; }
+    nav.sidebar h2 {
+      font-size: 10.5px; text-transform: uppercase; letter-spacing: 0.06em;
+      color: var(--muted); margin: 14px 0 6px; padding-left: 6px;
+    }
+    nav.sidebar a {
+      display: block; padding: 5px 8px; margin: 1px 0; border-radius: 6px;
+      color: var(--text); text-decoration: none; font-size: 12.5px;
+    }
+    nav.sidebar a:hover { background: var(--surface-2); color: var(--accent); }
+    .pill-sm {
+      display: inline-block; font-size: 10px; padding: 1px 5px; border-radius: 8px;
+      background: rgba(88,166,255,0.14); color: var(--accent); margin-right: 5px; font-weight: 700;
+    }
+    main { padding: 18px 22px 56px; width: 100%; max-width: 1840px; }
+    header.hero {
+      background: linear-gradient(135deg, #161b22 0%, #132238 100%);
+      border: 1px solid var(--border); border-radius: 10px; padding: 18px 22px; margin-bottom: 20px;
+    }
+    header.hero h1 { margin: 0 0 6px; font-size: 22px; }
+    header.hero p { margin: 0 0 10px; color: var(--muted); font-size: 13.5px; }
+    .meta-row { display: flex; flex-wrap: wrap; gap: 6px; }
+    .meta-chip {
+      font-size: 11.5px; padding: 3px 9px; border-radius: 999px;
+      background: rgba(255,255,255,0.06); border: 1px solid var(--border); color: var(--text);
+    }
+    section { margin-bottom: 28px; }
+    section h2 {
+      font-size: 18px; margin: 0 0 10px; padding-bottom: 6px; border-bottom: 1px solid var(--border);
+    }
+    section h3 { font-size: 14.5px; margin: 16px 0 8px; color: var(--accent); }
+    .kpi-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(210px, 1fr)); gap: 10px; margin: 12px 0; }
+    .kpi { background: var(--surface); border: 1px solid var(--border); border-radius: 8px; padding: 12px 14px; }
+    .kpi .label { font-size: 11.5px; color: var(--muted); }
+    .kpi .value { font-size: 21px; font-weight: 800; margin: 2px 0; }
+    .kpi .detail { font-size: 11.5px; color: var(--muted); }
+    .good { color: var(--green); }
+    .warn { color: var(--amber); }
+    .bad { color: var(--red); }
+    .card {
+      background: var(--surface); border: 1px solid var(--border); border-radius: 10px;
+      padding: 14px 16px; margin: 10px 0;
+    }
+    .callout {
+      border-left: 4px solid var(--accent); background: rgba(88,166,255,0.08);
+      padding: 10px 14px; border-radius: 0 6px 6px 0; margin: 12px 0; font-size: 13.5px;
+    }
+    .callout.warn { border-color: var(--amber); background: rgba(210,153,34,0.09); }
+    .callout.good { border-color: var(--green); background: rgba(63,185,80,0.09); }
+    .table-wrap { overflow-x: auto; border: 1px solid var(--border); border-radius: 8px; background: var(--surface); }
+    table { width: 100%; border-collapse: collapse; font-size: 12.5px; }
+    th, td { padding: 6px 9px; border-bottom: 1px solid var(--border); text-align: left; vertical-align: middle; }
+    th { background: var(--surface-2); color: var(--muted); font-weight: 700; white-space: nowrap; }
+    tr:last-child td { border-bottom: none; }
+    tr.row-hl td { background: rgba(63,185,80,0.06); }
+    tr.row-bad td { background: rgba(248,81,73,0.07); }
+    td.num { text-align: right; font-variant-numeric: tabular-nums; white-space: nowrap; }
+    .badge { display: inline-block; padding: 2px 7px; border-radius: 999px; font-size: 11px; font-weight: 700; }
+    .badge.cc { background: rgba(248,81,73,0.18); color: var(--red); }
+    .badge.gt { background: rgba(63,185,80,0.18); color: var(--green); }
+    .badge.noisy { background: rgba(57,197,207,0.18); color: var(--cyan); }
+    .gallery-obj {
+      background: var(--surface); border: 1px solid var(--border); border-radius: 10px;
+      padding: 12px 14px; margin-bottom: 16px;
+    }
+    .gallery-obj h4 {
+      margin: 0 0 4px; font-size: 15px; display: flex; justify-content: space-between;
+      align-items: center; flex-wrap: wrap; gap: 6px;
+    }
+    .gallery-obj .caption { font-size: 12.5px; color: var(--muted); margin-bottom: 10px; }
+    /* 한 줄에 2장씩 크게 배치 */
+    .img-grid {
+      display: grid;
+      grid-template-columns: repeat(2, minmax(0, 1fr));
+      gap: 10px;
+    }
+    .img-grid + .img-grid { margin-top: 10px; }
+    figure {
+      margin: 0; background: var(--code-bg); border: 1px solid var(--border);
+      border-radius: 8px; overflow: hidden;
+    }
+    figure.bad-box { border-color: rgba(248,81,73,0.45); }
+    figure.good-box { border-color: rgba(63,185,80,0.45); }
+    figure img {
+      width: 100%; display: block; background: #fff; cursor: zoom-in;
+      transition: transform 0.12s ease;
+    }
+    figure img:hover { opacity: 0.96; }
+    figure figcaption {
+      font-size: 12px; color: var(--text); padding: 6px 10px;
+      background: var(--surface-2); display: flex; justify-content: space-between; gap: 8px; flex-wrap: wrap;
+    }
+    figure figcaption .tag-bad { color: var(--red); font-weight: 700; }
+    figure figcaption .tag-good { color: var(--green); font-weight: 700; }
+    details.more-views { margin-top: 8px; }
+    details.more-views summary {
+      cursor: pointer; font-size: 12px; color: var(--accent); padding: 4px 2px; user-select: none;
+    }
+    .bar-row { display: grid; grid-template-columns: 270px 1fr 110px; align-items: center; gap: 10px; margin: 8px 0; font-size: 12.5px; }
+    .bar-track { height: 16px; background: var(--code-bg); border: 1px solid var(--border); border-radius: 999px; overflow: hidden; }
+    .bar-fill { height: 100%; border-radius: 999px; }
+    code {
+      font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+      background: var(--code-bg); padding: 1px 4px; border-radius: 4px; font-size: 12px; color: #c9d1d9;
+    }
+    svg.diagram { width: 100%; height: auto; background: var(--code-bg); border: 1px solid var(--border); border-radius: 8px; }
+    .two-col { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px; }
+    /* 클릭 확대 라이트박스 */
+    #lightbox {
+      display: none; position: fixed; inset: 0; z-index: 9999;
+      background: rgba(0,0,0,0.88); align-items: center; justify-content: center;
+      flex-direction: column; padding: 16px; cursor: zoom-out;
+    }
+    #lightbox.open { display: flex; }
+    #lightbox img { max-width: 96vw; max-height: 88vh; background: #fff; border-radius: 6px; box-shadow: 0 12px 48px rgba(0,0,0,0.6); }
+    #lightbox .lb-cap { color: #e6edf3; font-size: 13px; margin-top: 10px; text-align: center; }
+    @media (max-width: 900px) {
+      .layout { grid-template-columns: 1fr; }
+      nav.sidebar { position: static; height: auto; border-right: none; border-bottom: 1px solid var(--border); }
+      main { padding: 14px 12px 44px; }
+      .img-grid, .two-col { grid-template-columns: 1fr; }
+      .bar-row { grid-template-columns: 1fr; gap: 3px; }
+    }
+  </style>
+</head>
+<body>
+<div class="layout">
+  <nav class="sidebar">
+    <div class="brand">cobot2 Sim-to-Real</div>
+    <div class="sub">6-DoF 분리 검증 리포트</div>
+    <h2>목차</h2>
+    <a href="#summary"><span class="pill-sm">01</span>핵심 요약</a>
+    <a href="#pipeline"><span class="pill-sm">02</span>파이프라인 &amp; 가시성</a>
+    <a href="#table"><span class="pill-sm">03</span>6종 정량 비교표</a>
+    <a href="#obj-pineapple"><span class="pill-sm">04</span>pineapple (오분류↔GT)</a>
+    <a href="#obj-banana"><span class="pill-sm">05</span>banana (오분류↔GT)</a>
+    <a href="#obj-apple"><span class="pill-sm">06</span>apple (오분류↔GT)</a>
+    <a href="#obj-orange"><span class="pill-sm">07</span>orange (오분류↔GT)</a>
+    <a href="#obj-watermelon"><span class="pill-sm">08</span>watermelon (오분류↔GT)</a>
+    <a href="#obj-smartphone"><span class="pill-sm">09</span>smartphone (오분류↔GT)</a>
+    <a href="#profile"><span class="pill-sm">10</span>cProfile 병목</a>
+    <a href="#surface"><span class="pill-sm">11</span>표면 샘플링 비교</a>
+    <a href="#roadmap"><span class="pill-sm">12</span>다음 조치 로드맵</a>
+    <h2>연계 문서</h2>
+    <a href="sim_to_real_grasp_segmentation_report.md">📄 Markdown 원본</a>
+    <a href="6dof_issue_tracker.md">📋 6-DoF 이슈 트래커</a>
+    <a href="6dof_core4dof_alignment.md">📐 4-DoF 코어 명세</a>
+    <a href="engineering_casebook.html">📘 케이스북</a>
+  </nav>
+
+  <main>
+    <header class="hero">
+      <h1>6-DoF 파지 · 세그멘테이션 분리 검증 (오분류 <code>raw_cc</code> vs <code>gt_oracle</code>)</h1>
+      <p>모든 이미지·GIF는 <strong>클릭하면 전체 화면으로 확대</strong>됩니다. 각 물체마다 <strong>왼쪽 = 오분류(<code>raw_cc</code>)</strong>, <strong>오른쪽 = GT(<code>gt_oracle</code>)</strong>를 2열 대형 배치로 비교하며, 3D 회전 GIF는 <code>420 ms/frame</code>(1회전 7.6~10.1초)로 감속했습니다.</p>
+      <div class="meta-row">
+        <span class="meta-chip">씬: <code>cobot2_scene_fruits.sdf</code></span>
+        <span class="meta-chip">알고리즘: <code>local_antipodal_6dof</code> (<code>camera_cone</code>)</span>
+        <span class="meta-chip">노이즈: <code>σ = 1.5 mm</code></span>
+        <span class="meta-chip">기준 커밋: <code>ebe6d2f</code> · 이슈: <code>I-13</code></span>
+      </div>
+    </header>
+
+    <section id="summary">
+      <h2>01. 핵심 요약</h2>
+      <div class="kpi-grid">
+        <div class="kpi">
+          <div class="label">pineapple 점군 수 (CC → GT)</div>
+          <div class="value bad">27,346 <span style="color:var(--muted);font-size:15px">→</span> <span class="good">5,493</span></div>
+          <div class="detail">3D CC가 <code>storage_box</code> 상판 전체 병합 (5배 팽창)</div>
+        </div>
+        <div class="kpi">
+          <div class="label">pineapple palm_object_collision</div>
+          <div class="value bad">131 <span style="color:var(--muted);font-size:15px">→</span> <span class="good">2</span></div>
+          <div class="detail"><code>support_z</code> 99.0 mm → 181.0 mm 자동 복원</div>
+        </div>
+        <div class="kpi">
+          <div class="label">GT + σ=1.5 mm 중심 드리프트</div>
+          <div class="value good">0.8 mm</div>
+          <div class="detail"><code>pineapple</code> <code>roll=0°</code>, <code>cam=22°</code>, <code>W=55.4~56.0 mm</code></div>
+        </div>
+        <div class="kpi">
+          <div class="label">GT 모드 연산 시간 (<code>t_est</code>)</div>
+          <div class="value warn">1.64 ~ 4.39 s</div>
+          <div class="detail">병목: <code>filter_points_base</code> 31.5%</div>
+        </div>
+      </div>
+      <div class="callout good">
+        <strong>핵심 결론:</strong> ① 박스 위 3종(<code>pineapple</code>, <code>banana</code>, <code>apple</code>)의 오동작 원인은 <strong>비-seg 클릭 모드의 3D CC 상판 병합</strong>이었고, GT 분리 시 6종 모두 자연스러운 파지가 생성됩니다.
+        ② 동시에 <strong><code>remote_seg</code> self-halo 누락에 따른 <code>corridor_blocked</code> 과다 기각</strong>(<code>smartphone 2/381</code>), <strong>전 후보 STL 검사 지연</strong>(<code>cProfile 31.5%</code>), <strong>화각 내 로봇 본체 혼입</strong>(<code>orange</code>) 3건이 추가 병목으로 확인되었습니다.
+      </div>
+    </section>
+
+    <section id="pipeline">
+      <h2>02. 파이프라인 경계 &amp; 단일 시점 가시성 검증</h2>
+      <svg class="diagram" viewBox="0 0 920 210" xmlns="http://www.w3.org/2000/svg">
+        <defs>
+          <marker id="arr" markerWidth="8" markerHeight="8" refX="7" refY="4" orient="auto">
+            <path d="M0,0 L8,4 L0,8 Z" fill="#58a6ff"/>
+          </marker>
+        </defs>
+        <rect x="18" y="62" width="175" height="86" rx="10" fill="#161b22" stroke="#58a6ff" stroke-width="1.6"/>
+        <text x="105" y="92" fill="#e6edf3" font-size="13" font-weight="700" text-anchor="middle">단일 시점 D435i</text>
+        <text x="105" y="112" fill="#9aa5b1" font-size="11.5" text-anchor="middle">640×480 depth_m + TF</text>
+        <text x="105" y="131" fill="#39c5cf" font-size="11" text-anchor="middle">전면 가시 표면만 관측</text>
+
+        <rect x="255" y="14" width="240" height="52" rx="8" fill="#161b22" stroke="#f85149" stroke-width="1.5"/>
+        <text x="375" y="37" fill="#f85149" font-size="12.5" font-weight="700" text-anchor="middle">비-seg 클릭 모드 (raw_cc)</text>
+        <text x="375" y="54" fill="#9aa5b1" font-size="11" text-anchor="middle">3D CC(14mm) → 상판 병합 발생</text>
+
+        <rect x="255" y="79" width="240" height="52" rx="8" fill="#161b22" stroke="#d29922" stroke-width="1.5"/>
+        <text x="375" y="102" fill="#d29922" font-size="12.5" font-weight="700" text-anchor="middle">remote_seg 모드</text>
+        <text x="375" y="119" fill="#9aa5b1" font-size="11" text-anchor="middle">마스크 직입력 · self-halo 누락</text>
+
+        <rect x="255" y="144" width="240" height="52" rx="8" fill="#161b22" stroke="#3fb950" stroke-width="1.5"/>
+        <text x="375" y="167" fill="#3fb950" font-size="12.5" font-weight="700" text-anchor="middle">평가 하네스 (gt_oracle)</text>
+        <text x="375" y="184" fill="#9aa5b1" font-size="11" text-anchor="middle">역투영 점군 SDF 필터 (+3mm)</text>
+
+        <rect x="565" y="56" width="165" height="98" rx="10" fill="#161b22" stroke="#58a6ff" stroke-width="1.6"/>
+        <text x="647" y="88" fill="#e6edf3" font-size="12.5" font-weight="700" text-anchor="middle">6-DoF 파지 코어</text>
+        <text x="647" y="108" fill="#9aa5b1" font-size="11" text-anchor="middle">estimate_local_support_z</text>
+        <text x="647" y="126" fill="#9aa5b1" font-size="11" text-anchor="middle">TCP 2D 평면 단면 채점</text>
+        <text x="647" y="143" fill="#9aa5b1" font-size="11" text-anchor="middle">camera_cone 원뿔 샘플</text>
+
+        <rect x="765" y="66" width="136" height="78" rx="10" fill="#161b22" stroke="#bc8cff" stroke-width="1.5"/>
+        <text x="833" y="96" fill="#bc8cff" font-size="12.5" font-weight="700" text-anchor="middle">RG2 7-링크 STL</text>
+        <text x="833" y="114" fill="#9aa5b1" font-size="11" text-anchor="middle">충돌 · 회랑폭 검사</text>
+        <text x="833" y="131" fill="#f85149" font-size="10.5" text-anchor="middle">cProfile 병목 31.5%</text>
+
+        <line x1="193" y1="88" x2="253" y2="40" stroke="#58a6ff" stroke-width="1.5" marker-end="url(#arr)"/>
+        <line x1="193" y1="105" x2="253" y2="105" stroke="#58a6ff" stroke-width="1.5" marker-end="url(#arr)"/>
+        <line x1="193" y1="122" x2="253" y2="170" stroke="#58a6ff" stroke-width="1.5" marker-end="url(#arr)"/>
+        <line x1="495" y1="40" x2="563" y2="88" stroke="#58a6ff" stroke-width="1.5" marker-end="url(#arr)"/>
+        <line x1="495" y1="105" x2="563" y2="105" stroke="#58a6ff" stroke-width="1.5" marker-end="url(#arr)"/>
+        <line x1="495" y1="170" x2="563" y2="122" stroke="#58a6ff" stroke-width="1.5" marker-end="url(#arr)"/>
+        <line x1="730" y1="105" x2="763" y2="105" stroke="#58a6ff" stroke-width="1.5" marker-end="url(#arr)"/>
+      </svg>
+      <div class="callout">
+        <strong>단일 시점 가시성 확인 (<code>pineapple</code> <code>gt_oracle</code>):</strong>
+        가려진 뒷면·내부 점은 포함되지 않습니다. 전체 <code>5,493 pts</code> 중 카메라 전면 반구 <strong>5,366 pts (97.7%)</strong>, 하향 시선에서 관측된 꼭지 상단 평면 <code>66 pts (1.2%)</code>, <code>Y ∈ [305.1, 363.5] mm</code>(중심 <code>340 mm</code>, 후면 <code>372 mm</code> 미포함).
+      </div>
+    </section>
+
+    <section id="table">
+      <h2>03. 6개 물체 × 3모드 정량 비교표</h2>
+      <div class="table-wrap">
+        <table>
+          <thead>
+            <tr>
+              <th>물체</th><th>모드</th><th class="num">점군 수</th><th class="num">support_z</th>
+              <th class="num">통과/평가</th><th>주요 기각 사유</th><th class="num">W (mm)</th>
+              <th class="num">d (mm)</th><th>cam / tilt / roll</th><th class="num">t_est (s)</th>
+            </tr>
+          </thead>
+          <tbody>
+            <tr class="row-bad"><td><strong>pineapple</strong></td><td><span class="badge cc">raw_cc</span></td><td class="num">27,346</td><td class="num">99.0</td><td class="num">107/349</td><td><code>palm=131</code>, <code>bad_w=64</code></td><td class="num">43.4</td><td class="num">35.2</td><td>44° / 68° / -167°</td><td class="num">2.05</td></tr>
+            <tr class="row-hl"><td><small>박스 위 Ø64×72</small></td><td><span class="badge gt">gt_oracle</span></td><td class="num">5,493</td><td class="num"><strong>181.0</strong></td><td class="num">117/315</td><td><code>corridor=122</code>, <code>palm=2</code></td><td class="num"><strong>56.0</strong></td><td class="num"><strong>28.0</strong></td><td><strong>22° / 68° / 0°</strong></td><td class="num">2.37</td></tr>
+            <tr><td></td><td><span class="badge noisy">gt_noisy</span></td><td class="num">5,493</td><td class="num">181.0</td><td class="num">118/314</td><td><code>corridor=113</code>, <code>palm=4</code></td><td class="num">55.4</td><td class="num">28.4</td><td>22° / 68° / 0°</td><td class="num">2.50</td></tr>
+
+            <tr class="row-bad"><td><strong>banana</strong></td><td><span class="badge cc">raw_cc</span></td><td class="num">37,395</td><td class="num">99.0</td><td class="num">95/386</td><td><code>bad_w=220</code>, <code>palm=27</code></td><td class="num">32.4</td><td class="num">30.5</td><td>44° / 64° / 0°</td><td class="num">1.77</td></tr>
+            <tr class="row-hl"><td><small>박스 위 Ø28</small></td><td><span class="badge gt">gt_oracle</span></td><td class="num">5,112</td><td class="num"><strong>181.0</strong></td><td class="num">35/390</td><td><code>corridor=149</code>, <code>sup=125</code></td><td class="num"><strong>22.0</strong></td><td class="num"><strong>18.7</strong></td><td>44° / <strong>17°</strong> / -30°</td><td class="num">2.65</td></tr>
+            <tr><td></td><td><span class="badge noisy">gt_noisy</span></td><td class="num">5,112</td><td class="num">181.0</td><td class="num">41/389</td><td><code>corridor=139</code>, <code>sup=127</code></td><td class="num">22.8</td><td class="num">18.9</td><td>44° / 17° / -30°</td><td class="num">2.80</td></tr>
+
+            <tr class="row-bad"><td><strong>apple</strong></td><td><span class="badge cc">raw_cc</span></td><td class="num">31,150</td><td class="num">99.0</td><td class="num">88/348</td><td><code>bad_w=129</code>, <code>palm=72</code></td><td class="num">58.9</td><td class="num">30.8</td><td>44° / 43° / 60°</td><td class="num">1.73</td></tr>
+            <tr class="row-hl"><td><small>박스 위 Ø72</small></td><td><span class="badge gt">gt_oracle</span></td><td class="num">3,601</td><td class="num"><strong>181.0</strong></td><td class="num">124/213</td><td><code>corridor=60</code>, <code>obs_pre=14</code></td><td class="num"><strong>52.9</strong></td><td class="num"><strong>25.9</strong></td><td>44° / 48° / <strong>0°</strong></td><td class="num">2.26</td></tr>
+            <tr><td></td><td><span class="badge noisy">gt_noisy</span></td><td class="num">3,601</td><td class="num">181.0</td><td class="num">157/264</td><td><code>corridor=63</code>, <code>obs_pre=20</code></td><td class="num">62.4</td><td class="num">29.9</td><td>22° / 54° / -30°</td><td class="num">2.87</td></tr>
+
+            <tr><td><strong>orange</strong></td><td><span class="badge cc">raw_cc</span></td><td class="num">3,083</td><td class="num">99.0</td><td class="num">149/348</td><td><code>obs_g=157</code>, <code>obs_pre=39</code></td><td class="num">63.3</td><td class="num">31.4</td><td>22° / 61° / 162°</td><td class="num bad"><strong>6.98</strong></td></tr>
+            <tr class="row-hl"><td><small>테이블 Ø74</small></td><td><span class="badge gt">gt_oracle</span></td><td class="num">3,017</td><td class="num">99.0</td><td class="num">81/234</td><td><code>obs_g=95</code>, <code>corridor=39</code></td><td class="num">54.1</td><td class="num">25.8</td><td>44° / 44° / 0°</td><td class="num warn">4.39</td></tr>
+            <tr><td></td><td><span class="badge noisy">gt_noisy</span></td><td class="num">3,017</td><td class="num">99.0</td><td class="num">81/233</td><td><code>obs_g=95</code>, <code>corridor=38</code></td><td class="num">54.7</td><td class="num">28.2</td><td>44° / 20° / -30°</td><td class="num warn">3.91</td></tr>
+
+            <tr><td><strong>watermelon_slice</strong></td><td><span class="badge cc">raw_cc</span></td><td class="num">3,060</td><td class="num">99.0</td><td class="num">94/396</td><td><code>sup=190</code>, <code>obs_g=45</code></td><td class="num"><strong>49.0</strong></td><td class="num"><strong>22.5</strong></td><td>22° / 44° / -160°</td><td class="num warn">3.92</td></tr>
+            <tr class="row-hl"><td><small>테이블 110×52×28</small></td><td><span class="badge gt">gt_oracle</span></td><td class="num">3,437</td><td class="num">99.0</td><td class="num">50/328</td><td><code>corridor=106</code>, <code>sup=92</code></td><td class="num"><strong>49.2</strong></td><td class="num"><strong>22.6</strong></td><td>22° / 44° / -161°</td><td class="num">2.70</td></tr>
+            <tr><td></td><td><span class="badge noisy">gt_noisy</span></td><td class="num">3,437</td><td class="num">99.0</td><td class="num">55/395</td><td><code>corridor=124</code>, <code>sup=115</code></td><td class="num">49.1</td><td class="num">22.7</td><td>22° / 44° / -161°</td><td class="num">3.12</td></tr>
+
+            <tr><td><strong>smartphone</strong></td><td><span class="badge cc">raw_cc</span></td><td class="num">6,822</td><td class="num">99.0</td><td class="num">23/377</td><td><code>sup=223</code>, <code>bad_w=58</code></td><td class="num">72.2</td><td class="num">12.5</td><td>22° / 37° / 0°</td><td class="num">2.18</td></tr>
+            <tr class="row-hl"><td><small>테이블 150×72×9</small></td><td><span class="badge gt">gt_oracle</span></td><td class="num">6,696</td><td class="num">99.0</td><td class="num bad"><strong>2</strong>/381</td><td><strong><code>corridor=251</code></strong>, <code>sup=32</code></td><td class="num">70.0</td><td class="num">13.3</td><td>22° / 62° / 0°</td><td class="num">1.64</td></tr>
+            <tr><td></td><td><span class="badge noisy">gt_noisy</span></td><td class="num">6,696</td><td class="num">99.0</td><td class="num">6/381</td><td><strong><code>corridor=244</code></strong>, <code>sup=42</code></td><td class="num">69.4</td><td class="num">22.6</td><td>22° / 62° / 0°</td><td class="num">1.75</td></tr>
+          </tbody>
+        </table>
+      </div>
+    </section>
+
+    <section id="obj-pineapple">
+      <h2>04. pineapple — 박스 위 Ø64×72 (대표 오분류 케이스)</h2>
+      <div class="gallery-obj">
+        <h4><span>오분류(<code>raw_cc</code>) vs GT(<code>gt_oracle</code>)</span><span class="badge gt">pts 27,346 → 5,493 · palm_col 131 → 2 · support_z 99 → 181 mm</span></h4>
+        <div class="caption">연두색 점이 오분류(왼쪽)에서는 <code>storage_box</code> 상판 전체로 번져 바닥 모서리에 비스듬히 잡히고, GT(오른쪽)에서는 몸통 허리 정중앙·<code>roll=0°</code>·<code>cam=22°</code>(바나나 회피)로 정렬됩니다.</div>
+        <div class="img-grid">
+          <figure class="bad-box"><img src="../runs/gt_vs_cc_ablation/pineapple/01_raw_cc_2d.png" alt="pineapple raw_cc 2d"><figcaption><span class="tag-bad">오분류 raw_cc 2D</span><span>W=43mm · Z=187.8mm · roll=-167°</span></figcaption></figure>
+          <figure class="good-box"><img src="../runs/gt_vs_cc_ablation/pineapple/02_gt_oracle_2d.png" alt="pineapple gt_oracle 2d"><figcaption><span class="tag-good">GT gt_oracle 2D</span><span>W=56mm · Z=239.6mm · roll=0°</span></figcaption></figure>
+        </div>
+        <div class="img-grid">
+          <figure class="bad-box"><img src="../runs/pineapple_3d_gif/03_3d_rotation.gif" alt="pineapple raw_cc 3d gif"><figcaption><span class="tag-bad">오분류 raw_cc 3D GIF</span><span>상판 전체가 연두색 타깃으로 병합 (27,985 pts)</span></figcaption></figure>
+          <figure class="good-box"><img src="../runs/gt_vs_cc_ablation/pineapple/04_gt_rotation.gif" alt="pineapple gt_oracle 3d gif"><figcaption><span class="tag-good">GT gt_oracle 3D GIF</span><span>파인애플 전면 점군만 분리 (5,493 pts)</span></figcaption></figure>
+        </div>
+        <details class="more-views">
+          <summary>정지 측면 3D 비교 PNG 펼치기</summary>
+          <div class="img-grid" style="margin-top:8px">
+            <figure class="bad-box"><img src="../runs/pineapple_3d_gif/02_view_side90.png" alt="pineapple raw_cc side90"><figcaption><span class="tag-bad">오분류 raw_cc 측면 90°</span><span>손바닥이 바나나/상판 간섭</span></figcaption></figure>
+            <figure class="good-box"><img src="../runs/gt_vs_cc_ablation/pineapple/03_gt_side90.png" alt="pineapple gt_oracle side90"><figcaption><span class="tag-good">GT gt_oracle 측면 90°</span><span>단일 전면 반구만 녹색</span></figcaption></figure>
+          </div>
+        </details>
+      </div>
+    </section>
+
+    <section id="obj-banana">
+      <h2>05. banana — 박스 위 Ø28 곡면</h2>
+      <div class="gallery-obj">
+        <h4><span>오분류(<code>raw_cc</code>) vs GT(<code>gt_oracle</code>)</span><span class="badge gt">pts 37,395 → 5,112 · bad_w 220 → 55 · tilt 64° → 17°</span></h4>
+        <div class="caption"><code>raw_cc</code>는 박스 상판과 병합되어 <code>37,395 pts</code>까지 부풀며 <code>bad_width=220</code>이 발생합니다. <code>gt_oracle</code>은 곡선 허리에 직교 파지하며 상판을 피해 위쪽(<code>tilt=17°</code>)에서 진입합니다.</div>
+        <div class="img-grid">
+          <figure class="bad-box"><img src="../runs/gt_vs_cc_ablation/banana/01_raw_cc_2d.png" alt="banana raw_cc 2d"><figcaption><span class="tag-bad">오분류 raw_cc 2D</span><span>W=32mm · tilt=64°</span></figcaption></figure>
+          <figure class="good-box"><img src="../runs/gt_vs_cc_ablation/banana/02_gt_oracle_2d.png" alt="banana gt_oracle 2d"><figcaption><span class="tag-good">GT gt_oracle 2D</span><span>W=22mm · d=18.7mm · tilt=17°</span></figcaption></figure>
+        </div>
+        <div class="img-grid">
+          <figure class="bad-box"><img src="../runs/gt_vs_cc_ablation/banana/05_raw_cc_rotation.gif" alt="banana raw_cc 3d gif"><figcaption><span class="tag-bad">오분류 raw_cc 3D GIF</span><span>박스 상판 전체 병합 (37,395 pts)</span></figcaption></figure>
+          <figure class="good-box"><img src="../runs/gt_vs_cc_ablation/banana/04_gt_rotation.gif" alt="banana gt_oracle 3d gif"><figcaption><span class="tag-good">GT gt_oracle 3D GIF</span><span>바나나만 분리 (5,112 pts)</span></figcaption></figure>
+        </div>
+        <details class="more-views">
+          <summary>정지 측면 3D 비교 PNG 펼치기</summary>
+          <div class="img-grid" style="margin-top:8px">
+            <figure class="bad-box"><img src="../runs/gt_vs_cc_ablation/banana/05_raw_cc_side90.png" alt="banana raw_cc side90"><figcaption><span class="tag-bad">오분류 raw_cc 측면 90°</span></figcaption></figure>
+            <figure class="good-box"><img src="../runs/gt_vs_cc_ablation/banana/03_gt_side90.png" alt="banana gt_oracle side90"><figcaption><span class="tag-good">GT gt_oracle 측면 90°</span></figcaption></figure>
+          </div>
+        </details>
+      </div>
+    </section>
+
+    <section id="obj-apple">
+      <h2>06. apple — 박스 위 Ø72 구</h2>
+      <div class="gallery-obj">
+        <h4><span>오분류(<code>raw_cc</code>) vs GT(<code>gt_oracle</code>)</span><span class="badge gt">pts 31,150 → 3,601 · palm_col 72 → 0 · roll 60° → 0°</span></h4>
+        <div class="caption"><code>raw_cc</code>에서는 상판 병합으로 <code>bad_width=129</code>·<code>palm_col=72</code>가 발생했으나, GT 분리 시 둘 다 <code>0</code>이 되고 구 정중앙에 수평 파지가 생성됩니다.</div>
+        <div class="img-grid">
+          <figure class="bad-box"><img src="../runs/gt_vs_cc_ablation/apple/01_raw_cc_2d.png" alt="apple raw_cc 2d"><figcaption><span class="tag-bad">오분류 raw_cc 2D</span><span>W=59mm · roll=60°</span></figcaption></figure>
+          <figure class="good-box"><img src="../runs/gt_vs_cc_ablation/apple/02_gt_oracle_2d.png" alt="apple gt_oracle 2d"><figcaption><span class="tag-good">GT gt_oracle 2D</span><span>W=53mm · d=25.9mm · roll=0°</span></figcaption></figure>
+        </div>
+        <div class="img-grid">
+          <figure class="bad-box"><img src="../runs/gt_vs_cc_ablation/apple/05_raw_cc_rotation.gif" alt="apple raw_cc 3d gif"><figcaption><span class="tag-bad">오분류 raw_cc 3D GIF</span><span>박스 상판 전체 병합 (31,150 pts)</span></figcaption></figure>
+          <figure class="good-box"><img src="../runs/gt_vs_cc_ablation/apple/04_gt_rotation.gif" alt="apple gt_oracle 3d gif"><figcaption><span class="tag-good">GT gt_oracle 3D GIF</span><span>사과만 분리 (3,601 pts)</span></figcaption></figure>
+        </div>
+        <details class="more-views">
+          <summary>정지 측면 3D 비교 PNG 펼치기</summary>
+          <div class="img-grid" style="margin-top:8px">
+            <figure class="bad-box"><img src="../runs/gt_vs_cc_ablation/apple/05_raw_cc_side90.png" alt="apple raw_cc side90"><figcaption><span class="tag-bad">오분류 raw_cc 측면 90°</span></figcaption></figure>
+            <figure class="good-box"><img src="../runs/gt_vs_cc_ablation/apple/03_gt_side90.png" alt="apple gt_oracle side90"><figcaption><span class="tag-good">GT gt_oracle 측면 90°</span></figcaption></figure>
+          </div>
+        </details>
+      </div>
+    </section>
+
+    <section id="obj-orange">
+      <h2>07. orange — 테이블 Ø74 구 (로봇 본체 화각 혼입 케이스)</h2>
+      <div class="gallery-obj">
+        <h4><span><code>raw_cc</code> vs <code>gt_oracle</code></span><span class="badge noisy">상판 병합 없음 · 좌하단 로봇 숄더 obs_grasp=95~157</span></h4>
+        <div class="caption">테이블 위라 두 모드 모두 점군 수는 약 <code>3,000 pts</code>로 정상이나, 좌하단 화각에 들어온 로봇 본체가 장애물로 들어가 대량 기각 및 연산 지연(<code>raw_cc 6.98 s</code>)을 유발했습니다.</div>
+        <div class="img-grid">
+          <figure><img src="../runs/gt_vs_cc_ablation_table/orange/01_raw_cc_2d.png" alt="orange raw_cc 2d"><figcaption><span>raw_cc 2D</span><span>W=63.3mm · t=6.98s</span></figcaption></figure>
+          <figure class="good-box"><img src="../runs/gt_vs_cc_ablation_table/orange/02_gt_oracle_2d.png" alt="orange gt_oracle 2d"><figcaption><span class="tag-good">GT gt_oracle 2D</span><span>W=54.1mm · roll=0° · t=4.39s</span></figcaption></figure>
+        </div>
+        <div class="img-grid">
+          <figure><img src="../runs/gt_vs_cc_ablation_table/orange/05_raw_cc_rotation.gif" alt="orange raw_cc 3d gif"><figcaption><span>raw_cc 3D GIF</span><span>3,083 pts</span></figcaption></figure>
+          <figure class="good-box"><img src="../runs/gt_vs_cc_ablation_table/orange/04_gt_rotation.gif" alt="orange gt_oracle 3D gif"><figcaption><span class="tag-good">GT gt_oracle 3D GIF</span><span>3,017 pts</span></figcaption></figure>
+        </div>
+      </div>
+    </section>
+
+    <section id="obj-watermelon">
+      <h2>08. watermelon_slice — 테이블 110×52×28 (정상 분리 대조군)</h2>
+      <div class="gallery-obj">
+        <h4><span><code>raw_cc</code> vs <code>gt_oracle</code></span><span class="badge gt">ΔW = 0.2 mm · Δyaw = 0.9° (거의 동일)</span></h4>
+        <div class="caption">테이블 위 단독 물체라 상판 병합이 없으며, <code>raw_cc</code>와 <code>gt_oracle</code>·<code>gt_noisy</code> 결과가 사실상 일치합니다.</div>
+        <div class="img-grid">
+          <figure><img src="../runs/gt_vs_cc_ablation_table/watermelon_slice/01_raw_cc_2d.png" alt="watermelon raw_cc 2d"><figcaption><span>raw_cc 2D</span><span>W=49.0mm · d=22.5mm</span></figcaption></figure>
+          <figure class="good-box"><img src="../runs/gt_vs_cc_ablation_table/watermelon_slice/02_gt_oracle_2d.png" alt="watermelon gt_oracle 2d"><figcaption><span class="tag-good">GT gt_oracle 2D</span><span>W=49.2mm · d=22.6mm</span></figcaption></figure>
+        </div>
+        <div class="img-grid">
+          <figure><img src="../runs/gt_vs_cc_ablation_table/watermelon_slice/05_raw_cc_rotation.gif" alt="watermelon raw_cc 3d gif"><figcaption><span>raw_cc 3D GIF</span><span>3,060 pts</span></figcaption></figure>
+          <figure class="good-box"><img src="../runs/gt_vs_cc_ablation_table/watermelon_slice/04_gt_rotation.gif" alt="watermelon gt_oracle 3d gif"><figcaption><span class="tag-good">GT gt_oracle 3D GIF</span><span>3,437 pts</span></figcaption></figure>
+        </div>
+      </div>
+    </section>
+
+    <section id="obj-smartphone">
+      <h2>09. smartphone — 테이블 150×72×9 (self-halo 누락 케이스)</h2>
+      <div class="gallery-obj">
+        <h4><span><code>raw_cc</code> vs <code>gt_oracle</code></span><span class="badge cc">corridor_blocked: 18 → 251 (통과 2/381)</span></h4>
+        <div class="caption"><code>raw_cc</code>는 타깃 둘레 <code>3~5.5 mm</code> self-halo를 빼주지만, <code>gt_oracle</code>(및 현재 <code>remote_seg</code>)은 마스크 바깥 경계가 <code>obs_pts</code>에 남아 회랑폭 검사에서 대량 기각됩니다.</div>
+        <div class="img-grid">
+          <figure><img src="../runs/gt_vs_cc_ablation_table/smartphone/01_raw_cc_2d.png" alt="smartphone raw_cc 2d"><figcaption><span>raw_cc 2D</span><span>통과 23/377 · W=72.2mm</span></figcaption></figure>
+          <figure class="bad-box"><img src="../runs/gt_vs_cc_ablation_table/smartphone/02_gt_oracle_2d.png" alt="smartphone gt_oracle 2d"><figcaption><span class="tag-bad">GT gt_oracle 2D</span><span>통과 2/381 · W=70.0mm (self-halo 누락)</span></figcaption></figure>
+        </div>
+        <div class="img-grid">
+          <figure><img src="../runs/gt_vs_cc_ablation_table/smartphone/05_raw_cc_rotation.gif" alt="smartphone raw_cc 3d gif"><figcaption><span>raw_cc 3D GIF</span><span>6,822 pts</span></figcaption></figure>
+          <figure class="bad-box"><img src="../runs/gt_vs_cc_ablation_table/smartphone/04_gt_rotation.gif" alt="smartphone gt_oracle 3d gif"><figcaption><span class="tag-bad">GT gt_oracle 3D GIF</span><span>6,696 pts</span></figcaption></figure>
+        </div>
+      </div>
+    </section>
+
+    <section id="profile">
+      <h2>10. <code>cProfile</code> 연산 병목 &amp; <code>RefineGrasp</code> 덮어쓰기</h2>
+      <div class="card">
+        <p style="margin:0 0 8px"><code>orange</code> <code>gt_oracle</code> (<code>234</code> 후보, 프로파일 총 <code>7.449 s</code> / 실측 <code>4.386 s</code>) 기준 누적 시간 비중:</p>
+        <div class="bar-row"><div><code>filter_points_base()</code> (374회)</div><div class="bar-track"><div class="bar-fill" style="width:31.5%;background:var(--red)"></div></div><div><strong>2.35 s (31.5%)</strong></div></div>
+        <div class="bar-row"><div><code>evaluate_plane_cross_section()</code> (234회)</div><div class="bar-track"><div class="bar-fill" style="width:21.7%;background:var(--amber)"></div></div><div><strong>1.61 s (21.7%)</strong></div></div>
+        <div class="bar-row"><div><code>compute_rg2_link_transforms()</code> (975회)</div><div class="bar-track"><div class="bar-fill" style="width:13.5%;background:var(--purple)"></div></div><div><strong>1.00 s (13.5%)</strong></div></div>
+        <div class="bar-row"><div><code>cKDTree.query()</code> (82회)</div><div class="bar-track"><div class="bar-fill" style="width:1.9%;background:var(--green)"></div></div><div>0.15 s (1.9%)</div></div>
+      </div>
+      <div class="callout warn">
+        <strong><code>RefineGrasp</code> 덮어쓰기:</strong> <code>task_executor_node</code> 타임아웃은 <code>3.5 s</code>이지만, <code>_srv_refine_grasp()</code>가 만료 후에도 계산을 마치고 <code>/cobot2/primary_target</code>을 갱신합니다. <strong>만료 후 stale 발행 차단</strong> + <strong>1차 기하 필터 → Top-N 7-링크 STL 검사 + FK 캐싱</strong>으로 해결합니다.
+      </div>
+    </section>
+
+    <section id="surface">
+      <h2>11. 표면 단위 샘플링 대안 비교</h2>
+      <div class="two-col">
+        <div class="card">
+          <h3 style="margin-top:0">현재 방식 (<code>camera_cone</code> + TCP 2D 평면)</h3>
+          <ul style="margin:0;padding-left:18px">
+            <li>세그 마스크가 깨끗하면 <strong>6/6 자연 파지</strong> 확인</li>
+            <li><code>4-DoF ⊂ 6-DoF</code> 호환 및 단일 시점 반경 보정 내장</li>
+            <li>한계: 강한 오목/손잡이 형상, 2D 투영 편향</li>
+          </ul>
+        </div>
+        <div class="card">
+          <h3 style="margin-top:0">표면 패치 샘플링 + 방향별 <code>width</code></h3>
+          <ul style="margin:0;padding-left:18px">
+            <li>곡면·비정형 물체에서 2D EDT 편향 없이 3D 법선 직접 활용</li>
+            <li>단일 시점에는 뒷면 법선 없음, <code>smartphone</code> 같은 박판은 법선이 <code>+Z</code>로 동일</li>
+            <li>후보 수 증가로 <strong>Top-N 2단 STL 필터링 선행 필수</strong></li>
+          </ul>
+        </div>
+      </div>
+    </section>
+
+    <section id="roadmap">
+      <h2>12. 방식 B 적용 결과 (Before → After) &amp; 후속 로드맵</h2>
+      <figure style="margin-bottom:14px">
+        <img src="../runs/method_b_after/01_method_b_before_after_summary.png" alt="Method B Before vs After">
+        <figcaption><strong>방식 B 적용 결과 (<code>runs/method_b_after/</code>):</strong> 왼쪽 = <code>gt_oracle</code> 연산 시간 <strong>2.2×~4.2× 단축</strong>(<code>0.71~1.09 s</code>, 전 케이스 <code>3.5 s</code> 타임아웃 하회; <code>orange raw_cc</code>는 <code>6.98 → 1.40 s</code> <strong>5.0×</strong>). 오른쪽 = <code>corridor_blocked</code> 중복 제거 후 통과 후보 수 증가(<code>pineapple 117→209</code>, <code>banana 35→70</code>, <code>smartphone 2→36</code>).</figcaption>
+      </figure>
+      <div class="callout good" style="margin-bottom:12px">
+        <strong>완료 항목 (방식 B):</strong>
+        <code>urdf_self_filter.py</code> 정적 링크 오프셋 사전 계산 · <code>grasp_selector.py</code> O(1) 백분위 · <code>grasp_6dof_selector.py</code> <code>enable_corridor_check=False</code> &amp; 로컬 바운딩 컷 · <code>grasp_estimator_node.py</code> 단순 1줄 팽창 제외(<code>exclude_halo_m=0.004</code>) &amp; <code>RefineGrasp</code> <code>generation</code>+<code>header.stamp</code> stale 가드.
+        (<a href="seg_mask_halo_and_corridor_explained.html" style="color:var(--accent)">알고리즘 시각 해설서 보기 →</a>)
+      </div>
+      <div class="table-wrap">
+        <table>
+          <thead><tr><th>우선순위</th><th>항목</th><th>대상 파일</th><th>기대 효과</th></tr></thead>
+          <tbody>
+            <tr><td><strong>P2</strong></td><td>로봇 팔 본체(<code>link_1..6</code>) self-filter 확장</td><td><code>grasp_estimator_node.py</code> / <code>urdf_self_filter.py</code></td><td>비-정면 화각 <code>orange</code> 오탐(<code>obs_g=95~157</code>) 제거</td></tr>
+            <tr><td><strong>P2</strong></td><td>비-seg 폴백 모드 국부 수평 평면 마스킹</td><td><code>grasp_geometry.py</code></td><td>세그 노드 미가동 시 박스/선반 위 물체 분리</td></tr>
+            <tr><td><strong>P3</strong></td><td>표면 패치 샘플링 A/B 전략 추가</td><td><code>grasp_6dof_selector.py</code></td><td>동일 스냅샷(<code>runs/*/*.npz</code>) 기준 정량 비교</td></tr>
+          </tbody>
+        </table>
+      </div>
+    </section>
+  </main>
+</div>
+
+<div id="lightbox" onclick="this.classList.remove('open')">
+  <img id="lb-img" src="" alt="zoomed">
+  <div class="lb-cap" id="lb-cap"></div>
+</div>
+<script>
+  const lb = document.getElementById('lightbox');
+  const lbImg = document.getElementById('lb-img');
+  const lbCap = document.getElementById('lb-cap');
+  document.querySelectorAll('figure img').forEach((img) => {
+    img.addEventListener('click', () => {
+      lbImg.src = img.src;
+      const fig = img.closest('figure');
+      const cap = fig ? fig.querySelector('figcaption') : null;
+      lbCap.textContent = cap ? cap.innerText : img.alt;
+      lb.classList.add('open');
+    });
+  });
+  document.addEventListener('keydown', (e) => {
+    if (e.key === 'Escape') lb.classList.remove('open');
+  });
+</script>
+</body>
+</html>

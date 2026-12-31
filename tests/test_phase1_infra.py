@@ -480,4 +480,115 @@ def test_tf_stamp_sync_estimate_guard_and_jog_mid_zyz():
     assert "jog_mid_zyz" in outcome.command_summary
 
 
+def test_method_b_roi_halo_and_refine_stale_guard():
+    """방식 B 검증: 1) ROI 역투영 단순 팽창 제외, 2) RefineGrasp generation/header.stamp stale 발행 차단, 3) 고속 RG2 FK 정합."""
+    import math
+    import threading
+    from types import SimpleNamespace
+    import numpy as np
+    from scipy.spatial.transform import Rotation
+    import cobot2_perception.grasp_estimator_node as ge_mod
+    from cobot2_perception.grasp_estimator_node import GraspEstimatorNode
+    from cobot2_perception.grasp_6dof_selector import Grasp6DConfig
+    from cobot2_perception.grasp_types import GraspEstimate
+    from cobot2_perception.urdf_self_filter import compute_rg2_link_transforms
+
+    # 0) 6-DoF 기본값에서 중복 corridor 검사 비활성 확인
+    assert Grasp6DConfig().enable_corridor_check is False
+
+    # 1) _backproject_roi_around_mask(): 중앙 마스크 + 4mm 팽창 영역은 제외되고 바깥 지지면 링은 보존되어야 함
+    node = object.__new__(GraspEstimatorNode)
+    h, w = 120, 120
+    dm = np.full((h, w), 0.50, dtype=np.float32)
+    mask = np.zeros((h, w), dtype=np.uint8)
+    mask[50:70, 50:70] = 255
+    dm_msg = SimpleNamespace(encoding="32fc1", height=h, width=w, data=dm.tobytes())
+    mask_msg = SimpleNamespace(height=h, width=w, data=mask.tobytes())
+    info_msg = SimpleNamespace(k=[500.0, 0.0, 60.0, 0.0, 500.0, 60.0, 0.0, 0.0, 1.0])
+    pts_roi = node._backproject_roi_around_mask(dm_msg, info_msg, mask_msg, np.eye(4), margin_px=40, stride=2, exclude_halo_m=0.004)
+    assert pts_roi is not None and pts_roi.shape[0] > 0
+    # 0.5m에서 중앙 20x20px 마스크(+-10px=+-10mm) + 4px(4mm) 팽창 내부 점은 존재하지 않아야 함
+    in_core = (np.abs(pts_roi[:, 0]) < 0.011) & (np.abs(pts_roi[:, 1]) < 0.011)
+    assert int(np.count_nonzero(in_core)) == 0
+    # 바깥 지지면 링(20~40mm) 점은 보존되어야 함
+    in_ring = (np.hypot(pts_roi[:, 0], pts_roi[:, 1]) >= 0.020) & (np.hypot(pts_roi[:, 0], pts_roi[:, 1]) <= 0.045)
+    assert int(np.count_nonzero(in_ring)) > 50
+
+    # 2) _srv_refine_grasp(): stale age / superseded generation이면 /cobot2/primary_target 발행을 스킵하고 response만 채워야 함
+    now_ns = [10_000_000_000]  # 10.0s
+    published = []
+    warnings = []
+    rnode = object.__new__(GraspEstimatorNode)
+    rnode.lock = threading.Lock()
+    rnode.depth_cond = threading.Condition(rnode.lock)
+    rnode.latest_depth_m = np.full((32, 32), 0.5, dtype=np.float32)
+    rnode._latest_depth_comp = None
+    rnode.latest_depth_mono = 9999.0
+    rnode.latest_info = (500.0, 500.0, 16.0, 16.0)
+    rnode.latest_cam_frame = "camera_color_optical_frame"
+    rnode.floor_z_m = 0.099
+    rnode.finger_margin_m = 0.011
+    rnode.self_filter_mode = "off"
+    rnode.urdf_self_filter = None
+    rnode.self_filter_padding_m = 0.008
+    rnode.publish_sf_debug = False
+    rnode.grasp_algorithm = "local_antipodal_6dof"
+    rnode._target_gen = 0
+    rnode.get_clock = lambda: SimpleNamespace(
+        now=lambda: SimpleNamespace(
+            nanoseconds=now_ns[0],
+            to_msg=lambda: SimpleNamespace(sec=now_ns[0] // 1_000_000_000, nanosec=now_ns[0] % 1_000_000_000),
+        )
+    )
+    rnode.get_logger = lambda: SimpleNamespace(warning=lambda m: warnings.append(m), info=lambda m: None)
+    rnode._get_latest_depth_with_stamp = lambda: (rnode.latest_depth_m, SimpleNamespace(sec=10, nanosec=0))
+    rnode._lookup_T_base_cam = lambda *_a: np.eye(4)
+    rnode._lookup_rg2_link_transforms = lambda *_a: {}
+    rnode._build_cfg_6d = lambda: Grasp6DConfig()
+    rnode._publish_self_filter_debug = lambda *_a: None
+    rnode._publish_target = lambda est, **_kw: published.append(est) or SimpleNamespace(grasp_ok=est.grasp_ok)
+
+    est_ok = GraspEstimate(grasp_ok=True, position_m=(0.4, 0.0, 0.2), quat_xyzw=(0.0, 0.0, 0.0, 1.0), width_m=0.04)
+    orig_refine = ge_mod.refine_grasp_from_close_rgbd
+    orig_from_msg = ge_mod.estimate_from_ros_msg
+    orig_to_msg = ge_mod.estimate_to_ros_msg
+    try:
+        ge_mod.estimate_from_ros_msg = lambda _m: est_ok
+        ge_mod.estimate_to_ros_msg = lambda e, stamp_msg=None: SimpleNamespace(grasp_ok=e.grasp_ok)
+        ge_mod.refine_grasp_from_close_rgbd = lambda *_a, **_kw: SimpleNamespace(
+            success=True, error_code="", message="ok", refined=est_ok,
+            center_shift_m=0.0, yaw_shift_deg=0.0, width_delta_m=0.0, recommended_open_width_m=0.06, diagnostics=None,
+        )
+        req = SimpleNamespace(
+            timeout_s=2.0, roi_radius_m=0.08, max_drift_m=0.06, wait_fresh_frame=False,
+            initial_target=SimpleNamespace(header=SimpleNamespace(stamp=SimpleNamespace(sec=1, nanosec=0))),  # 9s 전 요청 = 만료!
+        )
+        resp = SimpleNamespace()
+        rnode._srv_refine_grasp(req, resp)
+        assert resp.success is True
+        assert resp.refined_target.grasp_ok is True
+        assert published == [], "만료된 RefineGrasp 결과는 /cobot2/primary_target을 덮어쓰면 안 됩니다."
+        assert any("stale" in w for w in warnings)
+
+        # 최신 요청(age=0.2s)은 정상 발행되어야 함
+        req.initial_target.header.stamp = SimpleNamespace(sec=9, nanosec=800_000_000)
+        rnode._srv_refine_grasp(req, resp)
+        assert len(published) == 1
+    finally:
+        ge_mod.refine_grasp_from_close_rgbd = orig_refine
+        ge_mod.estimate_from_ros_msg = orig_from_msg
+        ge_mod.estimate_to_ros_msg = orig_to_msg
+
+    # 3) 사전 계산된 고속 RG2 FK가 기존 Rotation.from_euler 기준값과 오차 < 1e-12 일치 확인
+    T0 = np.eye(4)
+    T0[:3, :3] = Rotation.from_euler("xyz", [0.2, -0.3, 0.5]).as_matrix()
+    T0[:3, 3] = [0.3, -0.1, 0.4]
+    tfs = compute_rg2_link_transforms(T0, finger_joint_rad=0.25)
+    c, s = math.cos(0.25), math.sin(0.25)
+    R_ro = np.eye(4); R_ro[:3, :3] = Rotation.from_euler("xyz", [0.0, 0.0, math.pi]).as_matrix(); R_ro[:3, 3] = [0.0, 0.017178, 0.125797]
+    Rx_neg = np.array([[1, 0, 0, 0], [0, c, s, 0], [0, -s, c, 0], [0, 0, 0, 1]], dtype=np.float64)
+    assert np.allclose(tfs["rg2_right_outer_knuckle"], T0 @ R_ro @ Rx_neg, atol=1e-12)
+
+
+
 

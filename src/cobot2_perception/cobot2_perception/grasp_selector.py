@@ -78,8 +78,14 @@ def _local_connected_piece(values: np.ndarray, gap_m: float = 0.008) -> Tuple[fl
     parts = np.split(arr, splits)
     # Pick segment closest to 0 (distance 0 if segment straddles 0)
     chosen = min(parts, key=lambda p: max(float(p[0]), -float(p[-1]), 0.0))
-    if chosen.size >= 10:
-        lo, hi = np.percentile(chosen, [2.0, 98.0])
+    n = chosen.size
+    if n >= 10:
+        # `chosen` is already sorted ascending -> O(1) linear-interpolated 2%/98% quantiles
+        f_lo = 0.02 * (n - 1)
+        f_hi = 0.98 * (n - 1)
+        i_lo, i_hi = int(f_lo), int(f_hi)
+        lo = chosen[i_lo] + (f_lo - i_lo) * (chosen[min(i_lo + 1, n - 1)] - chosen[i_lo])
+        hi = chosen[i_hi] + (f_hi - i_hi) * (chosen[min(i_hi + 1, n - 1)] - chosen[i_hi])
         return float(lo), float(hi)
     return float(chosen[0]), float(chosen[-1])
 
