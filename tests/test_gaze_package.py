@@ -18,7 +18,7 @@ import pytest
 from cobot2_gaze import calibration as cal
 from cobot2_gaze.data_store import DataStore, fits
 from cobot2_gaze.gaze_geometry import angle, Dwell, hit, pick, to_pixel, vec
-from cobot2_gaze.question import HEAD, Question
+from cobot2_gaze.question import HEAD, Question, too_far
 from cobot2_gaze.table_map import Table
 from cobot2_gaze.thing_finder import things
 from cobot2_gaze.wrist_photo import UprightView, WristPhoto
@@ -247,6 +247,37 @@ def test_question_keys_click_and_cut():
     assert not q.over and "잘려" in q.note                # 잘린 물건의 위치는 보내지 않는다
     q.key(27, 3.1)
     assert q.over and q.answer is None
+
+
+def test_question_refuses_the_far_background():
+    image, depth, masks = scene()
+    far = depth.copy()
+    far[:, W // 2:] = 5500.0                             # 오른쪽 절반은 5.5 m 뒤의 배경
+    side = CAMERA.copy()
+    side[:3, :3] = [[0, 0, 1], [-1, 0, 0], [0, -1, 0]]   # 앞(+X)을 본다
+    q = Question(WristPhoto(image, far, K, side), EYE, toward(BLOCKS[0]), {}, 0.0)
+    q.result([], 1.0)
+    q.click(*np.add(q.view.seen(500, 200), (0, HEAD)))
+    assert not q.found and "고를 수 없습니다" in q.note
+    q.draw()
+    q.key(32, 3.0)
+    assert not q.over                                    # 확정할 것이 없다
+    q.click(*np.add(q.view.seen(320 - 60, 200), (0, HEAD)))
+    q.key(32, 3.1)
+    assert q.over and np.hypot(*q.answer["point"][:2]) < 1100
+    assert not too_far((927, 5, 700)) and too_far((1000, 500, 0))       # 벽 위쪽 스티커는 된다. 높이는 거리에 넣지 않는다
+
+
+def test_question_leaves_out_far_things():
+    q, found = ask()
+    away = dict(found[0], point=np.array([1500.0, 0.0, 300.0]))
+    q.result([away, found[1]], 1.0)
+    assert len(q.found) == 1 and np.allclose(q.found[0]["point"], BLOCKS[1], atol=2.0)
+    q, _ = ask()
+    q.result([away], 1.0)
+    assert not q.found and q.problem == "not_found" and "110cm" in q.note
+    q.hear("YES", 3.0)
+    assert not q.over
 
 
 def test_table_finds_blocks():

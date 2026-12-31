@@ -15,9 +15,15 @@ YELLOW, ORANGE = (0, 220, 255), (90, 200, 255)
 HEAD = 90                   # 사진 위 글자 칸의 높이
 WAIT = 0.7                  # 질문이 뜬 뒤 이만큼은 확정 키를 받지 않는다 (질문을 연 스페이스가 답이 되지 않게)
 FAR_DEG = 10.0              # 가장 가까운 물건도 시선에서 이보다 멀면 알려 준다
+REACH = 1100.0              # 로봇 중심에서 수평으로 이보다 먼 것은 고를 수 없다 (mm). 팔이 닿는 끝이다
 CUT_TRIES = 2               # 잘린 물건을 다시 찍어 보는 횟수
 ESC, ENTER, SPACE = 27, (10, 13), 32
 SIDES = {"left": (-1, 0), "right": (1, 0), "up": (0, -1), "down": (0, 1)}
+
+
+def too_far(point):
+    """고를 수 없을 만큼 먼지. 뒤쪽 배경이 물건 대신 확정되지 않게 한다. 카메라가 보러 가는 것은 막지 않는다."""
+    return float(np.hypot(point[0], point[1])) > REACH
 
 
 def beside(spots, now, side):
@@ -55,6 +61,8 @@ class Question:
         if isinstance(things, str):
             self.note, self.problem = things + ". 물건을 직접 클릭하세요", "segment_failed"
             return
+        near = [x for x in things if not too_far(x["point"])]
+        only_far, things = bool(things) and not near, near
         if self.whole is not None:                      # 앞에서 본 자리를 덮는 조각이 같은 물건이다
             at = tuple(map(float, self.photo.pixel(self.whole["point"])))
             same = [x for x in things if cv2.pointPolygonTest(np.array(x["outline"], np.int32), at, False) >= 0]
@@ -64,7 +72,8 @@ class Question:
             self.note = "다시 찍었습니다. 이 물건이 맞나요?" if same else "다시 찍은 사진에서 같은 물건을 찾지 못했습니다. 번호나 클릭으로 고르세요"
             return
         if not self.found:
-            self.note, self.problem = "이 사진에서 물건을 찾지 못했습니다. 물건을 클릭하세요", "not_found"
+            why = f"로봇에서 {REACH / 10:.0f}cm 안에는 물건이 없습니다" if only_far else "이 사진에서 물건을 찾지 못했습니다"
+            self.note, self.problem = why + ". 물건을 클릭하세요", "not_found"
         elif self.found[0]["off"] > FAR_DEG:
             self.note = "본 곳 가까이에는 물건이 없습니다. 맞는 번호를 누르거나 클릭하세요"
 
@@ -86,6 +95,9 @@ class Question:
         point = self.photo.place(u, v)
         if point is None:
             self.note = "깊이를 잴 수 없는 곳입니다. 바로 옆을 클릭하세요"
+            return
+        if too_far(point):
+            self.note = f"로봇에서 {np.hypot(*point[:2]) / 10:.0f}cm 떨어진 곳이라 고를 수 없습니다 ({REACH / 10:.0f}cm까지)"
             return
         self.found = [q for q in self.found if q["kind"] == "thing"] + [dict(kind="point", name="클릭한 곳", point=point, pixel=(u, v), cut=False)]
         self.sel, self.note = len(self.found) - 1, ""
