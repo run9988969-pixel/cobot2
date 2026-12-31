@@ -78,7 +78,7 @@ class ScanLink(QtCore.QObject):
     def send(self, job, **more):
         self.handle, self.cancelled = None, False
         goal = RunScan.Goal(job=job, **more)
-        self.said.emit(f"\n요청: {['검사', '스캔', '시작 자세로', '웹캠 위치 다시 계산', '전선 기억', '빈 곳 검사', '빈 곳 더 찍기'][job]} {', '.join(goal.parts)}{goal.session}")
+        self.said.emit(f"\n요청: {['검사', '스캔', '시작 자세로', '웹캠 위치 다시 계산', '전선 기억', '맵 넓히기 검사', '찍으며 맵 넓히기'][job]} {', '.join(goal.parts)}{goal.session}")
         self.client.send_goal_async(goal, feedback_callback=lambda m: self.feedback.emit(m.feedback)).add_done_callback(self._sent)
 
     def _sent(self, future):

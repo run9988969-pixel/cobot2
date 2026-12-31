@@ -19,7 +19,7 @@ import rclpy
 from rclpy.signals import SignalHandlerOptions
 
 from .app_link import AppLink
-from .calibration_window import use_own_qt, when, Window
+from .calibration_window import GAPS, use_own_qt, when, Window
 from .calibration_words import ITEMS, STYLE
 from .data_store import DataStore, in_korean
 from .fine_picture import source
@@ -74,8 +74,11 @@ class Calibration(Window):
             self.app.ended(kind, code)
 
     def on_result(self, r):
+        widened = self.kind == "robot" and self.keys == [GAPS]
         super().on_result(r)
         self.app.new_picture()
+        if widened and r is not None and r.success and source(self.app.at):
+            self.app.make_fine()                        # 넓힌 맵은 바로 정밀 맵으로 만든다
 
     def say(self, text, kind="info"):
         super().say(text, kind)
@@ -199,7 +202,7 @@ class App(QtWidgets.QMainWindow):
                 info, pic = read_json(at / "scene.json"), QtGui.QPixmap(str(at / "scene.png"))
                 if info and not pic.isNull():
                     self.at = d
-                    self.words = f"배경: {when(d.name)} {'빈 곳까지 찍은' if d.name.endswith('gaps') else '스캔'} 사진{' (정밀 맵)' if fine else ''}"
+                    self.words = f"배경: {when(d.name)} {'로봇이 넓힌' if d.name.endswith('gaps') else '스캔'} 사진{' (정밀 맵)' if fine else ''}"
                     self.scene.load(pic, info, self.store.workspace().get("table_box_mm", TABLE_BOX), self.words)
                     return
 
@@ -252,11 +255,11 @@ class App(QtWidgets.QMainWindow):
         for key, name, _ in ITEMS:
             m.addAction(f"{name}      {'완료' if good[key] else '필요함'}", lambda k=key: self.open_calibration([k])).setEnabled(idle)
         m.addAction("여러 개 골라 한 번에 하기", self.open_calibration)
-        m.addAction("빈 곳 더 찍기 (로봇이 갈 곳을 스스로 정함)", self.fill_gaps).setEnabled(idle)
         m.addSeparator()
         m.addAction("정밀 맵").setEnabled(False)
+        m.addAction("로봇이 찍으며 맵 넓히기      테이블 스캔 없이도 됨, 많아야 10분", self.fill_gaps).setEnabled(idle)
         have, can = bool(self.at and (self.at / "mosaic" / "fine" / "scene.png").is_file()), bool(self.at and source(self.at))
-        state = "만드는 중" if self.maker else "완료, 다시 만들기" if have and can else "약 1분, 로봇은 안 움직임" if can else "테이블을 다시 스캔하면 만들 수 있음"
+        state = "만드는 중" if self.maker else "완료, 다시 만들기" if have and can else "약 1분, 로봇은 안 움직임" if can else "먼저 맵 넓히기나 테이블 스캔을 하세요"
         m.addAction(f"정밀 맵 만들기      {state}", self.make_fine).setEnabled(can and not self.maker)
         m.addAction("보통 맵으로 보기" if self.want_fine and have else "정밀 맵으로 보기", self.switch_fine).setEnabled(have)
         m.addSeparator()

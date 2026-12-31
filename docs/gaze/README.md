@@ -20,7 +20,7 @@
 | :--- | :--- |
 | `scan_sweep.py`, `scan_record.py`(사진) | `scan_node` (이동은 `/cobot2/manual_move`) |
 | `fine_map.py` | `fine_picture.py` (정밀 맵). 녹화 대신 스캔 이동 중에 남긴 사진을 쓴다 |
-| `auto_map.py`, `fill_photos.py` | `free_space.py`, `gap_run.py` (빈 곳 더 찍기) |
+| `auto_map.py`, `fill_photos.py` | `free_space.py`, `gap_run.py` (찍으며 맵 넓히기) |
 | `photo_mosaic.py`, `webcam_calib.py`, `scene_map.py` | `mosaic.py`, `webcam_pose.py`, `scene_picture.py` |
 | `calib_ui.py`, `gaze_app.py`, `app_link.py` | `gaze_app` (아이트래킹 앱) |
 | `gaze_live.py`, `gaze_confirm.py`, `robot_look.py`, `gaze_zero.py` | `gaze_node` |

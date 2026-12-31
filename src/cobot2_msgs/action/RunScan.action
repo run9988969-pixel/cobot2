@@ -7,7 +7,7 @@ uint8 HOME=2                      # 스캔 시작 자세로 돌아간다
 uint8 WEBCAM=3                    # 찍어 둔 사진에서 사람이 짚은 곳으로 웹캠 위치를 다시 구한다
 uint8 CABLES=4                    # 찍어 둔 빈 테이블 사진에서 늘 놓여 있는 전선을 기억한다
 uint8 CHECK_GAPS=5                # 움직이지 않고 GAPS로 갈 곳이 있는지 계산한다
-uint8 GAPS=6                      # 방금 한 스캔에서 못 본 곳을 스스로 찾아가 찍고 시작 자세로 돌아온다 (자세는 그때그때 정한다)
+uint8 GAPS=6                      # 못 본 곳을 스스로 찾아가 찍고 시작 자세로 돌아온다. 방금 한 스캔이 없으면 시작 자세부터 넓혀 간다
 
 uint8 job
 string[] parts                    # table | wall | webcam (CHECK, SCAN)

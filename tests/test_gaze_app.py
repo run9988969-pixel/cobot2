@@ -263,6 +263,23 @@ def test_fine_map_button(app):
     assert "만들지 못했습니다" in w.scene.words and w.scene.back
 
 
+def test_widened_map_becomes_a_fine_map_by_itself(app):
+    """로봇이 맵을 넓히고 돌아오면 정밀 맵을 이어서 만든다. 실패했거나 검사만 했을 때는 만들지 않는다."""
+    w, _, wait, world, *_ = app
+    s = world["folder"] / "scans/20990101_000000_gaps"
+    s.mkdir()
+    flat_scan(s)
+    r = SimpleNamespace(success=False, away=False, error_code="STOPPED", message="", session=s.name, face_failed=False)
+    w.calib.keys, w.calib.kind = [cw.GAPS], "robot"
+    w.calib.on_result(r)
+    assert w.at == s and w.maker is None
+    r.success, w.calib.kind = True, "robot"
+    w.calib.on_result(r)
+    assert w.maker
+    wait(lambda: w.maker is None, 90)
+    assert w.scene.words.endswith("(정밀 맵)") and not world["moves"], w.scene.words
+
+
 def test_launching_the_gaze_node_for_the_app(qt, robot, monkeypatch):  # noqa: F811
     """'시작'이 켜는 명령. 끝나면 시선 화면이 꺼진다."""
     _, _, world, _, _ = robot

@@ -317,7 +317,7 @@ class Window(QtWidgets.QMainWindow):
         row = QtWidgets.QHBoxLayout()
         self.live_btn, self.collect_btn = self.button("실시간 보기", self.live, "flat"), self.button("학습 자료 모으기", self.collect, "flat")
         self.where_btn, self.back_btn = self.button("웹캠 위치 확인", self.confirm_webcam, "flat"), self.button("시작 자세로 복귀", self.go_back, "flat")
-        self.gaps_btn = self.button("빈 곳 더 찍기", self.fill_gaps, "flat")
+        self.gaps_btn = self.button("찍으며 맵 넓히기", self.fill_gaps, "flat")
         self.log_btn = self.button("기록 보기", lambda: self.show_log(self.log.isHidden()), "flat")
         for b in (self.live_btn, self.collect_btn, self.gaps_btn, self.where_btn):
             row.addWidget(b)
@@ -554,7 +554,7 @@ class Window(QtWidgets.QMainWindow):
             self.ask("robot", GOAL.HOME)
 
     def fill_gaps(self):
-        """방금 한 스캔에서 못 본 곳을 로봇이 스스로 찾아가 찍는다. 스캔처럼 먼저 계산만 해 본다."""
+        """못 본 곳을 로봇이 스스로 찾아가 찍는다. 스캔이 없어도 시작 자세에서 할 수 있다. 스캔처럼 먼저 계산만 해 본다."""
         if not self.busy():
             self.keys = [GAPS]
             self.log.clear()
@@ -603,8 +603,8 @@ class Window(QtWidgets.QMainWindow):
         what = " + ".join(n for k, n, _ in ITEMS if k in keys) + f"  ·  로봇 약 {clock(self.seconds(keys))}" if keys else "시작 자세로 복귀"
         if self.keys == [GAPS]:
             room = self.plan.scan["gaps"]
-            what = f"빈 곳 더 찍기  ·  많아야 {room['photos']}장, {room['minutes']}분쯤"
-            items += ["로봇이 갈 곳을 스스로 정함을 알고 있음", "스캔한 뒤로 물건과 웹캠을 옮기지 않았음", "끝날 때까지 로봇을 지켜봄"]
+            what = f"찍으며 맵 넓히기  ·  많아야 {room['photos_alone']}장, {room['minutes']}분쯤"
+            items += ["로봇이 갈 곳을 스스로 정함을 알고 있음", "팔 겉면에서 15 cm 안에 아무것도 없음 (둘레를 눈으로 확인)", "웹캠을 옮기지 않았고, 끝날 때까지 물건도 옮기지 않음", "끝날 때까지 로봇을 지켜봄"]
         title = "길은 움직이기 직전마다 검사합니다" if gaze or not keys else "안전 검사를 통과했습니다"
         return MotionDialog(self, title, what, items).exec_() == QtWidgets.QDialog.Accepted
 

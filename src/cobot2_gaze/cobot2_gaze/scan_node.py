@@ -127,7 +127,7 @@ class ScanNode(Node):
             elif g.job == g.CHECK_GAPS:
                 tell("CHECK")
                 scan.check()
-                done.message = f"지금 아는 곳 {scan.known[0]:.0%}. 더 찍을 곳이 있습니다"
+                done.message = f"지금 아는 곳 {scan.known[0]:.0%}. 더 찍을 곳이 있습니다" + ("" if scan.base else ". 방금 한 스캔이 없어 시작 자세부터 조금씩 넓혀 갑니다")
             elif g.job == g.GAPS:
                 tell("CHECK")
                 session, done.message = scan.run()

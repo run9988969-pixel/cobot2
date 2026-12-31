@@ -34,8 +34,13 @@ def source(folder):
     """정밀 맵의 바탕이 되는 스캔 폴더. 이동 중 사진이 없으면 None"""
     folder = Path(folder)
     base = folder.parent / (read_json(folder / "base.json") or {}).get("scan", folder.name)
-    ready = (folder / "mosaic" / "mosaic.json").is_file() and len(moving_frames(base)) >= FEWEST
+    ready = (folder / "mosaic" / "mosaic.json").is_file() and len(films(folder, base)) >= FEWEST
     return base if ready else None
+
+
+def films(folder, base):
+    """이동 중 사진들. 스캔에서 이어 찍었으면 둘 다"""
+    return moving_frames(base) + (moving_frames(folder) if folder != base else [])
 
 
 def with_body(snaps):
@@ -55,6 +60,7 @@ def stacked(photos, frames, mask, wall_x, tell):
         for p, speed, times in items[k:k + n]:
             if speed is None:
                 p, speed = load_frame(p)
+                with_body([p])
             pts, col, size = photo_cloud(p, mask)
             m = keep(pts, wall_x) & (np.abs(pts) < 9000).all(1)
             w = 1 / (1 + (speed / 4) ** 2) / (size[m] * p.K[0, 0] / 2) ** 2  # 천천히 가까이서 찍은 것이 중요하다
@@ -118,6 +124,7 @@ def coloured(photos, frames, mask, v, u, p, guess, tell):
         still = speed is not None
         if not still:
             s, speed = load_frame(s)
+            with_body([s])
             if speed > CALM:
                 continue
         K, (h, w) = s.K, s.depth.shape
@@ -161,15 +168,15 @@ def make_fine(folder, tell=lambda percent: None) -> dict:
     folder = Path(folder)
     base = source(folder)
     if base is None:
-        raise ValueError("이 스캔에는 이동 중에 찍은 사진이 없습니다. 테이블을 다시 스캔하세요")
+        raise ValueError("이 스캔에는 이동 중에 찍은 사진이 없습니다. '로봇이 찍으며 맵 넓히기'를 먼저 하세요")
     tell(2)
     info = load_json(folder / "mosaic" / "mosaic.json")
     wall_x = (info.get("wall") or {}).get("x_mm", 927.0)
-    old = [s for s in load_snaps(base) if not s.label.startswith(USER)]
+    old = with_body([s for s in load_snaps(base) if not s.label.startswith(USER)])
     if len(old) < 5:
         raise ValueError("이 스캔에는 사진이 너무 적습니다")
     photos = old + (with_body(load_snaps(folder)) if folder != base else [])
-    frames, mask = moving_frames(base), gripper_mask(old, 280.0)
+    frames, mask = films(folder, base), gripper_mask(old, 280.0)
     tell(10)
     pts, col = stacked(photos, frames, mask, wall_x, tell)
     pic = coloured(photos, frames[::max(1, len(frames) // COLOURS)], mask, *surface(pts, wall_x), tell)

@@ -1,7 +1,8 @@
-"""빈 곳 촬영의 순서: 스캔으로 지도 만들기 → (자세 고르기 → 길 검사 → 이동 → 사진 → 지도 갱신) 되풀이 → 시작 자세. ROS를 직접 쓰지 않는다.
+"""찍으며 맵 넓히기(빈 곳 촬영)의 순서: 처음 지도 만들기 → (자세 고르기 → 길 검사 → 이동 → 사진 → 지도 갱신) 되풀이 → 시작 자세. ROS를 직접 쓰지 않는다.
 
 이동은 관절 이동뿐이고 mover가 작업 실행기에 부탁한다. 가는 동안 카메라로 길을 살펴, 비어 있던 곳에 무언가 나타나면 멈춰서 찍고
-길을 다시 고른다. 카메라가 보지 않는 쪽(팔꿈치, 팔 뒤)에서 오는 사람과 물건은 알 수 없다.
+길을 다시 고른다. 처음 지도는 방금 한 스캔으로 만든다. 없거나 오래됐으면 시작 자세의 팔 둘레만 비었다고 보고(사람이 확인한다)
+거기서 찍은 사진부터 붙여 간다. 카메라가 보지 않는 쪽(팔꿈치, 팔 뒤)에서 오는 사람과 물건은 알 수 없다.
 """
 
 from __future__ import annotations
@@ -13,7 +14,7 @@ import numpy as np
 
 from . import arm_model as arm
 from .arm_mover import Stopped
-from .free_space import Body, FreeSpace, GapPlanner, NEAR, to_base, way
+from .free_space import Body, FreeSpace, GapPlanner, NEAR, SMALL_STRIDES, STRIDES, to_base, way
 from .json_files import save_json
 from .look_plan import near, Refused
 from .mosaic import gripper_mask, make_mosaic
@@ -40,17 +41,15 @@ class GapRun(ScanRun):
 
     # ------------------------------------------------------------ 준비 ---
     def _scan(self):
-        """바탕으로 쓸 스캔. 방금 한 테이블 스캔이어야 한다."""
+        """(방금 한 테이블 스캔 또는 None, 가장 새로운 스캔 또는 None)"""
         if not self.room:
             raise Refused("설정(scan.yaml)에 빈 곳 촬영(gaps)이 없습니다")
         for folder in self.store.scans():
             files = list(folder.glob("snaps/*/pose.json"))
             if len(files) >= 5:
                 minutes = (time.time() - max(f.stat().st_mtime for f in files)) / 60
-                if minutes > self.room["fresh_minutes"]:
-                    raise Refused(f"마지막 스캔이 {minutes:.0f}분 전 것입니다. 그사이 물건이 옮겨졌을 수 있으니 테이블을 다시 스캔한 뒤 하세요")
-                return folder
-        raise Refused("먼저 테이블을 스캔하세요")
+                return folder if minutes <= self.room["fresh_minutes"] else None, folder
+        return None, None
 
     def prepare(self):
         """움직이지 않고 지도와 계획을 만든다."""
@@ -60,11 +59,30 @@ class GapRun(ScanRun):
             raise Refused("시작 자세에서만 할 수 있습니다. '시작 자세로 복귀'를 먼저 하세요")
         if self.plan.webcam is None:
             raise Refused("웹캠 위치를 먼저 보정하세요. 모르면 팔이 웹캠을 피할 수 없습니다")
-        self.base = self._scan()
-        snaps = [s for s in load_snaps(self.base) if not s.label.startswith(USER)]      # 사람을 찍은 사진은 쓰지 않는다
-        poses, mount = self.plan.scan["poses"], self.camera.mount
-        body, space = Body(mount), FreeSpace(self.room, self.plan.webcam)
-        self.hidden, at = gripper_mask(snaps), self.plan.home
+        self.base, last = self._scan()
+        snaps = [] if last is None else [s for s in load_snaps(last) if not s.label.startswith(USER)]      # 사람을 찍은 사진은 쓰지 않는다
+        self.body, self.space = Body(self.camera.mount), FreeSpace(self.room, self.plan.webcam)
+        self.hidden = gripper_mask(snaps) if snaps else None                # 그리퍼는 카메라와 함께 움직여 오래된 스캔에서도 자리가 같다
+        first = self._from_home() if self.base is None else self._from_scan(snaps)
+        self.planner = GapPlanner(self.space, self.body, self.room, self.plan.webcam, first.K, self.hidden.shape[::-1], self.plan.home, self.plan.speed,
+                                  self.seed, SMALL_STRIDES if self.base is None else STRIDES)
+        if self.base is None:
+            self.planner.tried(self.plan.home)
+        self.known = [self.space.known()] * 2
+
+    def _from_home(self):
+        """스캔 없이: 팔 둘레와, 시작 자세에서 지금 보이는 곳만 안다."""
+        photo, now = self.photo(), self.mover.joints()
+        if self.hidden is None or self.hidden.shape != photo.depth.shape:
+            self.hidden = np.zeros(photo.depth.shape, bool)
+        self.space.carve(self.body, [now], self.room["clear_start"])
+        self.space.add(photo.depth, photo.K, photo.T, self.hidden, self.body.own(now))
+        self.first = photo, now
+        return photo
+
+    def _from_scan(self, snaps):
+        """방금 한 스캔: 팔이 지나온 곳과 사진에서 본 곳을 안다."""
+        poses, mount, body, space, at = self.plan.scan["poses"], self.camera.mount, self.body, self.space, self.plan.home
         for s in snaps:
             q = poses.get(s.label)
             if q is None or not self._same(arm.tool0(q) @ mount, s.T):
@@ -73,9 +91,7 @@ class GapRun(ScanRun):
             at = q
         for s in snaps:
             space.add(s.depth, s.K, s.T, self.hidden, body.own(poses[s.label]))
-        self.body, self.space = body, space
-        self.planner = GapPlanner(space, body, self.room, self.plan.webcam, snaps[0].K, self.hidden.shape[::-1], self.plan.home, self.plan.speed, self.seed)
-        self.known = [space.known()] * 2
+        return snaps[0]
 
     @staticmethod
     def _same(A, B):
@@ -123,15 +139,18 @@ class GapRun(ScanRun):
             raise Stopped(f"길이 비어 있지 않습니다: {why}")
         self.plan.check_way(now, q)                     # 스캔과 같은 검사를 한 번 더
         self.ahead, self.something, self.seen = self.planner.watched(now, q), False, 0
+        self.camera.film = None if again else []        # 정밀 맵용. 지나온 길은 다시 찍지 않는다
         try:
             self.mover.move([float(v) for v in q], self.plan.speed, self._why)
         except Stopped:
+            self.camera.film = None                     # 사람이 들어와 멈췄을 수 있다
             if not self.something or self.stop():
                 raise
             self.at = None                              # 길 중간에 멈춰 있다
             return False
         finally:
             self.ahead = None
+        self.keep_film(now, q)
         self.at = [float(v) for v in q]
         return True
 
@@ -162,25 +181,28 @@ class GapRun(ScanRun):
         self.countdown(COUNTDOWN_S, "scan")
         self.at = self.plan.home
         self.session = new_session(self.store.root / "scans", "gaps")
-        save_json(self.session / "base.json", dict(scan=self.base.name))
-        end, count, stops = time.monotonic() + 60 * room["minutes"], 0, 0
+        end, count, stops, most = time.monotonic() + 60 * room["minutes"], 0, 0, room["photos" if self.base else "photos_alone"]
+        if self.base:
+            save_json(self.session / "base.json", dict(scan=self.base.name))
+        else:
+            save_snap(self.session, 0, "home", self.first[0], joints=self.first[1])
         while step is not None:
             hops, parent, q, _ = step
-            self.tell("MOVING", step=count + 1, total=room["photos"], word="gap")
+            self.tell("MOVING", step=count + 1, total=most, word="gap")
             if self._along(hops) and self._go(q):
                 self.planner.add(parent, q)
-                self.tell("PHOTO", step=count + 1, total=room["photos"], word="gap")
-                save_snap(self.session, count, f"gap {count + 1}", self._shoot()[0], joints=self.at)
+                self.tell("PHOTO", step=count + 1, total=most, word="gap")
+                save_snap(self.session, count + 1, f"gap {count + 1}", self._shoot()[0], joints=self.at)
                 count += 1
             else:
                 stops += 1
                 self._surprised()
             if self.stop():
                 raise Stopped(self.stop())
-            if count >= room["photos"] or stops >= MOST_STOPS or time.monotonic() > end:
+            if count >= most or stops >= MOST_STOPS or time.monotonic() > end:
                 break
             step = self.planner.next()
-        self.tell("RETURNING", step=count, total=room["photos"])
+        self.tell("RETURNING", step=count, total=most)
         self._return()
         return self.session, f"{count}장을 더 찍었습니다. 아는 곳 {self.known[0]:.0%} → {self.known[1]:.0%}"
 
@@ -217,7 +239,8 @@ class GapRun(ScanRun):
     def picture(self):
         """스캔과 새 사진을 합친 테이블·벽 그림. 시선 계산이 쓰는 원래 스캔은 바꾸지 않고 새 폴더에 만든다."""
         self.tell("COMPUTING", message="새 사진을 더해 테이블과 벽 사진을 만드는 중")
-        snaps = [s for s in load_snaps(self.base) if not s.label.startswith(USER)] + load_snaps(self.session)
+        snaps = [s for s in load_snaps(self.base) if not s.label.startswith(USER)] if self.base else []
+        snaps += load_snaps(self.session)
         for s in snaps:
             s.body = None if s.joints is None else self.body.own(s.joints)
         try:

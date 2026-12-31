@@ -28,6 +28,7 @@ JOINT_LIMIT = arm.LIMIT - 10.0                  # 관절 한계에서 15도 안�
 J5_LEAST = 10.0                                 # 손목이 펴지는 자세를 피한다
 STEP = 2.0                                      # 길을 검사하는 간격 (도)
 SPAN = np.array([70.0, 45.0, 45.0, 70.0, 50.0, 90.0])          # 한 번에 움직일 관절의 가장 큰 변화
+STRIDES, SMALL_STRIDES = (0.25, 0.6, 1.0), (0.05, 0.12, 0.25, 0.6, 1.0)          # SPAN에 곱할 걸음. 아는 곳이 좁을 때는 작은 걸음도
 LEAST = 400.0                                   # 새로 보일 칸이 이보다 적은 자세로는 가지 않는다
 
 
@@ -104,10 +105,10 @@ class FreeSpace:
             m[s] |= ((self.centre[s] - p) ** 2).sum(-1) < r * r
         return m
 
-    def carve(self, body, Q):
-        """팔이 지나온 곳은 비어 있다."""
+    def carve(self, body, Q, clear=40.0):
+        """팔이 지나온 곳은 비어 있다. clear: 팔 겉면에서 이만큼까지"""
         P, R, _, _ = body.spheres(Q)
-        self.state[self.near(P.reshape(-1, 3), np.tile(R + 40.0, len(P))) & ~self.fixed & (self.state == UNKNOWN)] = FREE
+        self.state[self.near(P.reshape(-1, 3), np.tile(R + clear, len(P))) & ~self.fixed & (self.state == UNKNOWN)] = FREE
 
     def add(self, depth, K, T, hidden=None, own=None):
         """멈춰서 찍은 깊이 사진 한 장. hidden: 그리퍼가 가리는 화소, own: Body.own(). 새로 알게 된 칸의 수를 돌려준다."""
@@ -178,10 +179,10 @@ def to_base(d, v, u, K, T, scale=1):
 class GapPlanner:
     """지나온 자세들의 나무(tree). 새 자세는 지나온 자세 중 하나에서 바로 갈 수 있는 곳만 고른다."""
 
-    def __init__(self, space, body, room, webcam, K, size, start, speed, seed=None):
+    def __init__(self, space, body, room, webcam, K, size, start, speed, seed=None, strides=STRIDES):
         """size: 사진의 (가로, 세로)"""
         self.space, self.body, self.room, self.webcam, self.speed = space, body, room, np.asarray(webcam, float), speed
-        self.rng = np.random.default_rng(seed)
+        self.rng, self.strides = np.random.default_rng(seed), strides
         self.nodes, self.parent, self.here, self.done = [np.asarray(start, float)], [-1], 0, set()
         u, v = np.meshgrid((np.arange(24) + 0.5) / 24 * size[0], (np.arange(14) + 0.5) / 14 * size[1])
         self.rays = np.column_stack([(u.ravel() - K[0, 2]) / K[0, 0], (v.ravel() - K[1, 2]) / K[1, 1], np.ones(u.size)])
@@ -250,7 +251,7 @@ class GapPlanner:
 
     def _best(self, q, count=1500):
         """q에서 바로 갈 수 있는 자세 중 시간에 비해 가장 많이 보이는 곳. (자세, 보일 칸 수) 또는 None"""
-        Q = q + self.rng.uniform(-1, 1, (count, 6)) * SPAN * self.rng.choice([0.25, 0.6, 1.0], (count, 1))
+        Q = q + self.rng.uniform(-1, 1, (count, 6)) * SPAN * self.rng.choice(self.strides, (count, 1))
         Q = Q[np.min(list(self.room_left(Q).values()), 0) >= 0]
         if not len(Q):
             return None
