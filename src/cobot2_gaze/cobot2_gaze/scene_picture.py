@@ -159,15 +159,21 @@ def patched(im):
     return cv2.inpaint(im, cv2.dilate(hole, np.ones((9, 9))), 9, cv2.INPAINT_TELEA)
 
 
-def make_scene(session, snaps, info) -> dict:
-    """session/mosaic/에 scene.png와 scene.json(화소 = P @ [x, y, z, 1])을 쓴다. info: make_mosaic의 결과, snaps: 새 사진이 뒤에 온다."""
-    out = Path(session) / "mosaic"
+def make_scene(session, snaps, info, *, out=None, under=None, points=None) -> dict:
+    """session/mosaic/(또는 out)에 scene.png와 scene.json(화소 = P @ [x, y, z, 1])을 쓴다. info: make_mosaic의 결과, snaps: 새 사진이 뒤에 온다.
+
+    under: 맨 먼저 깔 (그림, 그려진 곳), points: 그래도 빈 곳에 그릴 (점, 색, 크기) (fine_picture)"""
+    pictures = Path(session) / "mosaic"
+    out = Path(out or pictures)
+    out.mkdir(parents=True, exist_ok=True)
     snaps = [p for p in snaps if not p.label.startswith(USER)]
     if not snaps or "table" not in info:
         raise ValueError("배경 그림에 쓸 사진이 없습니다")
     wall = info.get("wall") or {}
     wall_x = wall.get("x_mm", 927.0)
     canvas = Canvas()
+    if under is not None:
+        canvas.under(*under)
     mask = gripper_mask(snaps, 280.0) if len(snaps) >= 5 else np.zeros(snaps[0].depth.shape, bool)
     clouds = [photo_cloud(p, mask) for p in snaps]
     fresh = [p.body is not None for p in snaps]
@@ -177,6 +183,8 @@ def make_scene(session, snaps, info) -> dict:
             pts, col, size = (np.concatenate([c[i] for c in some]) for i in range(3))
             m = keep(pts, wall_x)
             canvas.under(*draw_points(pts[m], col[m], size[m]))
+    if points is not None:
+        canvas.under(*draw_points(*points))
     box_photos = list(zip(snaps, clouds))
 
     # 박스: 가장 많이 담은 사진을 뚜껑과 앞면에 놓는다
@@ -209,12 +217,12 @@ def make_scene(session, snaps, info) -> dict:
     # 테이블, 그다음 벽
     t = info["table"]
     (x0, x1), (y0, y1) = t["x_mm"], t["y_mm"]
-    pic, z = cv2.imread(str(out / "table_raw.png")), info.get("table_z_mm", 0.0)
+    pic, z = cv2.imread(str(pictures / "table_raw.png")), info.get("table_z_mm", 0.0)
     pic = patched(pic[int(max(0, y1 - TABLE_Y) * pic.shape[0] / (y1 - y0)):])
     h, w = pic.shape[:2]
     y1 = min(y1, TABLE_Y)
     canvas.flat(pic, np.full((h, w), 255, np.uint8), [[0, 0], [w, 0], [w, h], [0, h]], [[x0, y1, z], [x1, y1, z], [x1, y0, z], [x0, y0, z]])
-    f = out / "wall_raw.png"
+    f = pictures / "wall_raw.png"
     if wall and f.is_file():
         pic = cv2.imread(str(f))
         (y0, y1), (z0, z1) = wall["y_mm"], wall["z_mm"]                   # 사진의 왼쪽이 +Y

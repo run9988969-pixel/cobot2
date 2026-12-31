@@ -13,7 +13,8 @@ from cobot2_gaze import arm_model as arm
 from cobot2_gaze.face_frame import judge
 from cobot2_gaze.look_plan import Refused
 from cobot2_gaze.mosaic import make_mosaic
-from cobot2_gaze.scan_files import load_snaps, new_session, save_snap, upright
+from cobot2_gaze.json_files import load_json
+from cobot2_gaze.scan_files import load_frame, load_snaps, moving_frames, new_session, save_snap, upright
 from cobot2_gaze.scan_plan import load_scan, PARTS, ScanPlan
 from cobot2_gaze.table_learning import learn_cables, learn_empty
 from cobot2_gaze.webcam_pose import find_webcam_pose, NoWebcam, project
@@ -264,6 +265,9 @@ def test_node_scans_everything_and_comes_home(scan):
     s = world["folder"] / "scans" / r.session
     assert len(load_snaps(s)) == 15 and len(list(s.glob("snaps/*/webcam.png"))) == 3
     assert (s / "mosaic/table.png").exists() and (s / "webcam_calib/where.json").exists() and "클릭" in r.message
+    frames = [load_frame(f) for f in moving_frames(s)]                  # 정밀 맵용: 이동 중 사진. 사람 앞으로 갈 때부터는 남기지 않는다
+    assert len(frames) > 5 and all(f.color.shape[:2] == f.depth.shape and f.depth.max() > 0 for f, _ in frames) and max(turn for _, turn in frames) > 5
+    assert node.camera.film is None and max(int(f.name) for f, _ in frames) < min(load_json(d / "frames.json")["color"]["stamp_ns"] for d in s.glob("snaps/*look_user*"))
     stages = [t.stage for t in told]
     assert [x for i, x in enumerate(stages) if x not in stages[:i]] == ["CHECK", "COUNTDOWN", "HOMING", "HOMED", "MOVING", "PHOTO", "READY", "FACE", "HOLD", "RETURNING", "COMPUTING"]
     assert sounds == ["ready", "look", "end"] and not r.away and node.store.status()["failed"] == r.session

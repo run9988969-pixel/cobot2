@@ -22,6 +22,7 @@ from .app_link import AppLink
 from .calibration_window import use_own_qt, when, Window
 from .calibration_words import ITEMS, STYLE
 from .data_store import DataStore, in_korean
+from .fine_picture import source
 from .gaze_geometry import to_objects
 from .json_files import read_json, save_json
 from .scene_view import CARD, CYAN, EDGE, H, INK, Picture, Scene, SOFT, W
@@ -102,7 +103,9 @@ class App(QtWidgets.QMainWindow):
         s.look.connect(lambda: self.key(32))
         s.menu.connect(self.menu)
         s.table.connect(self.switch_scores)
-        s.show_scores = bool((read_json(self.saved) or {}).get("scores"))
+        saved = read_json(self.saved) or {}
+        s.show_scores, self.want_fine = bool(saved.get("scores")), bool(saved.get("fine"))
+        self.maker, self.heard, self.at, self.words = None, "", None, ""       # maker: 정밀 맵을 만드는 프로그램, at: 지금 배경의 폴더
         link.view.connect(self.on_view)
         link.scene.connect(self.on_scene)
         link.table.connect(self.on_table)
@@ -178,9 +181,12 @@ class App(QtWidgets.QMainWindow):
     def switch_scores(self):
         self.scene.show_scores = not self.scene.show_scores
         self.scene.update()
+        self.save()
+
+    def save(self):
         try:
             self.saved.parent.mkdir(exist_ok=True)
-            save_json(self.saved, dict(scores=self.scene.show_scores))
+            save_json(self.saved, dict(scores=self.scene.show_scores, fine=self.want_fine))
         except OSError:
             pass
 
@@ -188,11 +194,55 @@ class App(QtWidgets.QMainWindow):
         """가장 새로운 배경 그림"""
         folders = sorted((d for k in ("*_sweep", "*_gaps") for d in (self.store.root / "scans").glob(k)), key=lambda d: d.name, reverse=True)
         for d in folders:
-            info, pic = read_json(d / "mosaic" / "scene.json"), QtGui.QPixmap(str(d / "mosaic" / "scene.png"))
-            if info and not pic.isNull():
-                self.scene.load(pic, info, self.store.workspace().get("table_box_mm", TABLE_BOX),
-                                f"배경: {when(d.name)} {'빈 곳까지 찍은' if d.name.endswith('gaps') else '스캔'} 사진")
-                return
+            for fine in ((True, False) if self.want_fine else (False,)):
+                at = d / "mosaic" / "fine" if fine else d / "mosaic"
+                info, pic = read_json(at / "scene.json"), QtGui.QPixmap(str(at / "scene.png"))
+                if info and not pic.isNull():
+                    self.at = d
+                    self.words = f"배경: {when(d.name)} {'빈 곳까지 찍은' if d.name.endswith('gaps') else '스캔'} 사진{' (정밀 맵)' if fine else ''}"
+                    self.scene.load(pic, info, self.store.workspace().get("table_box_mm", TABLE_BOX), self.words)
+                    return
+
+    # ----------------------------------------------------------- 정밀 맵 ---
+    def fine_note(self, text):
+        self.scene.words = f"{self.words}   {text}"
+        self.scene.update()
+
+    def make_fine(self):
+        """지금 배경의 스캔으로 정밀 맵을 만든다. 로봇은 움직이지 않는다. 시선 화면이 느려지지 않게 낮은 순위로 돌린다."""
+        if self.maker or self.at is None:
+            return
+        self.heard, self.maker = "", QtCore.QProcess(self)
+        p = self.maker
+        p.setProcessChannelMode(QtCore.QProcess.MergedChannels)
+        p.readyRead.connect(self.fine_says)
+        p.finished.connect(lambda code, how: self.fine_done(code == 0 and how == QtCore.QProcess.NormalExit))
+        p.errorOccurred.connect(lambda e: self.fine_done(False) if e == QtCore.QProcess.FailedToStart else None)
+        p.start("nice", ["-n", "15", sys.executable, "-m", "cobot2_gaze.fine_picture", str(self.at)])
+        self.fine_note("정밀 맵 만드는 중 0%")
+
+    def fine_says(self):
+        self.heard = (self.heard + bytes(self.maker.readAll()).decode(errors="replace"))[-4000:]
+        got = [x.split()[1] for x in self.heard.split("\n")[:-1] if x.startswith("progress ")]
+        if got:
+            self.fine_note(f"정밀 맵 만드는 중 {got[-1]}%")
+
+    def fine_done(self, good):
+        if self.maker is None:
+            return
+        self.maker = None
+        if good:
+            self.want_fine = True
+            self.save()
+            self.new_picture()
+        else:
+            why = [x for x in self.heard.strip().split("\n") if x and not x.startswith("progress ")][-1:]
+            self.fine_note(f"정밀 맵을 만들지 못했습니다. {''.join(why)[:60]}")
+
+    def switch_fine(self):
+        self.want_fine = not self.want_fine
+        self.save()
+        self.new_picture()
 
     def menu(self):
         c, m = self.calib, QtWidgets.QMenu(self)
@@ -203,6 +253,12 @@ class App(QtWidgets.QMainWindow):
             m.addAction(f"{name}      {'완료' if good[key] else '필요함'}", lambda k=key: self.open_calibration([k])).setEnabled(idle)
         m.addAction("여러 개 골라 한 번에 하기", self.open_calibration)
         m.addAction("빈 곳 더 찍기 (로봇이 갈 곳을 스스로 정함)", self.fill_gaps).setEnabled(idle)
+        m.addSeparator()
+        m.addAction("정밀 맵").setEnabled(False)
+        have, can = bool(self.at and (self.at / "mosaic" / "fine" / "scene.png").is_file()), bool(self.at and source(self.at))
+        state = "만드는 중" if self.maker else "완료, 다시 만들기" if have and can else "약 1분, 로봇은 안 움직임" if can else "테이블을 다시 스캔하면 만들 수 있음"
+        m.addAction(f"정밀 맵 만들기      {state}", self.make_fine).setEnabled(can and not self.maker)
+        m.addAction("보통 맵으로 보기" if self.want_fine and have else "정밀 맵으로 보기", self.switch_fine).setEnabled(have)
         m.addSeparator()
         who = m.addMenu(f"보는 사람: {in_korean(self.store.user())}")
         who.setEnabled(idle)
@@ -342,6 +398,10 @@ class App(QtWidgets.QMainWindow):
             QtWidgets.QMessageBox.information(self, NAME, "로봇을 쓰는 동안에는 닫을 수 없습니다.\n먼저 '시선 보기 끄기'를 누르거나 캘리브레이션을 정지하세요.")
             e.ignore()
             return
+        if self.maker:
+            p, self.maker = self.maker, None
+            p.kill()
+            p.waitForFinished(2000)
         c.stop()
         c.cam.stop()
         self.alive.stop()

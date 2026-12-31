@@ -200,6 +200,69 @@ def test_background_picture_from_a_scan(tmp_path):
     assert img.shape == (PH, PW, 3) and np.abs(img[int(v), int(u)].astype(int) - (40, 160, 90)).max() < 25
 
 
+def flat_scan(folder, moving=True):
+    """평평한 테이블을 찍은 스캔과 이동 중 사진"""
+    from cobot2_gaze.mosaic import make_mosaic
+    from cobot2_gaze.scan_files import load_snaps, save_frame, save_snap
+    from cobot2_gaze.scene_picture import make_scene
+    image, depth, K = np.full((480, 640, 3), (40, 160, 90), np.uint8), np.full((480, 640), 700, np.uint16), np.array([[600.0, 0, 320], [0, 600, 240], [0, 0, 1]])
+
+    def at(x):
+        return np.array([[1.0, 0, 0, x], [0, -1, 0, 0], [0, 0, -1, 700], [0, 0, 0, 1]])
+    for k, x in enumerate((250.0, 350.0, 450.0, 550.0, 650.0)):
+        save_snap(folder, k, f"p{k}", SimpleNamespace(image=image, depth=depth.astype(float), t=0.0, K=K, T=at(x)))
+    if moving:
+        jpg, png = (cv2.imencode(e, im)[1].tobytes() for e, im in ((".jpg", image), (".png", depth)))
+        for k in range(24):
+            save_frame(folder, (10 ** 9 + k, jpg, png, K, at(200 + 20.0 * k), 6.0))
+    snaps = load_snaps(folder)
+    fixed = dict(table_box_mm=[100, 800, -250, 250], wall_box_mm=[-300, 300, 0, 300], wall_x_mm=927)
+    make_scene(folder, snaps, make_mosaic(folder, snaps, fixed, px=4.0))
+
+
+def test_fine_map_from_photos_taken_on_the_way(tmp_path):
+    from cobot2_gaze.fine_picture import make_fine, source
+    from cobot2_gaze.scene_picture import project
+    s, gaps = tmp_path / "20260101_000000_sweep", tmp_path / "20260101_001000_gaps"
+    s.mkdir()
+    flat_scan(s)
+    before = (s / "mosaic/scene.png").read_bytes()
+    told = []
+    d = make_fine(s, told.append)
+    img = cv2.imread(str(s / "mosaic/fine/scene.png"))
+    u, v = project(np.array(d["P"]), [[450.0, 0.0, 0.0]])[0][0]
+    assert np.abs(img[int(v), int(u)].astype(int) - (40, 160, 90)).max() < 25
+    assert told == sorted(told) and told[-1] == 100 and (s / "mosaic/scene.png").read_bytes() == before      # 보통 맵은 그대로
+    (gaps / "mosaic").mkdir(parents=True)                                # 빈 곳 촬영은 바탕이 된 스캔의 이동 중 사진을 쓴다
+    (gaps / "mosaic/mosaic.json").write_text((s / "mosaic/mosaic.json").read_text())
+    (gaps / "base.json").write_text(json.dumps(dict(scan=s.name)))
+    assert source(gaps) == source(s) == s
+    old = tmp_path / "20251231_000000_sweep"                             # 이동 중 사진이 없는 예전 스캔
+    old.mkdir()
+    flat_scan(old, moving=False)
+    with pytest.raises(ValueError, match="다시 스캔"):
+        make_fine(old)
+
+
+def test_fine_map_button(app):
+    w, _, wait, world, *_ = app
+    s = world["folder"] / "scans/20990101_000000_sweep"
+    s.mkdir()
+    flat_scan(s)
+    w.new_picture()
+    assert w.at == s and "정밀" not in w.scene.words
+    w.make_fine()
+    assert w.maker and "만드는 중" in w.scene.words
+    wait(lambda: w.maker is None, 90)
+    assert w.want_fine and w.scene.words.endswith("(정밀 맵)") and not world["moves"], (w.scene.words, w.heard)
+    w.switch_fine()
+    assert not w.want_fine and "정밀" not in w.scene.words
+    (s / "mosaic/mosaic.json").write_text("{}")                          # 만들지 못하면 전의 그림을 그대로 쓴다
+    w.make_fine()
+    wait(lambda: w.maker is None, 90)
+    assert "만들지 못했습니다" in w.scene.words and w.scene.back
+
+
 def test_launching_the_gaze_node_for_the_app(qt, robot, monkeypatch):  # noqa: F811
     """'시작'이 켜는 명령. 끝나면 시선 화면이 꺼진다."""
     _, _, world, _, _ = robot

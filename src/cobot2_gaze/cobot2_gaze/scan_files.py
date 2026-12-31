@@ -2,6 +2,7 @@
 
 사진마다 color.png, depth_aligned.png(mm), pose.json(그때 카메라의 위치), frames.json(카메라 정보)이 있고
 사람을 찍은 자리에는 webcam.png와 webcam.json이 더 있다. 얼굴 사진이므로 저장소에 올리지 않는다.
+`moving/`에는 이동 중에 찍은 사진이 있다(정밀 맵용). 시각마다 .jpg, .png(깊이 mm), .json(카메라 위치, 도는 속도)이다.
 """
 
 from __future__ import annotations
@@ -59,6 +60,29 @@ def save_snap(session, k, label, photo, webcam=None, joints=None):
         cv2.imwrite(str(d / "webcam.png"), webcam[0])
         save_json(d / "webcam.json", webcam[1])
     return d
+
+
+def save_frame(session, frame):
+    """frame: 카메라가 보낸 그대로의 (시각 ns, JPEG, 깊이 PNG, K, 카메라의 위치, 도는 속도 도/초)"""
+    t, jpg, png, K, T, turn = frame
+    d = Path(session) / "moving"
+    d.mkdir(exist_ok=True)
+    (d / f"{t}.jpg").write_bytes(jpg)
+    (d / f"{t}.png").write_bytes(png)
+    save_json(d / f"{t}.json", dict(k=np.ravel(K).tolist(), T_base_camera=np.asarray(T).tolist(), turn_deg_s=float(turn)))
+
+
+def moving_frames(session) -> list:
+    return sorted((Path(session) / "moving").glob("*.json"))
+
+
+def load_frame(file):
+    """(Snap, 도는 속도 도/초)"""
+    d = load_json(file)
+    color, depth = cv2.imread(str(file.with_suffix(".jpg"))), cv2.imread(str(file.with_suffix(".png")), cv2.IMREAD_UNCHANGED)
+    if color is None or depth is None:
+        raise ValueError(f"이동 중 사진을 읽을 수 없습니다: {file.stem}")
+    return Snap(file.stem, "moving", color, depth, np.array(d["k"], float).reshape(3, 3), np.array(d["T_base_camera"]), file.parent), d["turn_deg_s"]
 
 
 def old_pose(p):

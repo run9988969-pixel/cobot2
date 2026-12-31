@@ -13,7 +13,7 @@ from .arm_mover import Stopped
 from .face_frame import look
 from .look_plan import near, Refused
 from .mosaic import make_mosaic
-from .scan_files import load_snaps, new_session, save_snap, upright
+from .scan_files import load_snaps, new_session, save_frame, save_snap, upright
 from .scan_plan import USER
 from .scene_picture import make_scene
 from .table_learning import learn_cables
@@ -130,16 +130,31 @@ class ScanRun:
         return self.session
 
     def _rows(self, rows, webcam, find):
-        k, total = 0, len(rows)
+        k, total, film = 0, len(rows), True
         for step, (label, joints) in enumerate(rows, 1):
             self.tell("MOVING", step=step, total=total, word=label)
-            self.move(joints)
+            film = film and label != USER               # 사람 앞으로 갈 때부터는 남기지 않는다
+            self.filmed_move(joints) if film else self.move(joints)
             if label == USER:
                 k = self.user(k, step, total, webcam, find)
                 continue
             self.tell("PHOTO", step=step, total=total, word=label)
             save_snap(self.session, k, label, self.photo())
             k += 1
+
+    def filmed_move(self, joints):
+        """이동하면서 정밀 맵에 쓸 사진을 남긴다. 보기 위한 것이라 남기지 못해도 스캔은 계속한다."""
+        self.camera.film = []
+        try:
+            self.move(joints)
+        except BaseException:
+            self.camera.film = None
+            raise
+        try:
+            for frame in self.camera.filmed():
+                save_frame(self.session, frame)
+        except (OSError, NoPicture):
+            pass
 
     def user(self, k, step, total, webcam, find):
         """사람이 웹캠을 보는 사진 세 장. 얼굴이 두 카메라에 함께 들어올 때까지 기다린다."""

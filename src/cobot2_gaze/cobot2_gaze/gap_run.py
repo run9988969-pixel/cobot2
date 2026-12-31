@@ -14,6 +14,7 @@ import numpy as np
 from . import arm_model as arm
 from .arm_mover import Stopped
 from .free_space import Body, FreeSpace, GapPlanner, NEAR, to_base, way
+from .json_files import save_json
 from .look_plan import near, Refused
 from .mosaic import gripper_mask, make_mosaic
 from .scan_files import load_snaps, new_session, save_snap
@@ -161,6 +162,7 @@ class GapRun(ScanRun):
         self.countdown(COUNTDOWN_S, "scan")
         self.at = self.plan.home
         self.session = new_session(self.store.root / "scans", "gaps")
+        save_json(self.session / "base.json", dict(scan=self.base.name))
         end, count, stops = time.monotonic() + 60 * room["minutes"], 0, 0
         while step is not None:
             hops, parent, q, _ = step
