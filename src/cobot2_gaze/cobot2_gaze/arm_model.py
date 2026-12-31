@@ -6,7 +6,8 @@ import numpy as np
 from scipy.spatial.transform import Rotation
 
 TCP = 212.6                     # 손목 끝에서 그리퍼 끝(TCP)까지
-LIMIT = np.array([355.0, 355.0, 145.0, 355.0, 355.0, 355.0])       # 관절 한계에서 5도 안쪽
+# 로봇에 설정된 관절 한계에서 5도 안쪽. 5번은 로봇이 135도를 넘는 이동을 거부했다(12-31, 알람 1207)
+LIMIT = np.array([355.0, 355.0, 145.0, 355.0, 130.0, 355.0])
 FLANGE_TOOL0 = np.eye(4)        # URDF의 tool0은 손목 끝과 원점이 같고 축 방향만 다르다
 FLANGE_TOOL0[:3, :3] = Rotation.from_euler("xyz", [180, -90, 0], degrees=True).as_matrix()
 # 그리퍼와 카메라를 대표하는 점들 (손목 끝 기준). 앞 3개는 손가락 끝, 마지막 2개는 카메라 앞면의 양 끝

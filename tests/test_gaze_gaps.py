@@ -13,6 +13,7 @@ import pytest
 
 from cobot2_gaze import arm_model as arm
 from cobot2_gaze import free_space as fs
+from cobot2_gaze.look_plan import load_look, Refused
 from cobot2_gaze.scan_files import load_snaps, new_session, save_snap
 from test_gaze_package import K, until
 from test_gaze_robot import H, MOUNT, photo_at, robot, W, WEBCAM  # noqa: F401  robot은 pytest가 쓴다
@@ -97,6 +98,20 @@ def test_next_photo_can_be_reached_and_shows_something_new():
     assert space.known() > before
     way_home = planner.home(planner.nodes[-1])
     assert way_home and np.allclose(way_home[-1], p.home)
+
+
+def test_joints_stay_inside_what_the_robot_allows(made):
+    """12-31 실제로 멈춘 일: 5번 관절을 140.5도로 보내자 로봇(한계 135도)이 거부했다."""
+    p, _, _, planner = made
+    robot_max = np.array([360, 95, 135, 360, 135, 360])
+    assert (fs.JOINT_LIMIT < arm.LIMIT).all() and (fs.JOINT_LIMIT < robot_max).all() and arm.LIMIT[4] < 135
+    q = np.array([-7.1, 18.3, 35.0, 48.8, 140.5, -28.1])
+    assert planner.room_left([q])["관절 한계"][0] < 0
+    with pytest.raises(Refused, match="관절 한계"):
+        p.check_way(p.home, q)
+    look = load_look(SOURCE.parent / "config/look.yaml")
+    fixed = [*p.scan["poses"].values(), look["home"], look["wait"], *look["views"].values(), *look["lens"].values()]
+    assert (np.abs(np.array(fixed, float)) < arm.LIMIT).all()
 
 
 def test_a_thing_blocks_the_way_and_is_forgotten_when_gone():
