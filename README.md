@@ -32,6 +32,7 @@
 | [`docs/known_issues_and_backlog.md`](docs/known_issues_and_backlog.md) | 미해결 과제, 보류된 기술 부채, 6-DoF 경사 파지 진입 순서 등 차기 마일스톤 정리 |
 | [`docs/team_setup_guide.md`](docs/team_setup_guide.md) | **전체 환경 세팅 & 단계별 검증 가이드** (포크·RT·비동기 설계 근거, 멀티 PC 분산 실행, 런치/노드 옵션표, 체크리스트, 문제 해결) |
 | [`docs/user_guide.html`](docs/user_guide.html) | **시각적 사용 설명서** (3-계층 구조도, Gazebo/실기 탭 명령, WASD·3D 트랙패드, 6-DoF 다이얼/Zg 바, `real_hw_assistant`, GitHub 공유 분류표) |
+| [`docs/gaze_voice_guide.md`](docs/gaze_voice_guide.md) | **시선·음성 사용 설명서** (준비물, 빌드, 켜는 순서, 키와 말, 알려진 문제, 안 될 때) |
 | [`docs/engineering_casebook.html`](docs/engineering_casebook.html) | 용어·기호 사전 + 프로젝트 사건별 문제 인식·검증 근거·설계 전환 아카이브 (브라우저 열람용, 사건 1~10) |
 | [`docs/experiments/exp01_self_filter_zslice_vs_urdf_mesh/report.md`](docs/experiments/exp01_self_filter_zslice_vs_urdf_mesh/report.md) | **Exp 01** Before(`Z-slice`) vs After(`URDF STL Mesh + tf2`) 정량·시각 비교 슬라이드 및 MCAP 에피소드 대시보드 |
 | [`docs/experiments/exp02_rgbd_3d_depth_edge_segmentation/report.md`](docs/experiments/exp02_rgbd_3d_depth_edge_segmentation/report.md) | **Exp 02** Before(`2D 이진 연결 성분`) vs After(`3D 깊이 단차 14mm 그래프 분리`) 케이스별 원본 PNG·비교 슬라이드·JSON 지표 |
@@ -43,8 +44,9 @@
 | [`docs/advanced_manipulation_roadmap.md`](docs/advanced_manipulation_roadmap.md) | Neo4j·온톨로지·3D 씬 그래프, MoveIt 2(통합 URDF/OctoMap), 6DoF 파지, Closed-loop 전환 조사 및 로드맵 |
 | [`docs/multimodal_affordance_learning_roadmap.md`](docs/multimodal_affordance_learning_roadmap.md) | *(비공식 확장 로드맵)* 멀티모달(언어·시선) 상태 매핑 · 부위 어포던스/대체 도구 추론 · 가림 탐색 · IL/RL 단계적 시나리오 초안 |
 | [`docs/simulation_test_guide.md`](docs/simulation_test_guide.md) | 실기 전 3단계 가상 테스트 가이드 (RViz 가상 씬 · Gazebo Harmonic · Isaac Sim 5.1.0) |
-| `src/cobot2_msgs/` | 표준 ROS 2 타입 인터페이스 패키지 (msg 9종, srv 4종, action 2종 — 상세 명세는 [`docs/interface_contract.md`](docs/interface_contract.md)) |
-| `src/cobot2_orchestrator/` | Stage A 헤드리스 오케스트레이터 패키지 (`voice_gateway_node`, `task_orchestrator_node`, 전환용 임시 `gaze_scene_adapter_node`) |
+| `src/cobot2_msgs/` | 표준 ROS 2 타입 인터페이스 패키지 (msg 13종, srv 4종, action 5종 — 상세 명세는 [`docs/interface_contract.md`](docs/interface_contract.md)) |
+| `src/cobot2_orchestrator/` | Stage A 헤드리스 오케스트레이터 패키지 (`voice_gateway_node`(선택: 말로 물건을 확인하는 시선 대화), `task_orchestrator_node`, 전환용 임시 `gaze_scene_adapter_node`) |
+| `src/cobot2_gaze/` | 웹캠 시선 추적과 대상 확정(`gaze_node` → `/cobot2/gaze_selection`, 선택 시 `ManualMove`로 카메라를 본 쪽으로 이동), 손목 카메라 기반 테이블 물체 목록(`table_scene_node` → `/cobot2/scene_state`). 실행 방법은 [`src/cobot2_gaze/README.md`](src/cobot2_gaze/README.md). 캘리브레이션 창(`calibration.launch.py`): 테이블·벽 스캔, 웹캠 위치, 시선 보정 |
 | `src/cobot2_perception/` | GT-Free RGB-D 6-DoF 파지 추정, 장애물 회랑 간극 계산, 2스텝 근접 재관측(`RefineGrasp.srv`) 및 선택적 `/selected_object` 경계 브리지 |
 | `src/cobot2_control/` | `ArmStep`+`GripStep` 태스크 실행기, 좁은 폭 이동·`Pre-grasp` 지연 개방, `ExecuteTask`/`ManualMove` Action 서버, Dynamic Parameters, `bag/` Raw MCAP 녹화기 |
 | `src/cobot2_sim/` | Gazebo Harmonic 실물리 시뮬레이션 패키지 (일상 월드, 통합 URDF, 이벤트 기반 `cobot2_gazebo.launch.py`, RG2/F/T 브리지, `verify_gazebo_e2e`) |

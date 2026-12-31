@@ -1,0 +1,27 @@
+# 시선 추적에 필요한 스캔 (캘리브레이션 창 → scan_node, /cobot2/run_scan)
+# SCAN과 HOME은 실제 로봇을 움직인다 (이동은 cobot2_control의 ManualMove로만). 취소하면 로봇을 세우고 그 자리에 둔다.
+# 이 액션을 부른 쪽이 사라져도 로봇을 세운다. 비상정지를 대신하지 않는다.
+uint8 CHECK=0                     # 움직이지 않고 SCAN과 같은 길을 검사한다
+uint8 SCAN=1                      # 사진을 찍고 돌아와 테이블·벽 사진과 웹캠 위치를 만든다
+uint8 HOME=2                      # 스캔 시작 자세로 돌아간다
+uint8 WEBCAM=3                    # 찍어 둔 사진에서 사람이 짚은 곳으로 웹캠 위치를 다시 구한다
+uint8 CABLES=4                    # 찍어 둔 빈 테이블 사진에서 늘 놓여 있는 전선을 기억한다
+
+uint8 job
+string[] parts                    # table | wall | webcam (CHECK, SCAN)
+string session                    # 스캔 이름 (WEBCAM, CABLES)
+int32[2] webcam_pixel             # 첫 사진에서 웹캠의 화소 u, v (WEBCAM)
+---
+bool success
+string error_code                 # "" | REFUSED(시작하지 않음) | STOPPED(움직이다 멈춤) | CANCELED | FAILED(계산 실패)
+string message                    # 사람에게 보여 줄 이유
+string session
+bool away                         # 로봇이 시작 자세가 아닌 곳에 멈춰 있다
+bool face_failed                  # 얼굴이 두 카메라에 함께 들어오지 않아 사람 사진을 찍지 못했다
+---
+string stage                      # CHECK | COUNTDOWN | HOMING | HOMED | MOVING | PHOTO | READY | FACE | HOLD | RETURNING | COMPUTING
+int32 step                        # 지금 자세, total 중 몇 번째
+int32 total
+int32 seconds                     # COUNTDOWN: 움직이기까지 남은 시간
+string word                       # FACE: right | left | back | closer | lower | higher | ok | none | rs-none | wc-none. COUNTDOWN: home | scan
+string message

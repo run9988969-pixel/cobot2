@@ -23,6 +23,7 @@ setup(
     entry_points={
         "console_scripts": [
             "voice_gateway_node = cobot2_orchestrator.voice_gateway_node:main",
+            "make_speech = cobot2_orchestrator.make_speech:main",
             "gaze_scene_adapter_node = cobot2_orchestrator.gaze_scene_adapter_node:main",
             "task_orchestrator_node = cobot2_orchestrator.task_orchestrator_node:main",
         ],

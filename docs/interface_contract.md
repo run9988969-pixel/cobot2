@@ -1,6 +1,6 @@
 # cobot2 아키텍처 · 인터페이스 규약서 (`interface_contract.md`)
 
-본 문서는 `cobot2` 저장소의 모든 패키지(`cobot2_msgs`, `cobot2_perception`, `cobot2_control`, `cobot2_orchestrator`, `cobot2_hmi`, `cobot2_sim`) 및 외부 연동 모듈(시선 추적, 음성 인식)이 공통으로 준수하는 **계층 구조·프로세스 경계·정식 ROS 2 인터페이스 규약**입니다.
+본 문서는 `cobot2` 저장소의 모든 패키지(`cobot2_msgs`, `cobot2_gaze`, `cobot2_perception`, `cobot2_control`, `cobot2_orchestrator`, `cobot2_hmi`, `cobot2_sim`) 및 외부 연동 모듈(시선 추적, 음성 인식)이 공통으로 준수하는 **계층 구조·프로세스 경계·정식 ROS 2 인터페이스 규약**입니다.
 
 > [!IMPORTANT]
 > 본 문서의 **정식 계약은 `cobot2_msgs` 타입 인터페이스**입니다. 외부 레거시 JSON 토픽을 변환하는 **경계 어댑터(`gaze_scene_adapter_node`, `voice_gateway_node`의 레거시 구독 기능)는 기존 병렬 개발 코드를 연결하기 위한 임시 전환 계층**이며, 통합 전환이 끝나면 제거됩니다.  
@@ -81,18 +81,34 @@ flowchart LR
 | :--- | :--- | :--- | :--- |
 | `VoiceEvent.msg` | `/voice/events` | `voice_gateway_node` → `task_orchestrator_node` | `utterance_id`, `seq`, `kind`(`OBJECT=1`, `COMMAND=2`, `KEYWORD=3`, `END=4`, `CONTROL=5`), `is_deictic`, `role`, `canonical`, `raw_text`, `source` |
 | `SceneObject.msg` | *(내포 타입)* | `SceneState.objects[]` | `id`, `label`, `position_m`, `width_m`, `length_m`, `height_m`, `yaw_rad`, `age_s`, `stale`, `near_cable`, `at_edge` |
-| `SceneState.msg` | `/cobot2/scene_state` | `gaze_scene_adapter_node` → `task_orchestrator_node` | `arm_moving`, `seen_ratio`, `source`, `problem`, `objects[]` |
-| `GazeSelection.msg` | `/cobot2/gaze_selection` | `gaze_scene_adapter_node` → `task_orchestrator_node` | `confirmed`, `object_id`, `label`, `source`, `point_m`, `has_pixel`, `u`, `v`, `image_width`, `image_height`, `in_view`, `arm_moving`, `problem` |
+| `SceneState.msg` | `/cobot2/scene_state` | `table_scene_node`(`cobot2_gaze`) 또는 전환용 `gaze_scene_adapter_node` → `task_orchestrator_node` | `arm_moving`, `seen_ratio`, `source`, `problem`, `objects[]` |
+| `GazeSelection.msg` | `/cobot2/gaze_selection` | `gaze_node`(`cobot2_gaze`) 또는 전환용 `gaze_scene_adapter_node` → `task_orchestrator_node` | `confirmed`, `object_id`, `label`, `source`, `point_m`, `has_pixel`, `u`, `v`, `image_width`, `image_height`, `in_view`, `arm_moving`, `problem` |
+| `GazeRequest.msg` | `/cobot2/gaze_request` | `voice_gateway_node`(`gaze_dialog`) → `gaze_node`(`voice`) | `action`(`LOOK`, `YES`, `NUMBER`, `DIRECTION`, `CANCEL`, `STOP`, `KEEP`, `HOME`, `OPEN`), `heard`(말하기 시작한 시각), `number`, `direction` |
+| `GazeStatus.msg` | `/cobot2/gaze_status` | `gaze_node`(`voice`) → `voice_gateway_node`(`gaze_dialog`) | `stage`(`idle` / `moving` / `masking` / `ask` / `cut` / `stopped` / `keyboard` 등), `number`, `count`, `problem`, `result_id`, `result` |
+| `VoiceStatus.msg` | `/cobot2/voice_status` | `voice_gateway_node` → `voice_window`(`cobot2_hmi`) | `state`, `speaking`, `bars[]`, `live_text`. 보는 창이 있을 때만 보냄 |
+| `VoiceSentence.msg` | `/cobot2/voice_sentence` | `voice_gateway_node` → `voice_window`(`cobot2_hmi`) | `id`, `text`, `source`, `status`, `receivers`, `events[]`, `error`. **표시 전용**이며 동작은 `/voice/events`로만 함 |
 | `OrchestratorState.msg` | `/cobot2/orchestrator_state` | `task_orchestrator_node` → HMI/모니터 | `state`(`WATCHING_IDLE` / `PRE_CHECK` / `EXECUTING` / `RETRY` / `NEED_OPERATOR`), `active_task_id`, `active_utterance_id`, `last_action`, `last_error_code`, `retry_count`, `scene_object_count`, `has_gaze_selection`, `executor_busy`, `holding_object` |
 | `GraspTarget.msg` | `/cobot2/primary_target` | `grasp_estimator_node` → HMI/실행기 | `grasp_ok`, `name`, `source`, `grasp_pose`, `approach_distance_m`, `width_m`, `height_m`, `clearance_width_m`, `score`, `recommended_force_n` |
 | `TaskGoalSpec.msg` | *(내포 타입)* | `ExecuteTask.Goal` | `task_id`, `action`, `target`, `secondary_target`, `destination_zone`, `destination_pose`, `release_mode`(`hybrid` / `force_pull` / `confirm` / `immediate`), `enable_closed_loop_refine` |
 | `ArmTelemetry.msg` | `/cobot2/telemetry` | `task_executor_node` → HMI/오케스트레이터 | `busy`, `active_task_id`, `active_phase`, `holding_object`, `environment`, `tcp_pose`, `joint_positions_deg`, `external_wrench`, `gripper_width_m`, `telemetry_source`, `rt_hz` |
 | `ButtonEvent.msg` | `/sim/button_event` | `cobot2_sim` → 모니터/테스트 | `name`, `pressed`, `displacement_m` |
 
+- **`GazeSelection` 발행 규칙 (`gaze_node`)**: 사용자가 확정한 순간 `source="gaze_confirmed"`로 한 번, 그 뒤 `60 s` 동안 손목 카메라 화면에서의 위치를 `source="gaze_pixel"`로 초당 5번 보냅니다. 확정하지 않은 시선은 보내지 않습니다.
+- **`gaze_node`의 로봇 이동 (`move_robot:=true`)**: `/cobot2/manual_move`의 `move_joints`(`force_guard=true`)만 요청하고, 정지는 `/cobot2/emergency_stop`과 Goal 취소를 이동이 끝날 때까지 되풀이합니다. 실행기가 `busy`이거나 물건을 잡고 있으면 요청하지 않습니다. 확정 결과는 기다리는 자세로 돌아온 뒤에 발행하고, 사용자가 돌아오는 이동을 멈췄으면 발행하지 않습니다.
+- **시선 대화 (`gaze_dialog:=true` + `voice:=true`, 둘 다 기본 꺼짐)**: 사람의 말은 음성 노드가 해석하고, `gaze_node`에는 키보드와 같은 일을 하는 요청만 보냅니다. 물건에 시킨 명령은 `GazeStatus.result="confirmed"`를 받은 뒤에만 `/voice/events`로 나가므로 항상 `GazeSelection`이 먼저 나옵니다. 취소, 정지, 실패면 명령을 버립니다.
+- **`GazeRequest.STOP`은 비상 정지가 아닙니다**: `gaze_node`가 시킨 카메라 이동만 멈춥니다(`gaze_node`가 `/cobot2/emergency_stop` 호출). `ExecuteTask` 작업에는 영향이 없습니다. `2 s` 넘은 요청은 버리지만 `STOP`은 늦어도 처리합니다. 두 노드를 다른 PC에서 켜면 시계를 맞춰야 합니다.
+- **`GazeRequest.OPEN` ("헬로 로키")**: 시선 화면이 꺼져 있을 때 `calibration_window`가 받아 '실시간 보기'를 켭니다. 로봇을 움직일지는 창이 화면에서 사람에게 묻습니다.
+- **표준 메시지 토픽 `/cobot2/table_view/compressed`** (`sensor_msgs/CompressedImage`, `table_scene_node` → `gaze_node`): 위에서 본 테이블 사진. PNG `bgra8`이며 네 번째 채널은 최신 정도(`0` 본 적 없음, `128` 예전 모습, `255` 지금 모습)입니다. 화면 표시용이라 구독자가 있을 때만 보냅니다.
+- **표준 메시지 토픽 `/cobot2/scan_view/compressed`** (`sensor_msgs/CompressedImage`, `scan_node` → `calibration_window`): 웹캠 위치를 맞추는 동안의 두 카메라 화면. **얼굴이 나오므로 저장하거나 녹화하지 않습니다.**
+- **동시 실행 금지**: 정식 노드와 기존 외부 시선 프로그램(+`gaze_scene_adapter_node`)을 함께 켜면 같은 토픽에 둘이 발행하므로 하나만 켭니다.
+
+- **`SubmitUtterance`와 시선 대화**: `gaze_dialog`가 켜져 있으면 CLI 문장도 시선 대화가 먼저 받습니다. 대화가 받은 문장은 `accepted=true`, `event_count=0`입니다.
+
 ### 3.2 서비스 (Services)
 | 서비스 | 이름 | 제공 노드 | 용도 |
 | :--- | :--- | :--- | :--- |
 | `SubmitUtterance.srv` | `/voice/submit_utterance` | `voice_gateway_node` | 마이크 부재 시 문장 주입용 입력 포트 (`text`, `source` → `accepted`, `utterance_id`, `event_count`, `summary`, `message`) |
+| `std_srvs/SetBool` | `/cobot2/voice_listen` | `voice_gateway_node` | 음성 창의 말하기(`true`), 멈추기(`false`) 버튼. 시선 대화로 마이크를 듣고 있을 때만 `success=true` |
 | `EstimateGrasp.srv` | `/cobot2/estimate_grasp` | `grasp_estimator_node` | `click` / `drag` / `manual_target` / `remote_seg` / `clear` 기반 6-DoF 파지점 추정 |
 | `RefineGrasp.srv` | `/cobot2/refine_grasp` | `grasp_estimator_node` | 2-Step 근접 재관측 (실기 기본 `enable_closed_loop_refine: false`) |
 | `QueryPoint3D.srv` | `/cobot2/query_point_3d` | `grasp_estimator_node` | 이미지 픽셀 `(u, v)` → `base_link` / 카메라 좌표계 3D 역투영 |
@@ -104,6 +120,8 @@ flowchart LR
 | :--- | :--- | :--- | :--- |
 | `ExecuteTask.action` | `/cobot2/execute_task` | `task_executor_node` | 7개 태스크(`HANDOVER`, `PLACE_AT`, `PLACE_ON_OBJECT`, `TIDY`, `RETURN_LOOKOUT`, `PRESS`, `PUSH_SLIDE`) 실행 |
 | `ManualMove.action` | `/cobot2/manual_move` | `task_executor_node` | `jog`, `move_pose`, `move_above_point`, `move_joints`, `jog_joint`, `move_gripper`, `lookout` 수동 제어 |
+| `SegmentAll.action` | `/cobot2/segment_all` | `segment_action_server_node` | 스냅샷 한 장의 물체 후보 마스크 전체 반환 (시선 대상 선택용, 거르기·순위는 요청자 책임) |
+| `RunScan.action` | `/cobot2/run_scan` | `scan_node`(`cobot2_gaze`) | 테이블·벽·웹캠 위치 스캔 (`job`: `CHECK`, `SCAN`, `HOME`, `WEBCAM`, `CABLES`). 이동은 `ManualMove`로만 함. 취소하거나 부른 쪽이 사라지면 그 자리에 멈추고, 스스로 다시 움직이지 않음 |
 | `SegmentAtPixel.action` | `/cobot2/segment_at_pixel` | `segment_action_server_node` | 단발성 원격 세그멘테이션 (스냅샷 우선, Goal ID 1:1 정합, `Cancel`·단계별 `Feedback` 지원) |
 
 ### 3.4 `SegmentAtPixel.action` 계약 설계 근거 (스냅샷 우선)
@@ -140,6 +158,16 @@ float32 elapsed_s
 
 - **향후 확장 관계**: Stage B/C(시선 추종·음성 스트리밍)에서는 위 단발성 계약을 유지하고, 실시간 상시 관찰이 필요한 경우에만 경량 모델(`YOLOE` 등) 기반 **연속 스트림 캐시 조회**(`/seg/detections_3d` `header.stamp` 신선도 기반)를 별도 경로로 추가합니다.
 - **레거시 `auto` 토픽-RPC 경계**: `mode == "remote_seg"`(또는 노드 파라미터 `perception_mode=remote_seg`)는 정식 `SegmentAtPixel.action`만 사용합니다. 기존 `/seg/target_uv` 자동 포워딩은 `perception_mode=auto` 하위 호환용으로만 남아 있으며 팀 마이그레이션 완료 후 제거 대상입니다.
+
+### 3.5 `SegmentAll.action` 계약 (사진 속 물체 후보 전체)
+시선으로 고른 곳의 물체를 번호로 되물을 때는 한 점의 물체 하나가 아니라 **사진 속 후보 전체**가 필요합니다. 요청자마다 SAM 2를 따로 띄우면 GPU 메모리가 부족하므로 `segment_action_server_node` 한 곳에서 함께 처리합니다.
+
+- **입력은 RGB 스냅샷 필수**: `rgb.data`가 비어 있으면 최신 프레임으로 대신하지 않고 `NO_FRAME`으로 거절합니다.
+- **서버는 나누기만 담당**: 크기·깊이로 거르기, 시선과 가까운 순서, 번호는 요청자가 정합니다. 마스크 순서에는 의미가 없습니다.
+- **마스크는 PNG**: 조각이 수십 개라 무압축 대신 `CompressedImage`(mono8, `255`=조각)로 보냅니다. 크기는 입력 `rgb`와 같습니다.
+- **추론은 `SegmentAtPixel`과 같은 락으로 차례대로** 처리합니다. 기다리는 중과 추론 전후에 `Cancel`을 확인하며, SAM 2가 계산 중일 때는 그 계산이 끝난 뒤 `CANCELED`로 끝납니다.
+- **백엔드**: `sam2`, `mock`이 지원하며 `yoloe`는 `BACKEND_ERROR`를 돌려줍니다.
+- **SAM 2의 GPU 사용**: 추론할 때만 모델을 GPU에 올리고 끝나면 내려, 같은 GPU를 쓰는 시선 추적과 나눠 씁니다. 메모리가 부족하면 최대 `2.5 s` 기다린 뒤 `BACKEND_ERROR`로 끝납니다.
 
 ---
 

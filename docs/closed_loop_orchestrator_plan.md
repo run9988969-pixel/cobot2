@@ -293,3 +293,100 @@
   3. **표준 인터페이스 계약**: 통과 — 신규 JSON 토픽 없이 기존 `ManualMove(command_type="move_joints" | "move_pose" | "lookout")` 재사용.
   4. **패키지·디렉터리 구조**: 통과 — 사용자 저장 티칭 포즈는 XDG 설정 경로에 분리해 저장소 작업 트리 비오염.
   5. **신규 기술 부채 (`Zero-New-Debt`)**: `0`건. *(이식성 검사 통과.)*
+
+### `SegmentAll.action` — 사진 속 물체 후보 전체 나누기 (`cobot2_msgs`, `cobot2_perception`, `2026-12-30`)
+- **배경**: 시선 대상 확인(번호로 되묻기)에 필요한 SAM 2 전체 분할을 시선 프로그램이 따로 띄우면 8 GB GPU에서 메모리가 부족해, `segment_action_server_node` 한 곳에서 함께 처리.
+- **구현 내용**:
+  - `cobot2_msgs/action/SegmentAll.action` 추가, 규약서 3.3·3.5절 동시 반영.
+  - `segment_action_server_node`: `/cobot2/segment_all`(파라미터 `all_action_name`) 추가. `SegmentAtPixel`과 추론 락 공유, 취소·단계별 `Feedback` 지원.
+  - `segment_backends.py`: `segment_all()` 추가(`sam2`, `mock`). SAM 2는 추론할 때만 GPU에 올리고 `points_batch_size=16`으로 줄여 같은 GPU를 시선 추적과 나눠 씀. 이 변경은 기존 `SegmentAtPixel`의 `sam2` 백엔드에도 적용됨.
+- **검증 결과**:
+  - `tests/test_segment_all.py` `4 passed` (마스크 형식, `NO_FRAME`, 깨진 영상, 추론 중·대기 중 취소, 취소 후 재요청).
+  - 실제 `SAM 2`(`sam2.1_b`, RTX 4060 8 GB, 단일 PC 격리 도메인), D435i `1280×720` 사진 1장: 전체 `25`조각 첫 요청 `6.2 s`, 이후 `3.0 s`. 한 점 요청 `0.27~0.35 s`.
+  - 기존 시험 중 `2`건은 이 변경과 무관하게 실패: `test_ros2_combined_mock_e2e_and_mcap_roundtrip`(이전 `main` `b210e77`에서도 실패), `test_live_segment_action_and_grasp_estimator_integration`(pip OpenCV `4.11`에서 `grasp_overlay.py`의 읽기 전용 배열 오류, 시스템 OpenCV `4.6`에서는 통과).
+  - 미검증: 실제 로봇과 연결한 새 서버, 2PC 전송 시간.
+- **5대 항목 점검 결과**:
+  1. **계층 분리**: 통과 — `segment_backends.py`는 `rclpy` 비의존 유지(정적 검사 통과).
+  2. **프로세스·제어권 경계**: 통과 — 기존 노드에 Action만 추가, 로봇 이동 명령 없음, 하드코딩 경로·셸 호출 `0`건.
+  3. **표준 인터페이스 계약**: 통과 — 팀 합의 후 `cobot2_msgs`와 규약서에 정의, JSON 토픽 추가 `0`건.
+  4. **패키지·디렉터리 구조**: 통과 — `CMakeLists.txt` 동기화, 모델 파일·산출물 미포함.
+  5. **신규 기술 부채 (`Zero-New-Debt`)**: `0`건.
+
+### `cobot2_gaze` 패키지 — 시선 추적·대상 확정·테이블 물체 (`2026-12-30`)
+- **배경**: 저장소 밖 시선 프로그램(`gaze_robot`)은 JSON 토픽, 임시 파일 IPC, 자식 프로세스, 홈 절대경로에 의존. 그대로 복사하지 않고 정식 규약에 맞게 다시 구성.
+- **구현 내용**:
+  - 순수 Python: `gaze_geometry.py`, `calibration.py`(사람별 보정), `table_map.py`, `thing_finder.py`, `wrist_photo.py`, `question.py`, `live_view.py`, `gaze_model.py`(웹캠 → UniGaze-B), `data_store.py`.
+  - `table_scene_node`: 손목 카메라 깊이 + TF → `SceneState` 직접 발행. 임시 파일 대신 `/cobot2/table_view/compressed`.
+  - `gaze_node`: 웹캠 시선 → 손목 카메라의 현재 사진을 `/cobot2/segment_all`로 나눠 번호로 확인 → `GazeSelection` 직접 발행.
+  - 사람별 보정과 스캔 자료는 저장소 밖 `data_dir`에서만 읽고 씀.
+- **아직 옮기지 않은 것**: 로봇이 본 쪽으로 가서 찍기와 렌즈 시선 보정(`ManualMove` 경유로 구현 예정), 음성 대화, 스캔·웹캠 위치 보정 도구, 정확도 검사. 그전까지는 기존 프로그램으로 만든 스캔과 보정 자료를 사용.
+- **검증 결과**:
+  - `tests/test_gaze_package.py` `14 passed` (가짜 카메라·TF로 물체 찾기 → 시선 → 확정 → 발행, 팔 이동·카메라 끊김·화면 밖·취소·창과 키보드).
+  - 기존 프로그램과 비교: 시선 모델 출력, 보정 방향, 시선이 닿는 곳, 테이블 물체, 물건 고르기 차이 `0`.
+  - 실제 UniGaze·`SAM 2`와 저장된 D435i 사진으로 전체 흐름 확인(가짜 로봇). 시선 계산 초당 `42`장(RTX 4060).
+  - 미검증: 실제 로봇, 실제 웹캠으로 사람이 보는 시험.
+- **5대 항목 점검 결과**:
+  1. **계층 분리**: 통과 — 순수 모듈의 ROS 비의존을 시험으로 검사.
+  2. **프로세스·제어권 경계**: 통과 — 로봇 이동 명령 없음, 셸 호출·임시 파일 IPC·절대경로 `0`건(시험으로 검사). SAM 2와 테이블 처리는 별도 프로세스. 시선 창은 `gaze_node` 안에 있으나 계산 모듈과 분리되어 창 없이도 시험 가능.
+  3. **표준 인터페이스 계약**: 통과 — `cobot2_msgs`와 표준 `CompressedImage`만 사용, JSON 토픽 `0`건.
+  4. **패키지·디렉터리 구조**: 통과 — `src/cobot2_gaze/`, 개인 자료와 모델 파일 미포함.
+  5. **신규 기술 부채 (`Zero-New-Debt`)**: `0`건.
+
+### `cobot2_gaze` 로봇이 본 쪽으로 가서 찍기·렌즈 시선 보정 (`2026-12-30`)
+- **구현 내용**:
+  - 순수 Python: `arm_model.py`(M0609 위치 계산), `look_plan.py`(어느 쪽·길 검사·위치 맞추기), `look_flow.py`(가기 → 질문 → 돌아오기), `lens_looks.py`(렌즈 보기 보정).
+  - ROS: `arm_mover.py`(`ManualMove`·`/cobot2/emergency_stop` 클라이언트), `robot_look.py`(계획·이동·사진을 잇는 별도 스레드).
+  - 자세·속도·간격은 `config/look.yaml`. 기본값은 이동 꺼짐(`move_robot:=false`).
+- **안전 규칙**: 출발 전에 팔 전체와 웹캠·테이블·벽·사람 쪽 간격, 본 적 있는 물건과의 간격, 관절값과 TF의 일치를 검사. 아무 키, 창 닫기, `SIGINT`/`SIGTERM`/`SIGHUP`, 화면 `1 s` 멈춤에 정지. 멈춘 뒤에는 사람이 시킬 때만 이동.
+- **검증 결과**:
+  - `tests/test_gaze_robot.py` `21 passed` — 실제 `TaskExecutorNode`에 가짜 팔을 끼워 이동·정지(출발 직전 정지 포함)·거절·종료 신호·전체 창 흐름 확인. `tests/test_gaze_package.py` `14 passed`.
+  - 기존 프로그램과 비교: 팔 위치, 방향 고르기 `401/401`, 자세 사이의 길, 위치 맞추기 판정 `558/558` 일치.
+  - 미검증: 실제 로봇, 실제 사람. 외력 정지는 실행기 설정(`20 N`)을 따르므로 기존 프로그램(`15 N`)보다 둔함.
+  - 한계: 이동 중 작업 실행기 프로세스가 죽거나 `gaze_node`가 강제 종료(`SIGKILL`)되면 소프트웨어로 멈출 수 없음. 비상정지 필요.
+- **아직 옮기지 않은 것**: 음성 대화, 스캔·웹캠 위치 보정 도구, 정확도 검사.
+- **5대 항목 점검 결과**:
+  1. **계층 분리**: 통과 — 계획·순서는 ROS 비의존(시험으로 검사).
+  2. **프로세스·제어권 경계**: 통과 — 로봇을 움직이는 것은 `cobot2_control`뿐. `cobot2_hmi`처럼 요청만 보냄. `subprocess`는 알림음 재생(`beep.py`)에만 사용.
+  3. **표준 인터페이스 계약**: 통과 — 새 메시지 없음.
+  4. **패키지·디렉터리 구조**: 통과 — `src/cobot2_gaze/`, `config/`.
+  5. **신규 기술 부채 (`Zero-New-Debt`)**: `0`건.
+
+### 시선 대화: 말로 물건 확인하고 시키기 (`2026-12-30`)
+- **구현 내용**:
+  - `voice_gateway_node`에 `gaze_dialog`(기본 꺼짐)를 추가. 순수 Python: `gaze_words.py`(말), `gaze_dialog.py`(대화 순서), `dialog_listener.py`(호출어·말소리 판정·짧은 말·녹음), `speaker.py`(안내 음성), `make_speech.py`(안내 음성 만들기).
+  - `gaze_node`에 `voice`(기본 꺼짐)를 추가: `voice_link.py`. 말로 한 요청은 키보드와 같은 길(`LookFlow`, `Question`)을 지남.
+  - 새 메시지 `GazeRequest.msg`, `GazeStatus.msg`. 명령 해석은 `voice_parser.py`를 그대로 쓰고, STT는 `voice_audio.py`의 것을 씀.
+- **안전 규칙**: 확정하고 로봇이 돌아온 뒤에만 명령 발행. 정지 요청은 화면과 상관없이 받는 즉시 처리하고 앞의 요청·명령을 모두 버림. 멈춘 뒤에는 "대기 자세로"만, 길이 위험할 때는 키보드만 받음. 오래된 요청은 버림.
+- **검증 결과**:
+  - `tests/test_voice_dialog.py` `81 passed` — 실제 `VoiceGatewayNode`·`GazeNode`·`TaskExecutorNode`(가짜 팔)를 이어 확정 뒤 발행 순서, 이동 중 정지, 다시 부르기, 취소를 확인.
+  - 만든 목소리를 실제 호출어·VAD·Vosk 모델에 넣어 확인: 관계없는 말 6개에서 로봇 요청 `0`건.
+  - 미검증: 실제 마이크로 하는 전체 대화, 실제 로봇, 실제 Whisper 호출.
+- **알게 된 문제 (`voice_parser.py`, 고치지 않음)**: "멈춰줘", "이거 안 옮겨줘"의 "줘"를 `HANDOVER`로, "두 번째"의 "두"를 `PLACE_AT`으로 해석함. 시선 대화는 `gaze_words.commands()`로 먼저 거르지만, `gaze_dialog`를 끈 마이크·CLI 경로에는 그대로 남아 있음.
+- **아직 옮기지 않은 것**: 음성 창(PyQt 화면), 스캔·웹캠 위치 보정 도구, 정확도 검사.
+- **5대 항목 점검 결과**:
+  1. **계층 분리**: 통과 — 새 순수 모듈의 ROS·GUI 비의존을 시험으로 검사.
+  2. **프로세스·제어권 경계**: 통과 — 음성 노드는 로봇을 움직이지 않고 요청만 보냄. `subprocess` `0`건.
+  3. **표준 인터페이스 계약**: 통과 — 새 메시지 2개를 `docs/interface_contract.md`에 등록, JSON 토픽 `0`건. **메시지 추가는 팀 합의 필요.**
+  4. **패키지·디렉터리 구조**: 통과 — `src/cobot2_orchestrator/`, `src/cobot2_gaze/`. 모델·소리 파일 미포함.
+  5. **신규 기술 부채 (`Zero-New-Debt`)**: `0`건.
+
+### 캘리브레이션 창, 정확도 검사, 음성 창 (`2026-12-30`)
+- **구현 내용**:
+  - `cobot2_gaze`: `scan_node`(화면 없음, `RunScan.action`)가 테이블·벽 스캔, 웹캠 위치 보정, 전선 기억을 함. `calibration_window`(PyQt5)는 따로 도는 창이며 일을 시키고 멈추기만 함.
+  - `gaze_node`에 정확도 검사(`T`)와 손 조절 키를 추가. 학습 자료 모으기(`collect.py`), 하루 성적표(`daily_report.py`).
+  - `table_scene_node`: 카메라가 그 뒤를 보게 되면 사라진 물건을 잊고, 벽을 보는 동안에는 테이블을 재지 않음.
+  - `cobot2_hmi`의 `voice_window`: 보여 주기만 하는 음성 창. `voice_gateway_node`는 `VoiceStatus.msg`, `VoiceSentence.msg`로 알림.
+- **안전 규칙**: 움직이기 전에 전체 길을 검사하고 이동마다 다시 검사. 취소, 창이 사라짐, 종료 신호, 남이 팔을 움직임이면 그 자리에 멈추고 스스로 다시 움직이지 않음.
+- **검증 결과** (실제 `TaskExecutorNode`에 가짜 팔):
+  - `tests/test_gaze_scan.py` `35 passed`, `tests/test_gaze_calibration_window.py` `8 passed`, `tests/test_gaze_tools.py` `8 passed`, `tests/test_voice_window.py` `8 passed`. 앞 단계 시험(`test_gaze_package` `15`, `test_gaze_robot` `21`, `test_voice_dialog` `81`)도 통과.
+  - 기존 프로그램과 저장된 실제 스캔으로 비교: 스캔 그림 차이 `0`, 웹캠 위치 차이 `1.2 mm`·`1.8 mm`, 정확도 계산 같음.
+  - launch로 켠 창을 강제로 끝내면 `2 s` 안에 `scan_node`도 끝남.
+  - 미검증: 실제 로봇 스캔, 실제 웹캠·마이크·소리.
+- **기존 프로그램과 다른 점**: 일부 정지 뒤 자동으로 돌아오던 것을 사람이 '시작 자세로 복귀'를 누를 때만 돌아오게 함. `/dsr01/error` 알람 구독은 옮기지 않음(정지 판단은 `task_executor_node`의 상태·힘 감시에 맡김). 음성 창과 캘리브레이션 창은 한 창의 탭이 아니라 따로 뜸.
+- **옮기지 않은 것**: 음성 창의 사진 탭(저장된 사진 + CLIP 이름), 3D 지도와 rosbag 녹화 도구.
+- **5대 항목 점검 결과**:
+  1. **계층 분리**: 통과 — 새 계산 모듈의 ROS 비의존을 시험으로 검사. 창과 로봇 이동은 다른 프로세스.
+  2. **프로세스·제어권 경계**: 통과 — 이동은 `ManualMove`, 정지는 `/cobot2/emergency_stop`. `subprocess`는 알림음과, 창이 같은 패키지의 시선 화면을 켤 때만 사용(패키지 사이 셸 호출 `0`건).
+  3. **표준 인터페이스 계약**: 통과 — 새 타입 3개와 `GazeRequest.OPEN`을 `docs/interface_contract.md`에 등록, JSON 토픽 `0`건. **팀 합의 필요.**
+  4. **패키지·디렉터리 구조**: 통과 — `src/cobot2_gaze/`, `src/cobot2_hmi/`. 개인 자료·모델 미포함.
+  5. **신규 기술 부채 (`Zero-New-Debt`)**: `0`건.

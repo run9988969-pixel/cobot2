@@ -1,0 +1,13 @@
+# 사진 한 장의 물체 후보를 모두 나누기 (시선 대상 선택처럼 여러 후보를 번호로 보여 줄 때 사용)
+# - 한 점의 물체 하나만 필요하면 SegmentAtPixel.action을 사용합니다.
+# - 거르기·순위·이름은 요청자가 정합니다. 서버는 나눈 조각을 그대로 돌려줍니다.
+std_msgs/Header header
+sensor_msgs/Image rgb                 # 필수: 스냅샷 (bgr8 | rgb8)
+---
+bool success
+string error_code                     # "" | NO_FRAME | TARGET_NOT_FOUND | BACKEND_ERROR | CANCELED
+string message
+sensor_msgs/CompressedImage[] masks   # 조각마다 PNG 이진 마스크 (mono8, 255=조각), rgb와 같은 크기
+---
+string stage                          # ENCODING | SEGMENTING
+float32 elapsed_s

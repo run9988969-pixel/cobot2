@@ -1,0 +1,323 @@
+"""시선 대화: 말로 바라본 물건을 확인하고, 확인이 끝난 뒤에만 시킨 일을 넘긴다. ROS와 마이크를 모르는 순수 Python이다.
+
+"헬로 로키"        꺼져 있는 시선 화면 켜 달라고 하기
+"로키"             바라본 곳을 로봇 카메라로 다시 보고 "이 물체가 맞나요?" 하고 묻기
+"맞아"             그 물건으로 정하고, 미리 말한 명령이 있으면 넘기기. 없으면 무엇을 할지 묻기
+"왼쪽", "3번"      다른 물건으로 바꾸고 다시 묻기
+"대기 자세"        로봇을 대기 자세로 돌려보내기
+"취소", "멈춰"     그만두기, 카메라를 보내는 로봇 멈추기 (비상정지를 대신하지 않는다)
+
+길 가까이에 물건이 보일 때는 말로 답할 수 없고 키보드로만 답한다. 멈춘 뒤에는 "대기 자세로"만 받는다.
+"""
+
+from __future__ import annotations
+
+import logging
+import queue
+import threading
+import time
+
+from . import gaze_words as words
+
+log = logging.getLogger("cobot2.voice.gaze")
+
+GAZE_ALIVE_SECONDS = 3.0        # 상태가 이만큼 안 오면 꺼진 것으로 본다
+GAZE_COMMAND_SECONDS = 90.0     # "로키, 이거 옮겨줘"의 명령을 확인이 끝날 때까지 기억하는 시간
+GAZE_HELD_SECONDS = 25.0        # "무엇을 할까요?" 하고 물은 뒤 답을 기다리는 시간. 오케스트레이터는 고른 물건을 30초 동안 쓴다
+OFF_SECONDS = 20.0              # 꺼져 있다는 안내를 되풀이하지 않는 시간
+STOP_FRAMES = 3                 # "멈춰" 만 이만큼 이어서 들리면 멈춘다. 다른 말이 잠깐 그렇게 들리는 것을 거른다
+ASK = "이 물체가 맞나요?"
+SAY = {
+    "start": "시선 프로그램을 켭니다. 비상정지를 손에 들어 주세요.",
+    "closed": "시선 프로그램이 꺼져 있습니다.",
+    "ready": "준비됐습니다. 물건을 보고 로키라고 불러 주세요.",
+    "look": "네, 볼게요.",
+    "none": "물체를 찾지 못했습니다. 다시 보려면 로키라고 불러 주세요.",
+    "sam": "사진에서 물체를 나누지 못했습니다. 화면의 안내를 확인해 주세요.",
+    "other": "왼쪽, 오른쪽, 위, 아래나 번호를 말해 주세요.",
+    "again": "다시 말해 주세요.",
+    "way": "그쪽에는 다른 물체가 없습니다.",
+    "number": "그 번호는 없습니다.",
+    "cut": "물체가 화면 끝에서 잘렸습니다. 카메라를 옮겨 다시 찍을까요?",
+    "keyboard": "화면을 확인하고 키보드로 답해 주세요.",
+    "stopped": "멈췄습니다. 주변을 확인하고, 대기 자세로 라고 말해 주세요.",
+    "what": "골랐습니다. 무엇을 할까요?",
+    "sent": "명령을 보냈습니다.",
+    "off": "팀 로봇 작업 프로그램이 꺼져 있어 보내지 못했습니다.",
+    "cut_end": "물체가 잘려 있어 고를 수 없습니다. 다른 물체를 말해 주세요.",
+    "cancelled": "취소했습니다.",
+    "home": "대기 자세로 갑니다.",
+    "home_end": "대기 자세로 돌아왔습니다.",
+    "busy": "로봇이 움직이는 중입니다.",
+    "no_camera": "로봇 카메라 사진이 오지 않습니다. 카메라를 다시 켜 주세요.",
+    "refused": "보러 가지 못했습니다. 화면을 확인해 주세요.",
+}
+
+
+class GazeDialog:
+    def __init__(self, request, say, send_team, wake, clock=time.time, launch=None):
+        """request(동작, number, direction, heard): 시선 프로그램에 보내기. say(문장): 말하기.
+        send_team(문장): 로봇 작업에 넘기고 받는 곳이 있었는지 돌려받기. wake(): 호출어 없이 이어서 듣기
+        launch(): 시선 화면을 켜 달라고 부탁하고 들어 줄 프로그램이 있는지 돌려받기"""
+        self.request, self.say, self.send_team = request, say, send_team
+        self.wake, self.clock, self.launch = wake, clock, launch
+        self.lock = threading.RLock()
+        self.status, self.seen = None, 0.0
+        self.pending, self.pending_at = "", 0.0       # 확인이 끝나면 보낼 명령
+        self.what_until = 0.0                         # "무엇을 할까요?" 하고 물은 뒤 답을 기다리는 때
+        self.result_id, self.mine = None, False       # mine: 말로 시작한 확인인지
+        self.asked, self.greeted, self.told_off = None, False, -OFF_SECONDS
+        self.stops = 0                                # "멈춰" 가 이어서 들린 횟수
+        self.redo_at, self.puzzled = None, False      # 물체를 바꾸라고 한 뒤 다시 물을 때, "다시 말해 주세요" 를 했는지
+        self.events = queue.Queue()
+
+    def start(self):
+        threading.Thread(target=self._run, name="gaze_dialog", daemon=True).start()
+
+    def _run(self):
+        while True:
+            job = self.events.get()
+            try:
+                job()
+            except Exception as error:
+                log.exception("시선 대화 처리 실패: %s", error)
+
+    def run_waiting(self):
+        """기다리는 일을 지금 모두 하기 (시험용)"""
+        while not self.events.empty():
+            self.events.get()()
+
+    @property
+    def active(self):
+        return self.status is not None and self.clock() - self.seen < GAZE_ALIVE_SECONDS
+
+    @property
+    def stage(self):
+        return self.status["stage"] if self.active else "off"
+
+    # 시선 프로그램에서 온 상태
+    def on_status(self, status):
+        self.events.put(lambda: self._status(status))
+
+    def _status(self, new):
+        with self.lock:
+            fresh = not self.active
+            old = {} if fresh else self.status
+            self.status, self.seen = new, self.clock()
+            if fresh:
+                self.result_id, self.greeted, self.asked = new["result_id"], False, None
+                self._forget()
+            if new["result_id"] != self.result_id:
+                self.result_id = new["result_id"]
+                self._result(new["result"])
+            stage = new["stage"]
+            if stage == "idle" and not self.greeted:
+                self.greeted = True
+                self.say(SAY["ready"])
+            if stage != old.get("stage"):
+                self.asked = None
+                if stage == "stopped" or stage in ("cut", "keyboard") and self.mine:
+                    self.say(SAY[stage])
+                    self.wake()
+            if stage == "ask" and self.mine:
+                self._ask(new)
+
+    def _ask(self, new):
+        about = (new["number"], new["count"], new["problem"])
+        redo = self.redo_at is not None and self.clock() > self.redo_at
+        if about == self.asked and not redo:
+            return
+        before, self.asked, self.redo_at, self.puzzled = self.asked, about, None, False
+        if not new["count"]:
+            log.info("고를 물체가 없음: %s", new["note"] or "이유 없음")
+            self.say(SAY["sam" if new["problem"] == "segment_failed" else "none"])
+        elif before and new["problem"] in ("no_number", "no_neighbor", "cut"):      # 바꾸거나 정하지 못함
+            self.say(SAY[{"no_number": "number", "no_neighbor": "way", "cut": "cut_end"}[new["problem"]]])
+        elif new["number"]:
+            self.say(f"{new['number']}번, {ASK}" if new["count"] > 1 else ASK)
+        self.wake()
+
+    def _result(self, result):
+        mine, self.mine = self.mine, False
+        if result == "confirmed" and self.pending and self.clock() - self.pending_at < GAZE_COMMAND_SECONDS:
+            command = self.pending
+            self._forget()
+            self._send(command)
+        elif result == "confirmed" and mine:
+            self._forget()
+            self.what_until = self.clock() + GAZE_HELD_SECONDS
+            self.say(SAY["what"])
+            self.wake()
+        else:
+            self._forget()
+            if mine:
+                self.say(SAY[{"cancelled": "cancelled", "no_camera": "no_camera", "home": "home_end"}.get(result, "refused")])
+
+    def _send(self, command):
+        self.what_until = 0.0
+        good = self.send_team(command)
+        log.info("확인한 물건에 시킴: %s (%s)", command, "넘김" if good else "받는 곳이 없음")
+        self.say(SAY["sent" if good else "off"])
+
+    def _forget(self):
+        self.pending, self.what_until = "", 0.0
+
+    def _keep(self, command):
+        self.pending, self.pending_at = command, self.clock()
+        log.info("확인이 끝나면 보낼 명령: %s", command)
+
+    # 사람의 말
+    def hello(self):
+        """호출어 "헬로 로키". 시선 화면은 캘리브레이션 창이 켠다. 로봇을 움직일지는 그 창이 사람에게 묻는다."""
+        if self.active:
+            return
+        with self.lock:
+            if self.clock() - self.told_off < OFF_SECONDS:
+                return
+            self.told_off = self.clock()
+        self.say(SAY["start" if self.launch is not None and self.launch() else "closed"])
+
+    def called(self, text):
+        """지금 "로키" 나 "대기 자세" 를 받을 수 있고, 말이 그것으로 시작하는지"""
+        return self.stage in ("idle", "ask", "stopped") and (words.split_look(text)[0] or text.startswith("대기") or words.is_home(text))
+
+    def urgent(self, text, free=""):
+        """말하는 도중의 글자에서 멈추라는 말을 찾으면 바로 보낸다."""
+        sure = words.sure_stop(text, free) if self.stage == "moving" else ""
+        self.stops = self.stops + 1 if sure else 0
+        if sure == "both" or self.stops >= STOP_FRAMES:
+            log.info("멈추라는 말로 들음: %s (모든 말: %s)", text, free)
+            self.stops = 0
+            self._stop()
+            return True
+        return False
+
+    def _stop(self):
+        with self.lock:
+            self._forget()
+        log.warning("말로 로봇 정지를 요청함")
+        self.request("STOP")
+
+    def quick(self, text, heard, free=None):
+        """이 컴퓨터 안에서 알아들은 짧은 말. 처리했으면 True 이고, 그 소리는 밖으로 보내지 않는다.
+
+        free: 같은 소리를 실시간 글자(Vosk)가 들은 것. 둘이 다르면 처리하지 않고 Whisper 에 맡긴다."""
+        text = text.strip()
+        if not self.active or not words.sure(text, text if free is None else free):
+            return False
+        stage = self.stage
+        if words.is_hello(text):
+            self.events.put(lambda: self.say(SAY["ready"]) if self.stage == "idle" else None)
+            return True
+        if words.is_stop(text):                       # 말하는 도중에 urgent 가 이미 살펴봤다
+            return False
+        if words.is_home(text):
+            return self._home(heard)
+        look, rest = words.split_look(text)
+        if look and not rest:
+            return self._look(heard)
+        if stage in ("ask", "cut"):
+            kind, value = words.find_answer(text)
+            return self._answer(kind, value, heard) if kind else False
+        return stage == "masking" and words.find_answer(text)[0] == "cancel" and self._answer("cancel", None, heard)
+
+    def sentence(self, text, heard, quick_text=""):
+        """Whisper 가 알아들은 문장. 시선 대화에서 처리했으면 True"""
+        if not self.active:
+            if words.is_hello(text):
+                self.hello()
+                return True
+            return False
+        stage = self.stage
+        if words.is_hello(text):
+            return True
+        if stage == "moving" and words.is_stop(text):
+            self._stop()
+            return True
+        command = words.team_command(text)
+        look, rest = words.split_look(text)
+        if words.is_home(rest):                       # "대기 자세로 돌아가", "로키, 대기 자세로"
+            return self._home(heard)
+        if look:
+            if rest and not command and stage != "ask":
+                log.info("로키 다음 말을 알아듣지 못함: %s", rest)
+            return self._look(heard, command)
+        if stage in ("ask", "cut"):
+            both = words.find_answer(quick_text, True)[0] == "yes"        # "네" 는 두 방법 모두 그렇게 들었을 때만
+            kind, value = words.find_answer(text, both)
+            if command:
+                self._keep(command)
+            if kind:
+                return self._answer(kind, value, heard)
+            if command:
+                self.events.put(self._ask_again)
+            elif not self.puzzled:                    # 잡음에 자꾸 대답하지 않게 물음마다 한 번만
+                self.puzzled = True
+                self.say(SAY["again"])
+            return True
+        if command and stage in ("moving", "masking", "keyboard", "stopped"):
+            self._keep(command)                       # 확인이 끝난 다음에 보낸다
+            return True
+        if command and stage == "idle" and self.clock() < self.what_until:
+            self.events.put(lambda: self._send(command))
+            return True
+        return stage in ("moving", "masking", "keyboard", "stopped")
+
+    def _ask_again(self):
+        with self.lock:
+            if self.stage in ("ask", "cut"):
+                number = self.status["number"]
+                self.say(SAY["cut"] if self.stage == "cut" else f"{number}번, {ASK}" if number and self.status["count"] > 1
+                         else ASK if number else SAY["none"])
+                self.wake()
+
+    def _home(self, heard):
+        if self.stage == "keyboard":
+            self.say(SAY["keyboard"])
+        elif self.stage not in ("idle", "masking", "ask", "cut", "stopped"):
+            self.say(SAY["busy"])
+        else:
+            with self.lock:
+                self._forget()
+                self.mine = True
+            self.request("HOME", heard=heard)
+            self.say(SAY["home"])
+        return True
+
+    def _look(self, heard, command=""):
+        if self.stage not in ("idle", "ask"):
+            log.info("지금은 보러 갈 수 없음 (%s)", self.stage)
+            return True
+        with self.lock:
+            self._forget()
+            if command:
+                self._keep(command)
+            self.mine, self.asked, self.redo_at = True, None, None
+        self.request("LOOK", heard=heard)
+        self.say(SAY["look"])
+        self.wake()
+        return True
+
+    def _answer(self, kind, value, heard):
+        stage = self.stage
+        self.mine = True
+        if stage == "cut":
+            action = {"yes": "YES", "no": "KEEP", "cancel": "CANCEL"}.get(kind)
+            if action:
+                self.request(action, heard=heard)
+            return True
+        if kind == "no":
+            self.say(SAY["other"])
+            self.wake()
+        elif kind == "number" or kind == "yes" and value not in (None, self.status["number"]):
+            self.redo_at = self.clock() + 0.4
+            self.request("NUMBER", number=value, heard=heard)
+        elif kind == "way":
+            self.redo_at = self.clock() + 0.4
+            self.request("DIRECTION", direction=value, heard=heard)
+        else:
+            if kind == "cancel":
+                with self.lock:
+                    self._forget()
+            self.request("YES" if kind == "yes" else "CANCEL", heard=heard)
+        return True
