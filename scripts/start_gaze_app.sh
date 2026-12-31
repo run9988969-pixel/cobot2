@@ -1,7 +1,10 @@
 #!/usr/bin/env bash
-# 아이트래킹 앱을 켠다. 이 PC에 작업 실행기가 없으면 먼저 따로 된 터미널에서 켠다.
+# 아이트래킹 앱(시선과 음성)을 켠다. 이 PC에 작업 실행기가 없으면 먼저 따로 된 터미널에서 켠다.
 #
-#   scripts/start_gaze_app.sh <시선 자료 폴더> <시선 모델이 있는 파이썬> [unicast|local] [도메인 번호]
+#   scripts/start_gaze_app.sh [시선 자료 폴더] [시선 모델이 있는 파이썬] [unicast|local] [도메인 번호]
+#
+# 생략한 것은 이 PC의 설정 파일 ~/.config/cobot2/gaze_app.env에서 읽는다. 견본: config/gaze_app.env.example
+# 설정 파일에 호출어 모델이 있으면 음성도 함께 켠다. 음성 노드가 이미 있으면 새로 켜지 않는다(둘이면 같은 말이 두 번 나간다).
 #
 # 기본은 unicast 4: 여러 PC가 로봇을 함께 쓰는 설정이다. local로 켠 로봇은 다른 PC에서 보이지 않는다.
 # 작업 실행기를 켜는 것만으로는 로봇이 움직이지 않는다. 앱을 꺼도 작업 실행기는 남아서 로봇을 멈출 수 있다.
@@ -18,7 +21,11 @@ if [[ "$1" == "--executor" ]]; then             # 새 터미널 안에서
   exit
 fi
 
-DATA="$1" PYTHON="$2" MODE="${3:-unicast}" DOMAIN="${4:-4}"
+GAZE_DATA="" GAZE_PYTHON="" WAKE_WORD_MODEL="" LIVE_TEXT_MODEL="" SPEECH_DIR="" MIC_DEVICE="" MIC_NEAR_PEAK="" OPENAI_KEY_FILE=""
+SETTINGS="${COBOT2_GAZE_APP_ENV:-$HOME/.config/cobot2/gaze_app.env}"
+# shellcheck disable=SC1090
+[[ -f "$SETTINGS" ]] && source "$SETTINGS"
+DATA="${1:-$GAZE_DATA}" PYTHON="${2:-$GAZE_PYTHON}" MODE="${3:-unicast}" DOMAIN="${4:-4}"
 if [[ ! -d "$DATA" || ! -x "$PYTHON" || ! "$MODE" =~ ^(local|unicast)$ || ! "$DOMAIN" =~ ^[0-9]+$ ]]; then
   sed -n '4p' "${BASH_SOURCE[0]}" >&2
   exit 2
@@ -104,4 +111,32 @@ else
   fi
 fi
 
-exec ros2 launch cobot2_gaze app.launch.py "data_dir:=$DATA" "python:=$PYTHON"
+voice=()
+if [[ -n "$WAKE_WORD_MODEL" ]]; then
+  missing=""
+  for f in "$WAKE_WORD_MODEL" ${LIVE_TEXT_MODEL:+"$LIVE_TEXT_MODEL"} ${SPEECH_DIR:+"$SPEECH_DIR"}; do
+    [[ -e "$f" ]] || missing+=$'\n'"  - $f"
+  done
+  if grep -q '/voice_gateway_node$' <<<"$list"; then
+    echo "음성 노드가 이미 켜져 있어 그것을 씁니다."
+  elif pgrep -u "$UID" -f 'voice_processing/voice_app' >/dev/null; then
+    tell "예전 음성 프로그램이 켜져 있어 음성은 새로 켜지 않았습니다. 앱은 엽니다.
+
+음성을 쓰려면 예전 음성 프로그램과 앱을 끄고 다시 켜세요."
+  elif [[ -n "$missing" ]]; then
+    tell "음성에 필요한 파일이 없어 음성은 켜지 않았습니다. 앱은 엽니다.
+$missing
+
+설정 파일: $SETTINGS"
+  else
+    if [[ -z "${OPENAI_API_KEY:-}" && -f "$OPENAI_KEY_FILE" ]]; then     # 키만 꺼낸다. 화면에는 쓰지 않는다
+      # shellcheck disable=SC1090
+      OPENAI_API_KEY="$(source "$OPENAI_KEY_FILE" >/dev/null 2>&1; printf %s "${OPENAI_API_KEY:-}")"
+    fi
+    [[ -n "${OPENAI_API_KEY:-}" ]] && export OPENAI_API_KEY || tell "OPENAI_API_KEY가 없어 마이크로 말한 것을 알아듣지 못합니다. 앱과 음성 노드는 켭니다."
+    voice=(voice:=true "wake_word_model:=$WAKE_WORD_MODEL" ${LIVE_TEXT_MODEL:+"live_text_model:=$LIVE_TEXT_MODEL"} ${SPEECH_DIR:+"speech_dir:=$SPEECH_DIR"}
+           ${MIC_DEVICE:+"mic_device:=$MIC_DEVICE"} ${MIC_NEAR_PEAK:+"mic_near_peak:=$MIC_NEAR_PEAK"})     # launch는 빈 값을 받지 않는다
+  fi
+fi
+
+exec ros2 launch cobot2_gaze app.launch.py "data_dir:=$DATA" "python:=$PYTHON" "${voice[@]}"

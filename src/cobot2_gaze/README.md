@@ -93,7 +93,7 @@ python3 -m cobot2_gaze.daily_report --data-dir <시선 자료 폴더>     # 오�
 ```
 
 ### 말로 하기
-앱의 시선 화면은 말도 듣습니다. 다른 터미널에서 음성 노드를 켭니다. '로봇 움직임'을 골랐으면 **말로 실제 로봇이 움직입니다.**
+앱의 시선 화면은 말도 듣습니다. `scripts/start_gaze_app.sh`는 설정 파일(`config/gaze_app.env.example`)에 음성이 있으면 음성 노드도 켜고, 앱 아래에 말한 문장을 보여 줍니다. 따로 켤 때는 아래 줄을 씁니다. '로봇 움직임'을 골랐으면 **말로 실제 로봇이 움직입니다.**
 
 ```bash
 ros2 launch cobot2_orchestrator voice_dialog.launch.py wake_word_model:=<호출어.tflite> live_text_model:=<Vosk 한국어 모델 폴더> speech_dir:=<안내 음성 폴더>

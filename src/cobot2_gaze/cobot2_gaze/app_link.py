@@ -2,19 +2,22 @@
 
 from __future__ import annotations
 
-from cobot2_msgs.msg import GazeInput, GazeView, SceneState, VoiceStatus
+from cobot2_msgs.msg import GazeInput, GazeView, SceneState, VoiceSentence, VoiceStatus
 from PyQt5 import QtCore
 from sensor_msgs.msg import CompressedImage
+from std_srvs.srv import SetBool, Trigger
 
 from .scan_link import ScanLink
 from .screen import INPUT, PICTURE, VIEW
 from .table_scene_node import SCENE, VIEW as TABLE
 
-VOICE = "/cobot2/voice_status"
+VOICE, SENTENCE, LISTEN = "/cobot2/voice_status", "/cobot2/voice_sentence", "/cobot2/voice_listen"
+HALT = "/cobot2/emergency_stop"
 
 
 class AppLink(ScanLink):
-    view, scene, voice = QtCore.pyqtSignal(object), QtCore.pyqtSignal(object), QtCore.pyqtSignal(str)
+    view, scene, voice, sentence = (QtCore.pyqtSignal(object) for _ in range(4))
+    voice_said = QtCore.pyqtSignal(str)
     table, picture = QtCore.pyqtSignal(bytes), QtCore.pyqtSignal(str, bytes)      # picture: (이름, JPEG)
 
     def __init__(self, **kwargs):
@@ -25,9 +28,35 @@ class AppLink(ScanLink):
         n.create_subscription(CompressedImage, PICTURE, lambda m: self.picture.emit(m.header.frame_id, bytes(m.data)), 2)
         n.create_subscription(SceneState, SCENE, lambda m: self.scene.emit(m), 1)
         n.create_subscription(CompressedImage, TABLE, lambda m: self.table.emit(bytes(m.data)), 1)
-        n.create_subscription(VoiceStatus, VOICE, lambda m: self.voice.emit(m.state), 1)
+        n.create_subscription(VoiceStatus, VOICE, lambda m: self.voice.emit(m), 1)
+        n.create_subscription(VoiceSentence, SENTENCE, lambda m: self.sentence.emit(m), 30)
+        self.voice_dir = n.declare_parameter("voice_dir", "").value
+        self.listener, self.halter = n.create_client(SetBool, LISTEN), n.create_client(Trigger, HALT)
 
     def tell(self, kind, **more):
         m = GazeInput(kind=kind, **more)
         m.header.stamp = self.node.get_clock().now().to_msg()
         self.inputs.publish(m)
+
+    def listen(self, on):
+        """음성 노드에 말하기(True)나 멈추기(False)를 부탁한다."""
+        self._ask(self.listener, SetBool.Request(data=on), "음성", "음성 노드가 꺼져 있습니다", quiet=True)
+
+    def halt(self):
+        """작업 실행기에 로봇 정지를 부탁한다. 시선으로 움직이든 물건을 집는 중이든 멈춘다."""
+        self._ask(self.halter, Trigger.Request(), "로봇 정지", "작업 실행기가 꺼져 있습니다. 비상정지 버튼을 누르세요!")
+
+    def _ask(self, client, request, name, off, quiet=False):
+        """quiet: 잘 되었으면 말하지 않는다."""
+        if not client.service_is_ready():
+            self.voice_said.emit(f"{name}: {off}")
+            return
+
+        def done(future):
+            try:
+                r = future.result()
+                if not (quiet and r.success):
+                    self.voice_said.emit(f"{name}: {r.message or ('요청함' if r.success else '받지 않았습니다')}")
+            except Exception as e:                          # 부탁하는 사이에 꺼졌다
+                self.voice_said.emit(f"{name}: 대답이 없습니다 ({type(e).__name__})")
+        client.call_async(request).add_done_callback(done)

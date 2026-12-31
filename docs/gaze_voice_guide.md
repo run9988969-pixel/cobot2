@@ -71,11 +71,26 @@ source scripts/ros_env.sh unicast 4
 ros2 run cobot2_perception segment_action_server_node --ros-args -p backend:=sam2 -p model_path:=<sam2.1_b.pt 경로>
 ```
 
-## 4. 아이트래킹 앱
+## 4. 아이트래킹 앱 (시선 + 음성)
+
+처음 한 번만 이 PC의 설정 파일을 만들고, 시선 자료와 음성 모델의 위치를 적습니다.
 
 ```bash
-scripts/start_gaze_app.sh <시선 자료 폴더> <가상환경>/bin/python unicast 4     # 다른 PC와 함께 쓰지 않을 때만 local
+mkdir -p ~/.config/cobot2 && cp -n config/gaze_app.env.example ~/.config/cobot2/gaze_app.env
 ```
+
+그다음부터는 명령 하나로 시선과 음성이 함께 켜지고, 한 창에 나옵니다.
+
+```bash
+scripts/start_gaze_app.sh
+```
+
+위치나 통신 설정을 바로 줄 수도 있습니다: `scripts/start_gaze_app.sh <시선 자료 폴더> <가상환경>/bin/python unicast 4` (다른 PC와 함께 쓰지 않을 때만 `local`)
+
+- 화면 위쪽은 시선, 아래쪽은 음성입니다. 아래 칸에 듣는 상태, 말한 문장, 알아들은 명령이 나오고 '말하기/멈추기', '지난 말', '로봇 정지'를 쓸 수 있습니다.
+- 앱을 닫으면 음성도 꺼집니다. 작업 실행기는 남습니다.
+- 로봇 브링업, 카메라, SAM 2(3번)는 따로 켭니다.
+- 음성 노드가 이미 켜져 있으면 그것을 쓰고, 예전 음성 프로그램이 켜져 있으면 음성을 켜지 않고 알려 줍니다.
 
 작업 실행기가 꺼져 있으면 따로 된 터미널에서 켠 뒤 앱을 엽니다. 통신 설정이 다르거나 시뮬레이션이 섞여 있으면 켜지 않고 이유를 알려 줍니다.
 
@@ -102,9 +117,11 @@ scripts/start_gaze_app.sh <시선 자료 폴더> <가상환경>/bin/python unica
 
 멈춘 뒤 로봇은 스스로 돌아오지 않습니다. 주변을 확인하고 '시작 자세로 복귀'를 누르거나 "대기 자세로"라고 말합니다.
 
-## 5. 음성 더하기
+## 5. 음성 쓰기
 
-시선이 잘 되는 것을 확인한 뒤 켭니다. `OPENAI_API_KEY`가 설정된 터미널이어야 합니다. 없으면 음성 창에 "마이크 안 씀"이 나옵니다.
+4번의 설정 파일에 `WAKE_WORD_MODEL`이 있으면 앱과 함께 켜집니다. API 키는 `OPENAI_KEY_FILE`에 적은 파일에서 읽습니다. 키가 없으면 "마이크 안 씀"이 나옵니다.
+
+음성만 따로 켤 때:
 
 ```bash
 source scripts/ros_env.sh unicast 4
@@ -124,8 +141,8 @@ ros2 launch cobot2_orchestrator voice_dialog.launch.py window:=true \
 | "취소" / "멈춰" | 그만두기 / 카메라를 보내는 로봇 멈추기 |
 
 - 듣는 상태에서 말한 문장은 글자로 바꾸려고 **OpenAI로 전송됩니다.** 주변 사람의 말도 들어갈 수 있으니 미리 알리세요.
-- 음성 창을 닫아도 음성 노드는 계속 듣습니다. 끝내려면 그 터미널에서 `Ctrl+C`를 누릅니다.
-- 주변 소리에 반응하면 `mic_near_peak:=6000`처럼 높이고, 내 말을 못 들으면 낮춥니다(기본 4500).
+- 음성만 따로 켰으면 음성 창을 닫아도 계속 듣습니다. 끝내려면 그 터미널에서 `Ctrl+C`를 누릅니다.
+- 주변 소리에 반응하면 설정 파일의 `MIC_NEAR_PEAK`(따로 켤 때는 `mic_near_peak:=`)를 6000처럼 높이고, 내 말을 못 들으면 낮춥니다(기본 4500).
 
 ## 6. 집기까지 연결
 
@@ -143,7 +160,7 @@ ros2 launch cobot2_orchestrator orchestrator_stage_a.launch.py use_voice_gateway
 
 - 물건 하나만 놓고 시작하고, 내려놓을 자리를 비워 둡니다.
 - 물건이 손목 카메라 화면 안에 있어야 폭과 방향을 잽니다.
-- 집는 중에 멈추려면 음성 창의 '로봇 정지'나 비상정지를 누릅니다. **"멈춰줘"라고 말하지 마세요.** 지금은 건네주기로 알아듣습니다.
+- 집는 중에 멈추려면 앱 아래 음성 칸의 '로봇 정지'나 비상정지를 누릅니다. **"멈춰줘"라고 말하지 마세요.** 지금은 건네주기로 알아듣습니다.
 
 ## 알려진 문제
 

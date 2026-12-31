@@ -1,4 +1,4 @@
-"""아이트래킹 앱: 작업 공간 그림 위의 시선 화면과, 설정 안의 캘리브레이션 창.
+"""아이트래킹 앱: 작업 공간 그림 위의 시선 화면과, 설정 안의 캘리브레이션 창, 아래의 음성 칸.
 
 그리고 키를 전할 뿐이다. 시선 계산과 질문은 `gaze_node`, 학습 자료는 `collect_node`, 스캔은 `scan_node`가 하고 로봇은 작업 실행기만 움직인다.
 "로봇 정지"는 비상정지를 대신하지 않는다. 앱이 사라지면 두 노드가 스스로 로봇을 멈춘다.
@@ -26,6 +26,7 @@ from .fine_picture import source
 from .gaze_geometry import to_objects
 from .json_files import read_json, save_json
 from .scene_view import CARD, CYAN, EDGE, H, INK, Picture, Scene, SOFT, W
+from .voice_bar import VoiceBar
 
 NAME = "아이트래킹"
 TABLE_BOX = (-40, 930, -320, 330)       # workspace.json이 없을 때의 테이블
@@ -93,7 +94,14 @@ class App(QtWidgets.QMainWindow):
         self.setWindowTitle(NAME)
         self.setStyleSheet(DARK)
         self.pages = QtWidgets.QStackedWidget()
-        self.setCentralWidget(self.pages)
+        self.voice = VoiceBar(link.voice_dir, lambda: not link.running(("voice_window",)))
+        whole = self.dark()
+        lay = QtWidgets.QVBoxLayout(whole)
+        lay.setContentsMargins(0, 0, 0, 0)
+        lay.setSpacing(0)
+        lay.addWidget(self.pages, 1)
+        lay.addWidget(self.voice)
+        self.setCentralWidget(whole)
         self.scene = Scene()
         self.pages.addWidget(self.scene)
         self.pages.addWidget(self.build_ask())
@@ -114,6 +122,10 @@ class App(QtWidgets.QMainWindow):
         link.table.connect(self.on_table)
         link.picture.connect(self.on_picture)
         link.voice.connect(self.on_voice)
+        link.sentence.connect(self.voice.on_sentence)
+        link.voice_said.connect(self.voice.said)
+        self.voice.listen.connect(link.listen)
+        self.voice.halt.connect(link.halt)
         self.alive = QtCore.QTimer(self, interval=200, timeout=lambda: self.gaze_on() and link.tell(GazeInput.ALIVE))
         self.alive.start()
         QtWidgets.QApplication.instance().installEventFilter(self)
@@ -347,8 +359,9 @@ class App(QtWidgets.QMainWindow):
         if a is not None and a.ndim == 3 and a.shape[2] == 4:
             self.scene.show_table(a)
 
-    def on_voice(self, state):
-        self.scene.voice = state, time.monotonic()
+    def on_voice(self, m):
+        self.scene.voice = m.state, time.monotonic()
+        self.voice.on_status(m)
 
     def on_picture(self, name, data):
         if not self.gaze_on() or name not in TITLES:

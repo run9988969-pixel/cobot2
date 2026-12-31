@@ -137,6 +137,18 @@ def test_stop_button_and_any_key_stop_at_once(app):
     wait(lambda: back._target_joints is None, 2.0)
 
 
+def test_stop_in_the_voice_strip(app):
+    """음성 칸의 '로봇 정지'는 시선 노드를 거치지 않고 작업 실행기를 멈춘다. 물건을 집는 중에도 쓸 수 있어야 한다."""
+    w, gaze, wait, world, back, _, _ = app
+    world["pace"] = 0.2
+    wait(lambda: len(gaze.looks) > 10 and w.link.halter.service_is_ready())
+    press(w, Qt.Key_Space)
+    wait(lambda: back._target_joints is not None)
+    w.voice.stop.click()
+    wait(lambda: back._target_joints is None, 2.0)
+    wait(lambda: "로봇 정지" in w.voice.note.text())
+
+
 def test_lost_app_stops_the_robot(app):
     w, gaze, wait, world, back, _, ended = app
     world["pace"] = 0.05
@@ -359,3 +371,60 @@ def test_pictures_without_the_robot(qt, robot, monkeypatch):  # noqa: F811
         w.close()
         qt.removeEventFilter(w)
         link.close()
+
+
+def test_voice_strip(qt, tmp_path):
+    """음성 칸: 임시 글자 → 문장 → 결과, 버튼, 음성 노드가 꺼졌을 때"""
+    from cobot2_gaze import voice_bar
+    from cobot2_msgs.msg import VoiceEvent, VoiceSentence, VoiceStatus
+    asked = []
+    w = voice_bar.VoiceBar(str(tmp_path))
+    w.listen.connect(asked.append)
+    w.resize(1280, 90)
+    w.show()
+    assert not w.talk.isEnabled() and "꺼짐" in w.badge.text()
+    w.on_status(VoiceStatus(state="waiting"))
+    w.talk.click()
+    w.on_status(VoiceStatus(state="listening", speaking=True, bars=[0.5] * 56, live_text="이거 옮"))
+    assert w.words.text() == "이거 옮" and w.talk.text() == "멈추기"
+    w.talk.click()
+    assert asked == [True, False]
+    w.on_sentence(VoiceSentence(id=1, status="writing"))
+    w.on_sentence(VoiceSentence(id=1, text="이거 옮겨줘", status="sent", receivers=1, events=[VoiceEvent(kind=VoiceEvent.KIND_COMMAND, canonical="PLACE_AT", raw_text="옮겨줘")]))
+    w.on_status(VoiceStatus(state="waiting"))
+    assert w.words.text() == "이거 옮겨줘" and "옮겨줘 전송" in w.note.text() and "이거 옮겨줘" in w.past.toPlainText()
+    wide = w.minimumSizeHint().width()
+    w.on_sentence(VoiceSentence(id=2, text="아주 긴 문장 " * 60, status="ignored"))
+    assert w.minimumSizeHint().width() == wide                              # 긴 문장이 창을 넓히지 않는다
+    assert len(voice_bar.VoiceBar(str(tmp_path)).history.load()) == 2       # 다시 켜도 남아 있다
+    w.seen -= 10
+    w.check()
+    assert "꺼짐" in w.badge.text() and not w.talk.isEnabled()
+    silent = voice_bar.VoiceBar(str(tmp_path), lambda: False)               # 음성 창이 이미 남기고 있다
+    silent.on_sentence(VoiceSentence(id=3, text="또", status="ignored"))
+    assert len(silent.history.load()) == 2
+
+
+def test_voice_reaches_the_app_on_every_page(app):
+    """실제 음성 노드(마이크 없음)의 문장이 앱에 나오고, 음성 칸은 질문 화면에서도 보인다."""
+    from cobot2_msgs.srv import SubmitUtterance
+    from cobot2_orchestrator.voice_gateway_node import VoiceGatewayNode
+    w, gaze, wait, world, _, _, _ = app
+    w.voice.writes = lambda: False
+    voice = VoiceGatewayNode()
+    world["executor"].add_node(voice)
+    try:
+        wait(lambda: w.voice.state == "off")
+        c = world["node"].create_client(SubmitUtterance, "/voice/submit_utterance")
+        wait(c.service_is_ready)
+        time.sleep(0.5)
+        c.call_async(SubmitUtterance.Request(text="그냥 하는 말", source="test"))
+        wait(lambda: w.voice.words.text() == "그냥 하는 말")
+        w.link.listen(True)                                                 # 마이크가 없으면 이유를 보여 준다
+        wait(lambda: "듣는 중이 아닙니다" in w.voice.note.text())
+        for page in (w.scene, w.ask, w.calib_page):
+            w.pages.setCurrentWidget(page)
+            assert w.voice.isVisible() and w.voice.height() < 130
+    finally:
+        world["executor"].remove_node(voice)
+        voice.destroy_node()
