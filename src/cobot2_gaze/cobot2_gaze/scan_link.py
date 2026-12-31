@@ -16,6 +16,7 @@ from sensor_msgs.msg import CompressedImage
 
 ACTION, FACE_VIEW, REQUEST = "/cobot2/run_scan", "/cobot2/scan_view/compressed", "/cobot2/gaze_request"
 OLD_S = 2.0                     # 이보다 오래된 부탁은 버린다
+SETUP = {GazeRequest.SETUP_MAP: "map", GazeRequest.SETUP_GAZE: "eyes", GazeRequest.SETUP_SKIP: "no"}
 PERIOD = 0.1                    # 로봇 카메라 화면은 1초에 10장이면 된다
 
 
@@ -24,7 +25,7 @@ class ScanLink(QtCore.QObject):
 
     feedback, ended = QtCore.pyqtSignal(object), QtCore.pyqtSignal(object)     # RunScan.Feedback, RunScan.Result (None = 받지 않음)
     camera, face, said = QtCore.pyqtSignal(bytes), QtCore.pyqtSignal(bytes), QtCore.pyqtSignal(str)
-    asked_live = QtCore.pyqtSignal()
+    asked_live, asked_setup = QtCore.pyqtSignal(), QtCore.pyqtSignal(str)      # asked_setup: map, eyes, no
 
     def __init__(self, name="gaze_app", **kwargs):
         super().__init__()
@@ -73,9 +74,13 @@ class ScanLink(QtCore.QObject):
             self.camera.emit(bytes(m.data))
 
     def _on_request(self, m):
-        """"헬로 로키": 실시간 보기를 켜 달라는 부탁. 다른 요청은 시선 화면이 받는다."""
-        if m.action == GazeRequest.OPEN and abs(time.time() - m.header.stamp.sec - m.header.stamp.nanosec / 1e9) < OLD_S:
+        """"헬로 로키"와, 먼저 설정할 것이 있는지 물은 데 대한 답. 다른 요청은 시선 화면이 받는다."""
+        if abs(time.time() - m.header.stamp.sec - m.header.stamp.nanosec / 1e9) >= OLD_S:
+            return
+        if m.action == GazeRequest.OPEN:
             self.asked_live.emit()
+        elif m.action in SETUP:
+            self.asked_setup.emit(SETUP[m.action])
 
     # -------------------------------------------------------------- 일 ---
     def send(self, job, **more):

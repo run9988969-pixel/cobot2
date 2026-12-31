@@ -190,11 +190,13 @@ def test_people_confirm_and_programs(window, monkeypatch):
     wait(lambda: not w.busy(), 10)
 
 
-def test_hello_rokey_opens_the_live_view(window, monkeypatch):
+def test_spoken_requests_for_the_app(window):
+    """앱이 받는 말: "헬로 로키"와 설정 물음의 답. 오래된 것과 시선 노드의 것은 넘기지 않는다."""
     from cobot2_msgs.msg import GazeRequest
-    w, wait, _, _, texts, _, _, _, node, _ = window
-    opened, box = [], cw.QtWidgets.QApplication
-    monkeypatch.setattr(w, "live", opened.append)
+    w, wait, _, _, _, _, _, _, node, _ = window
+    got = []
+    w.link.asked_live.connect(lambda: got.append("open"))
+    w.link.asked_setup.connect(got.append)
     pub = node.create_publisher(GazeRequest, "/cobot2/gaze_request", 10)
 
     def ask(action, age=0.0):
@@ -202,14 +204,11 @@ def test_hello_rokey_opens_the_live_view(window, monkeypatch):
         m.header.stamp.sec, m.header.stamp.nanosec = int(t), int(t % 1 * 1e9)
         pub.publish(m)
     wait(lambda: pub.get_subscription_count() == 1, 10)
-    ask(GazeRequest.LOOK), ask(GazeRequest.OPEN, age=5)
-    ask(GazeRequest.OPEN)
-    wait(lambda: opened, 10)
-    monkeypatch.setattr(box, "activeModalWidget", staticmethod(lambda: w))          # 확인 창이 떠 있는 동안에는 켜지 않는다
-    ask(GazeRequest.OPEN)
-    end = time.monotonic() + 0.5
-    wait(lambda: time.monotonic() > end)
-    assert opened == [True]                                                # 묻지 않고 로봇 움직임으로 켠다
+    ask(GazeRequest.LOOK), ask(GazeRequest.OPEN, age=5), ask(GazeRequest.SETUP_SKIP, age=5)
+    for action in (GazeRequest.OPEN, GazeRequest.SETUP_MAP, GazeRequest.SETUP_GAZE, GazeRequest.SETUP_SKIP):
+        ask(action)
+    wait(lambda: len(got) >= 4, 10)
+    assert got == ["open", "map", "eyes", "no"]
 
 
 def test_camera_panel_and_lost_node(window):

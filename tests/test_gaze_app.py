@@ -469,27 +469,121 @@ def test_arrow_points_where_the_user_looks():
         assert side * (red[:, 1].mean() - 240) > 20 and abs(red[:, 0].mean() - 135) < 3
 
 
-def test_hello_rokey_starts_without_asking(app, monkeypatch):
-    """"헬로 로키"는 묻지 않고 켠다. 켜는 것만으로는 움직이지 않는다. '시작' 버튼은 전처럼 묻는다."""
-    w, gaze, wait, world, _, _, _ = app
-    c, ran, asked = w.calib, [], []
-    wait(lambda: len(gaze.looks) > 10)
-    assert not world["moves"]                                               # 로봇 움직임으로 켜져 있어도 시키기 전에는 가만히 있다
+@pytest.fixture
+def setup(app, monkeypatch):
+    """시선 화면이 꺼져 있는 앱. ran: 켠 노드, tried: 시작한 캘리브레이션, stages: 음성 노드가 받은 상태"""
+    from cobot2_msgs.msg import GazeStatus
+    w, _, wait, world, _, _, _ = app
+    c, ran, tried, stages = w.calib, [], [], []
     c.kind, c.programs, c.gaze_ok = None, [], True
     monkeypatch.setattr(c, "who_ready", lambda: True)
     monkeypatch.setattr(c, "ready_to_look", lambda: True)
-    monkeypatch.setattr(c, "ask_live", lambda: asked.append(1))
+    monkeypatch.setattr(c, "refresh", lambda: None)
+    monkeypatch.setattr(c, "ask_live", lambda: pytest.fail("묻는 창"))
     monkeypatch.setattr(c, "run", lambda kind, *cmds: ran.append(cmds[-1]))
+    monkeypatch.setattr(c, "start", lambda: tried.append(c.picked()))
+    world["node"].create_subscription(GazeStatus, "/cobot2/gaze_status", lambda m: stages.append(m.stage), 10)
+    wait(lambda: w.link.stage.get_subscription_count() >= 2)
+    w.show_scene()
+    return w, c, wait, world, ran, tried, stages
+
+
+def test_hello_rokey_asks_what_to_set_up_first(setup):
+    w, c, wait, world, ran, tried, stages = setup
+    w.voice.state = "waiting"
+    w.link.asked_setup.emit("no")                                           # 묻지 않은 답은 듣지 않는다
     w.link.asked_live.emit()
-    wait(lambda: ran)
-    assert "move_robot:=true" in ran[0] and not asked
+    assert w.pages.currentWidget() is w.setup_page
+    wait(lambda: stages.count("setup") >= 2 and w.stage is not None)       # 묻는 동안 계속 알린다
+    assert "환경 설정" in w.guide.words.text() and "로봇이 움직입니다" in w.guide.more.text() and not ran and not tried
+    w.link.asked_setup.emit("no")
+    assert "move_robot:=true" in ran[0] and "start:=wait" in ran[0] and not w.setup_timer.isActive()
+    w.link.asked_setup.emit("no")                                           # 같은 답이 또 와도 한 번만 켠다
+    w.switch_voice_moves()                                                  # '로봇 안 움직임'이면 대기 자세로도 가지 않는다
+    w.link.asked_live.emit()
+    w.setup_no.click()
+    assert len(ran) == 2 and "move_robot:=false" in ran[1] and "start:=wait" not in ran[1]
     w.switch_voice_moves()
     w.link.asked_live.emit()
-    wait(lambda: len(ran) == 2)
-    assert "move_robot:=false" in ran[1] and not asked
-    c.live()
-    assert asked and len(ran) == 2
-    w.switch_voice_moves()
+    w.show_scene()                                                          # 다른 화면으로 가면 그만 묻는다
+    wait(lambda: not w.setup_timer.isActive())
+    w.link.asked_live.emit()
+    w.setup_end = 0.0                                                       # 답이 없으면 닫는다
+    wait(lambda: not w.setup_timer.isActive())
+    assert w.pages.currentWidget() is w.scene and len(ran) == 2 and not tried and not world["moves"]
+
+
+def test_setup_by_voice_starts_the_calibration_and_asks_again(setup, monkeypatch):
+    w, c, wait, world, ran, tried, _ = setup
+    c.now.update(webcam="20260101_000000", failed=None)
+    w.link.asked_live.emit()
+    w.link.asked_setup.emit("map")
+    assert tried == [["table", "wall"]] and w.pages.currentWidget() is w.calib_page and w.setting
+    c.keys = ["table", "wall"]
+    c.next_step()                                                           # 스캔이 잘 끝났다
+    assert w.pages.currentWidget() is w.setup_page and not w.setting
+    c.now["webcam"] = None
+    w.link.asked_setup.emit("map")
+    assert tried[1] == ["table", "wall", "webcam"]
+    c.say("안전 검사 실패", "bad")                                           # 잘못되면 그 화면에 남는다
+    c.next_step()
+    assert w.pages.currentWidget() is w.calib_page
+    w.link.asked_live.emit()
+    w.link.asked_setup.emit("eyes")
+    assert tried[2] == ["gaze"]
+    c.before, c.now["gaze"] = dict(file="old"), dict(file="new")
+    w.ended("gaze", 0)
+    assert w.pages.currentWidget() is w.setup_page
+    w.link.asked_setup.emit("eyes")
+    monkeypatch.setattr(cw.MotionDialog, "exec_", lambda self: QtWidgets.QDialog.Rejected)       # 안전 확인을 취소했다
+    c.keys = ["gaze"]
+    assert not c.ask_motion(gaze=True) and not w.setting
+    w.ended("gaze", 0)
+    assert w.pages.currentWidget() is w.calib_page
+    c.kind = "robot"                                                        # 로봇이 일하는 동안에는 묻지 않는다
+    w.link.asked_live.emit()
+    assert w.pages.currentWidget() is w.calib_page and not world["moves"] and not ran
+
+
+@pytest.mark.parametrize("stop", ["", "key", "voice"])
+def test_start_goes_to_the_waiting_pose_first(robot, monkeypatch, stop):  # noqa: F811
+    """"아니요" 뒤에 켜지는 시선 노드: 알린 뒤 대기 자세로 간다. 그 사이 키나 "멈춰"로 막을 수 있다."""
+    from cobot2_msgs.msg import GazeStatus
+    from test_gaze_robot import FakeScreen
+    _, back, world, _, _ = robot
+    monkeypatch.setattr(gaze_node, "WAIT_S", 1.0)
+    params = [Parameter(k, value=v) for k, v in dict(data_dir=str(world["folder"]), move_robot=True, look_config=str(LOOK), voice=True, start="wait").items()]
+    goal = list(back.joints)
+    start = back.joints = [goal[0] + 6.0, *goal[1:]]                        # 노드를 켜기 전부터 다른 자세에 있다
+    keys, stages = [], []
+    world["node"].create_subscription(GazeStatus, "/cobot2/gaze_status", lambda m: stages.append(m.stage), 50)
+    node = gaze_node.GazeNode(Tracker(), FakeScreen(lambda: keys.pop() if keys else -1), parameter_overrides=params)
+    assert np.allclose(goal, node.robot.plan.wait)
+    world["executor"].add_node(node)
+    thread = threading.Thread(target=gaze_node.run_screen, args=(node,), daemon=True)
+    thread.start()
+
+    def wait(what, seconds=15.0):
+        end = time.monotonic() + seconds
+        while not what():
+            assert time.monotonic() < end, (stages[-5:], node.hint, node.leaving_at, node.first)
+            time.sleep(0.005)
+    try:
+        wait(lambda: node.leaving_at is not None)
+        assert np.allclose(back.joints, start) and not world["moves"]       # 알리는 동안에는 움직이지 않는다
+        if stop == "key":
+            keys.append(27)
+        elif stop:
+            node.voice.stops += 1
+        wait(lambda: "idle" in stages)
+        assert "idle" not in stages[:stages.index("moving")]                # 가기 전에 준비됐다고 하지 않는다
+        assert np.allclose(back.joints, start if stop else goal, atol=0.5) and bool(world["moves"]) == (not stop) and thread.is_alive()
+    finally:
+        keys.append(27)
+        thread.join(timeout=5)
+        node.robot.close()
+        world["executor"].remove_node(node)
+        node.destroy_node()
 
 
 def test_every_word_of_the_guide_works():
@@ -497,8 +591,9 @@ def test_every_word_of_the_guide_works():
     from cobot2_gaze.voice_words import guide
     from test_voice_dialog import World
     does = {"로키": "LOOK", "대기 자세로": "HOME", "맞아": "YES", "취소": "CANCEL", "2번": "NUMBER", "멈춰": "STOP"}
+    does |= {"환경 설정": "SETUP_MAP", "초점 설정": "SETUP_GAZE", "아니요": "SETUP_SKIP"}
     seen = set()
-    for stage, count, chosen in (("off", 0, False), ("idle", 0, False), ("idle", 0, True), ("moving", 0, False), ("masking", 0, False),
+    for stage, count, chosen in (("off", 0, False), ("setup", 0, False), ("idle", 0, False), ("idle", 0, True), ("moving", 0, False), ("masking", 0, False),
                                  ("ask", 0, False), ("ask", 1, False), ("ask", 3, False), ("cut", 1, False), ("stopped", 0, False)):
         title, words, _ = guide(stage, count=count, chosen=chosen)
         assert title and words
@@ -512,7 +607,7 @@ def test_every_word_of_the_guide_works():
                     w.status("idle", result="confirmed")
                     w.sent.clear()
                 elif stage != "off":
-                    w.status("idle")
+                    w.status("idle" if stage != "setup" else "off")
                     w.status(stage, 1 if count else 0, count)
                 w.quick({"로키": "로 키", "2번": "이 번"}.get(word, word)) or w.sentence(word)      # 짧은 말은 컴퓨터 안에서 먼저 알아듣는다
                 got = [a for a, _ in w.sent]

@@ -45,6 +45,7 @@ from .wrist_camera import in_words, NoPicture, WristCamera
 STEADY_S, STEADY_N = 0.7, 8         # 스페이스를 누르면 바로 전 이만큼의 시선을 쓴다
 FEED_S = 3.0
 READY_S = 10.0                      # 작업 실행기와 카메라를 이만큼 기다린다. 없으면 보정이 이유를 알려 준다
+WAIT_S = 3.0                        # start:=wait로 켜면 이만큼 알린 뒤 대기 자세로 간다. 그 사이 키나 "멈춰"로 그만둔다
 AGAIN_S = 30.0                      # "로키"라고 다시 부른 뒤 로봇이 이보다 늦게 돌아오면 그곳을 보러 가지 않는다
 SPOKEN = {getattr(GazeRequest, n): n for n in ("YES", "NUMBER", "DIRECTION", "CANCEL", "KEEP")}
 LEVELS = {BLUE: "info", GREEN: "good", BROWN: "warn", ORANGE: "warn"}      # 안내 글의 색 → GazeView.level. 나머지는 빨강이다
@@ -63,9 +64,10 @@ class GazeNode(Node):
             return float(self.declare_parameter(name, value).value)
         self.smooth_s, self.pick_deg = number("smooth_s", 0.3), number("pick_deg", 5.0)
         self.tuning, self.seconds = Tuning(number("yaw_offset_deg", 0.0), number("pitch_offset_deg", 0.0)), number("seconds", 0.0)
-        self.first = self.declare_parameter("start", "").value          # calibrate: 시선 보정만, test: 정확도 검사만 하고 끝내기
-        if self.first not in ("", "calibrate", "test"):
-            raise RuntimeError(f"start는 calibrate나 test입니다: {self.first}")
+        self.first = self.declare_parameter("start", "").value          # calibrate: 시선 보정만, test: 정확도 검사만 하고 끝내기, wait: 대기 자세로 가서 시작하기
+        if self.first not in ("", "calibrate", "test", "wait"):
+            raise RuntimeError(f"start는 calibrate, test, wait입니다: {self.first}")
+        self.leaving_at = None                          # wait: 대기 자세로 떠날 때
         self.maps = m = self.store.maps(self.declare_parameter("session", "").value)
         self.zero = None
         f = self.store.latest_calibration(self.user)
@@ -186,6 +188,31 @@ class GazeNode(Node):
         self.flow = LookFlow(self.robot, None, now)
         self.flow.send("back", now, cmd=cmd)
 
+    def start_waiting(self, key, now, began):
+        """start:=wait: 로봇과 카메라의 소식이 오면 잠시 알린 뒤 대기 자세로 간다. 이 키를 여기서 썼으면 True"""
+        stops = self.voice.stops if self.voice is not None else 0
+        if self.leaving_at is None:
+            if self.flow is not None:                       # 그새 사람이 다른 일을 시켰다
+                self.first = ""
+            elif self.robot is None or now - began > READY_S:
+                self.first, self.hint = "", (now, "로봇이나 카메라의 소식이 없어 대기 자세로 가지 않았습니다" if self.robot is not None else "")
+            elif self.robot.ready():
+                if self.robot.away:
+                    self.leaving_at, self.stops_then = now + WAIT_S, stops
+                    self.hint = now, "곧 로봇이 대기 자세로 갑니다. 비상정지를 손에 드세요. 막으려면 스페이스나 Esc를 누르세요"
+                else:
+                    self.first = ""
+            return False
+        if key == -1 and stops == self.stops_then and self.flow is None and now < self.leaving_at:
+            return False
+        go = key == -1 and stops == self.stops_then and self.flow is None
+        self.first, self.leaving_at = "", None
+        if go:
+            self.go("back", now)
+        elif self.flow is None:
+            self.hint = now, "대기 자세로 가지 않았습니다"
+        return key != -1
+
     # ------------------------------------------------------------ 음성 ---
     def hear(self, now, leaving=False):
         """말로 한 요청 하나를 처리하고 상태를 알린다. 키보드와 같은 길로 가며, 길이 위험할 때와 보정 중에는 듣지 않는다."""
@@ -211,7 +238,7 @@ class GazeNode(Node):
         elif self.flow is not None:
             v.report(self.flow.stage)
         else:
-            v.report("start" if self.robot is not None and self.robot.busy() else "idle", note=self.hint[1] if now - self.hint[0] < 4 else "")
+            v.report("moving" if self.leaving_at is not None else "start" if self.first == "wait" or self.robot is not None and self.robot.busy() else "idle", note=self.hint[1] if now - self.hint[0] < 4 else "")
 
     def hear_look(self, m, now):
         """로키: 말하기 시작한 때 보던 곳을 확인한다. 로봇이 다른 자세에 있으면 먼저 기다리는 자세로 돌아간다."""
@@ -459,6 +486,8 @@ def run_screen(node):
                 shown = None
             node.step(now)
             key, arrow = screen.key(1)
+            if node.first == "wait" and node.start_waiting(key, now, start):
+                continue
             if node.flow is not None:                   # 로봇이 움직이는 동안 모든 키는 로봇의 것이다
                 flow = node.flow
                 node.step_flow(key, now, held=arrow is not None)

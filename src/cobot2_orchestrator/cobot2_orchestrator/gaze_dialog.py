@@ -1,6 +1,7 @@
 """시선 대화: 말로 바라본 물건을 확인하고, 확인이 끝난 뒤에만 시킨 일을 넘긴다. ROS와 마이크를 모르는 순수 Python이다.
 
-"헬로 로키"        꺼져 있는 시선 화면 켜 달라고 하기
+"헬로 로키"        꺼져 있는 시선 화면 켜 달라고 하기. 앱이 받으면 먼저 설정할 것이 있는지 묻는다
+"환경 설정", "초점 설정", "아니요"   그 물음의 답: 맵 만들기, 눈 보정, 대기 자세로 가서 시작하기
 "로키"             바라본 곳을 로봇 카메라로 다시 보고 "이 물체가 맞나요?" 하고 묻기
 "맞아"             그 물건으로 정하고, 미리 말한 명령이 있으면 넘기기. 없으면 무엇을 할지 묻기
 "왼쪽", "3번"      다른 물건으로 바꾸고 다시 묻기
@@ -25,10 +26,15 @@ GAZE_ALIVE_SECONDS = 3.0        # 상태가 이만큼 안 오면 꺼진 것으�
 GAZE_COMMAND_SECONDS = 90.0     # "로키, 이거 옮겨줘"의 명령을 확인이 끝날 때까지 기억하는 시간
 GAZE_HELD_SECONDS = 25.0        # "무엇을 할까요?" 하고 물은 뒤 답을 기다리는 시간. 오케스트레이터는 고른 물건을 30초 동안 쓴다
 OFF_SECONDS = 20.0              # 꺼져 있다는 안내를 되풀이하지 않는 시간
+SETUP_GAP_SECONDS = 2.0         # 설정 물음에 답한 뒤 이 동안 온 "묻는 중" 소식은 늦게 온 것으로 본다
 STOP_FRAMES = 3                 # "멈춰" 만 이만큼 이어서 들리면 멈춘다. 다른 말이 잠깐 그렇게 들리는 것을 거른다
 ASK = "이 물체가 맞나요?"
 SAY = {
     "start": "시선 프로그램을 켭니다. 비상정지를 손에 들어 주세요.",
+    "setup": "환경 설정 또는 초점 설정을 진행하시겠습니까?",
+    "setup_again": "환경 설정, 초점 설정, 아니요 중에서 말해 주세요.",
+    "setup_map": "환경 설정을 시작합니다. 화면에서 안전 확인을 해 주세요.",
+    "setup_eyes": "초점 설정을 시작합니다. 화면에서 안전 확인을 해 주세요.",
     "closed": "시선 프로그램이 꺼져 있습니다.",
     "ready": "준비됐습니다. 물건을 보고 로키라고 불러 주세요.",
     "look": "네, 볼게요.",
@@ -69,6 +75,7 @@ class GazeDialog:
         self.asked, self.greeted, self.told_off = None, False, -OFF_SECONDS
         self.stops = 0                                # "멈춰" 가 이어서 들린 횟수
         self.redo_at, self.puzzled = None, False      # 물체를 바꾸라고 한 뒤 다시 물을 때, "다시 말해 주세요" 를 했는지
+        self.setup_at, self.starting = -SETUP_GAP_SECONDS, False     # 설정 물음에 답한 때, 답이 "아니요"라 대기 자세로 가며 시작하는지
         self.events = queue.Queue()
 
     def start(self):
@@ -101,6 +108,8 @@ class GazeDialog:
 
     def _status(self, new):
         with self.lock:
+            if new["stage"] == "setup" and self.clock() - self.setup_at < SETUP_GAP_SECONDS:
+                return
             fresh = not self.active
             old = {} if fresh else self.status
             self.status, self.seen = new, self.clock()
@@ -114,8 +123,14 @@ class GazeDialog:
             if stage == "idle" and not self.greeted:
                 self.greeted = True
                 self.say(SAY["ready"])
+            if stage == "moving" and self.starting:
+                self.say(SAY["home"])
+            if stage in ("moving", "idle", "setup"):
+                self.starting = False
             if stage != old.get("stage"):
                 self.asked = None
+                if stage == "setup":
+                    self._ask_setup()
                 if stage == "stopped" or stage in ("cut", "keyboard") and self.mine:
                     self.say(SAY[stage])
                     self.wake()
@@ -136,6 +151,26 @@ class GazeDialog:
         elif new["number"]:
             self.say(f"{new['number']}번, {ASK}" if new["count"] > 1 else ASK)
         self.wake()
+
+    def _ask_setup(self):
+        self.puzzled = False
+        self.say(SAY["setup"])
+        self.wake()
+
+    def _setup(self, text):
+        """설정할 것이 있는지 물었을 때의 답"""
+        kind = words.setup_answer(text)
+        with self.lock:
+            if kind:
+                self.status, self.setup_at, self.starting = None, self.clock(), kind == "no"      # 같은 답을 두 번 보내지 않는다
+        if kind:
+            self.request({"map": "SETUP_MAP", "eyes": "SETUP_GAZE", "no": "SETUP_SKIP"}[kind])
+            self.say(SAY["start" if kind == "no" else "setup_" + kind])
+        elif not self.puzzled:
+            self.puzzled = True
+            self.say(SAY["setup_again"])
+            self.wake()
+        return True
 
     def _result(self, result):
         mine, self.mine = self.mine, False
@@ -168,14 +203,16 @@ class GazeDialog:
 
     # 사람의 말
     def hello(self):
-        """호출어 "헬로 로키". 시선 화면은 앱이 묻지 않고 켠다. 켜는 것만으로는 로봇이 움직이지 않는다."""
-        if self.active:
+        """호출어 "헬로 로키". 앱이 받으면 "setup" 상태가 되고, 그때 설정할 것이 있는지 묻는다."""
+        if self.stage == "setup":                     # 답을 듣지 못하고 다시 불렀다
+            self._ask_setup()
+        if self.active or self.launch is not None and self.launch():
             return
         with self.lock:
             if self.clock() - self.told_off < OFF_SECONDS:
                 return
             self.told_off = self.clock()
-        self.say(SAY["start" if self.launch is not None and self.launch() else "closed"])
+        self.say(SAY["closed"])
 
     def called(self, text):
         """지금 "로키" 나 "대기 자세" 를 받을 수 있고, 말이 그것으로 시작하는지"""
@@ -206,6 +243,8 @@ class GazeDialog:
         if not self.active or not words.sure(text, text if free is None else free):
             return False
         stage = self.stage
+        if stage == "setup":                          # 로봇이 움직이는 답이므로 두 방법 모두 "아니"로 들었을 때만
+            return words.setup_answer(text) == "no" and bool(set("아니") & set(text if free is None else free)) and self._setup(text)
         if words.is_hello(text):
             self.events.put(lambda: self.say(SAY["ready"]) if self.stage == "idle" else None)
             return True
@@ -231,6 +270,8 @@ class GazeDialog:
         stage = self.stage
         if words.is_hello(text):
             return True
+        if stage == "setup":
+            return self._setup(text)
         if stage == "moving" and words.is_stop(text):
             self._stop()
             return True

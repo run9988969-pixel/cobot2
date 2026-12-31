@@ -33,6 +33,7 @@ class AppLink(ScanLink):
         n.create_subscription(CompressedImage, TABLE, lambda m: self.table.emit(bytes(m.data)), 1)
         n.create_subscription(VoiceStatus, VOICE, lambda m: self.voice.emit(m), 1)
         n.create_subscription(GazeStatus, STATUS, lambda m: self.status.emit(m), 10)
+        self.stage = n.create_publisher(GazeStatus, STATUS, 10)
         n.create_subscription(VoiceSentence, SENTENCE, lambda m: self.sentence.emit(m), 30)
         self.voice_dir = n.declare_parameter("voice_dir", "").value
         self.listener, self.halter = n.create_client(SetBool, LISTEN), n.create_client(Trigger, HALT)
@@ -49,6 +50,12 @@ class AppLink(ScanLink):
         m = GazeInput(kind=kind, **more)
         m.header.stamp = self.node.get_clock().now().to_msg()
         self.inputs.publish(m)
+
+    def tell_setup(self):
+        """먼저 설정할 것이 있는지 묻는 중이라고 음성 노드에 알린다. 시선 노드가 꺼져 있을 때만 부른다."""
+        m = GazeStatus(stage="setup")
+        m.header.stamp = self.node.get_clock().now().to_msg()
+        self.stage.publish(m)
 
     def listen(self, on):
         """음성 노드에 말하기(True)나 멈추기(False)를 부탁한다."""

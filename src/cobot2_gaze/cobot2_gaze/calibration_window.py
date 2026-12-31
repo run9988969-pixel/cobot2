@@ -215,8 +215,6 @@ class Window(QtWidgets.QMainWindow):
         link.ended.connect(self.on_result)
         link.face.connect(self.show_face)
         link.said.connect(self.write)
-        self.voice_moves = True                         # "헬로 로키"로 켜면 로봇도 움직인다
-        link.asked_live.connect(self.live_by_voice)
         self.missing = 0
         self.guard = QtCore.QTimer(self, interval=1000, timeout=self.watch_node)
         self.guard.start()
@@ -646,8 +644,8 @@ class Window(QtWidgets.QMainWindow):
         self.say("정확도 검사를 여는 중입니다. 볼 점은 화면에 나옵니다. 로봇은 움직이지 않습니다.")
         self.run("test", self.node_cmd("gaze_node", "start:=test"))
 
-    def live(self, moves=None):
-        """moves: 로봇을 움직일지. None이면 묻는다."""
+    def live(self, moves=None, wait=False):
+        """moves: 로봇을 움직일지. None이면 묻는다. wait: 켜지면 먼저 대기 자세로 간다."""
         if self.busy() or not self.who_ready() or not self.ready_to_look():
             return
         if not self.gaze_ok:
@@ -661,13 +659,7 @@ class Window(QtWidgets.QMainWindow):
         self.say("시선 화면을 여는 중입니다.\n끝내려면 '정지'를 누르세요." if not moves else
                  "시선 화면을 여는 중입니다. 스페이스 키나 '로키'라는 말에 로봇이 움직입니다.\n비상정지를 손에 들고 로봇 주변을 비우세요. 끝내려면 '정지'를 누르세요.")
         self.run("live", [sys.executable, "-m", "cobot2_gaze.table_scene_node", "--ros-args", "-p", f"data_dir:='{self.store.root}'"],
-                 self.node_cmd("gaze_node", f"move_robot:={str(moves).lower()}", "voice:=true"))
-
-    def live_by_voice(self):
-        """"헬로 로키"라고 했다: 묻지 않고 켠다. 켜는 것만으로는 움직이지 않고, 그다음 스페이스나 "로키"에 움직인다."""
-        if QtWidgets.QApplication.activeModalWidget() is None and not self.busy():
-            self.raise_()
-            self.live(self.voice_moves)
+                 self.node_cmd("gaze_node", f"move_robot:={str(moves).lower()}", "voice:=true", *(["start:=wait"] if wait and moves else [])))
 
     def ask_live(self):
         """로봇도 움직일지. 취소하면 None"""

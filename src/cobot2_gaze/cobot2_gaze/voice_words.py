@@ -22,7 +22,11 @@ def guide(stage, voice="waiting", robot=True, count=0, chosen=False, busy=False)
     home = [("대기 자세로", "로봇 돌려보내기")] if robot else []
     if stage == "off":
         return ("다른 일을 하는 중입니다", [], "끝나면 말로 할 수 있습니다") if busy else \
-            ("시선 화면이 꺼져 있습니다", [("헬로 로키", "시선 화면 켜기")], "비상정지를 먼저 손에 드세요")
+            ("시선 화면이 꺼져 있습니다", [("헬로 로키", "시작하기 (먼저 설정할지 물어봄)")], "비상정지를 먼저 손에 드세요")
+    if stage == "setup":
+        skip = "대기 자세로 가서 시작하기" if robot else "바로 시작하기"
+        return "먼저 설정할 것이 있나요?", [("환경 설정", "맵 다시 만들기"), ("초점 설정", "눈 보정 다시 하기"), ("아니요", skip)], \
+            "'아니요'라고 하면 로봇이 움직입니다. 비상정지를 손에 드세요" if robot else ""
     if stage == "idle" and chosen:
         return "골랐습니다. 무엇을 할까요?", [MOVE, GIVE, PUSH, ("로키", "다른 물건 보기")], NO_STOP
     if stage == "idle":

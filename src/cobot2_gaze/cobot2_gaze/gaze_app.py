@@ -35,6 +35,7 @@ from .voice_guide import VoiceGuide
 NAME = "아이트래킹"
 STATUS_S = 3.0                  # 시선 노드의 상태가 이만큼 끊기면 꺼진 것으로 본다
 CHOSEN_S = 25.0                 # "무엇을 할까요?" 뒤에 음성 노드가 명령을 기다리는 시간
+SETUP_S = 60.0                  # "헬로 로키" 뒤에 설정할 것이 있는지 묻고 기다리는 시간
 TABLE_BOX = (-40, 930, -320, 330)       # workspace.json이 없을 때의 테이블
 KEYS = {Qt.Key_Space: 32, Qt.Key_Return: 13, Qt.Key_Enter: 13, Qt.Key_Escape: 27}
 ARROWS = {Qt.Key_Left: "left", Qt.Key_Up: "up", Qt.Key_Right: "right", Qt.Key_Down: "down"}
@@ -64,7 +65,7 @@ class Calibration(Window):
     """앱 안의 캘리브레이션 창. 하는 일을 앱에 알린다."""
 
     def __init__(self, link, store, python, app):
-        self.app = app
+        self.app, self.voice_moves = app, True          # voice_moves: "헬로 로키"로 켜면 로봇도 움직인다
         super().__init__(link, store, python)
         self.setWindowFlags(Qt.Widget)
         self.setStyleSheet(STYLE + "QMainWindow { border-radius: 10px; }")
@@ -87,8 +88,24 @@ class Calibration(Window):
         if widened and r is not None and r.success and source(self.app.at):
             self.app.make_fine()                        # 넓힌 맵은 바로 정밀 맵으로 만든다
 
+    def next_step(self):
+        super().next_step()
+        if not self.busy() and "gaze" not in self.keys:
+            self.app.setup_done()
+
+    def ask_motion(self, gaze=False):
+        good = super().ask_motion(gaze)
+        self.app.setting = self.app.setting and good
+        return good
+
+    def stop(self):
+        self.app.setting = False
+        super().stop()
+
     def say(self, text, kind="info"):
         super().say(text, kind)
+        if kind == "bad":
+            self.app.setting = False
         self.app.said(text, kind)
 
 
@@ -97,6 +114,7 @@ class App(QtWidgets.QMainWindow):
         super().__init__()
         self.link, self.store, self.calib, self.shown, self.state = link, store, None, None, None
         self.saved = store.results / "gaze_app.json"
+        self.setting = False                            # "헬로 로키" 뒤의 설정을 하는 중. 잘 끝나면 다시 묻는다
         self.setWindowTitle(NAME)
         self.setStyleSheet(DARK)
         self.pages = QtWidgets.QStackedWidget()
@@ -123,6 +141,8 @@ class App(QtWidgets.QMainWindow):
         self.scene = Scene()
         self.pages.addWidget(self.scene)
         self.pages.addWidget(self.build_ask())
+        self.pages.addWidget(self.build_setup())
+        self.setup_timer, self.setup_end = QtCore.QTimer(self, interval=500, timeout=self.keep_asking), 0.0
         self.calib = Calibration(link, store, python, self)
         self.pages.addWidget(self.build_calibration())
         s = self.scene
@@ -143,6 +163,8 @@ class App(QtWidgets.QMainWindow):
         link.webcam.connect(lambda data: self.gaze_on() and self.cameras.put("webcam", data))
         link.camera.connect(lambda data: self.cameras.put("robot", data))
         self.pages.currentChanged.connect(self.show_cameras)
+        link.asked_live.connect(self.ask_setup)
+        link.asked_setup.connect(self.answer_setup)
         self.show_cameras()
         link.voice.connect(self.on_voice)
         link.sentence.connect(self.voice.on_sentence)
@@ -194,6 +216,27 @@ class App(QtWidgets.QMainWindow):
         lay.addLayout(row)
         return self.ask
 
+    def build_setup(self):
+        """"헬로 로키" 뒤의 첫 물음. 말로도 버튼으로도 답한다."""
+        self.setup_page = self.dark()
+        lay = QtWidgets.QVBoxLayout(self.setup_page)
+        lay.setContentsMargins(60, 40, 60, 40)
+        lay.setSpacing(18)
+        title, note = QtWidgets.QLabel("환경 설정 또는 초점 설정을 진행하시겠습니까?"), QtWidgets.QLabel("말로 답하거나 누르세요. 환경 설정과 초점 설정은 화면에서 안전 확인을 한 뒤에 로봇이 움직입니다.")
+        title.setObjectName("big")
+        note.setStyleSheet(f"color: {SOFT}; font-size: 18px;")
+        self.setup_no = self.button("", "yes", lambda: self.answer_setup("no"))
+        buttons = (self.button("환경 설정\n테이블과 벽을 찍어 맵을 다시 만듭니다", "b", lambda: self.answer_setup("map")),
+                   self.button("초점 설정\n지금 보는 사람의 눈에 다시 맞춥니다", "b", lambda: self.answer_setup("eyes")), self.setup_no)
+        lay.addStretch(1)
+        for w in (title, note, *buttons):
+            w.setMinimumHeight(110 if w in buttons else 0)
+            lay.addWidget(w)
+        title.setWordWrap(True)
+        note.setWordWrap(True)
+        lay.addStretch(1)
+        return self.setup_page
+
     def build_calibration(self):
         self.calib_page = self.dark()
         lay = QtWidgets.QVBoxLayout(self.calib_page)
@@ -229,6 +272,58 @@ class App(QtWidgets.QMainWindow):
         self.link.watch_webcam(on)
         self.link.watch_camera(on, "app")
 
+    # --------------------------------------------------- "헬로 로키" ---
+    def ask_setup(self):
+        """먼저 설정할 것이 있는지 묻는다. 묻는 말은 음성 노드가 하고, 여기서는 묻는 중이라고 알린다."""
+        if QtWidgets.QApplication.activeModalWidget() is not None or self.calib.busy():
+            return
+        self.setting = False
+        self.setup_no.setText("아니요\n" + ("로봇이 대기 자세로 가고 시선 화면을 켭니다" if self.calib.voice_moves else "바로 시선 화면을 켭니다 (로봇 안 움직임)"))
+        self.setup_end = time.monotonic() + SETUP_S
+        self.pages.setCurrentWidget(self.setup_page)
+        self.link.tell_setup()
+        self.setup_timer.start()
+
+    def asking_setup(self):
+        return self.setup_timer.isActive() and self.pages.currentWidget() is self.setup_page and not self.calib.busy()
+
+    def keep_asking(self):
+        if not self.asking_setup():                       # 다른 화면으로 갔다
+            self.end_setup()
+        elif time.monotonic() > self.setup_end:
+            self.end_setup()
+            self.show_scene()
+        else:
+            self.link.tell_setup()
+
+    def end_setup(self):
+        self.setup_timer.stop()
+        self.stage = None
+        self.show_guide()
+
+    def answer_setup(self, answer):
+        """answer: map, eyes, no. 묻지 않은 답은 듣지 않는다."""
+        if not self.asking_setup() or QtWidgets.QApplication.activeModalWidget() is not None:
+            return
+        self.end_setup()
+        c = self.calib
+        c.refresh()
+        if answer == "no":
+            self.show_scene()
+            c.live(c.voice_moves, wait=True)
+            if not c.busy() and not c.gaze_ok:
+                self.open_calibration()
+            return
+        need = c.now["webcam"] is None or c.now["failed"]
+        self.open_calibration(["gaze"] if answer == "eyes" else ["table", "wall", *(["webcam"] if need else [])])
+        self.setting = True
+        c.start()
+
+    def setup_done(self):
+        """설정이 잘 끝났다. 더 설정할 것이 있는지, 시작할지 다시 묻는다."""
+        if self.setting:
+            self.ask_setup()
+
     def switch_cameras(self):
         self.want_cameras = not self.want_cameras
         self.save()
@@ -249,6 +344,8 @@ class App(QtWidgets.QMainWindow):
 
     # ---------------------------------------------------------- 말 안내 ---
     def on_status(self, m):
+        if m.stage == "setup" and not self.asking_setup():          # 방금 끝난 물음
+            return
         old, self.stage, self.stage_t = self.stage, m, time.monotonic()
         if old is not None and m.result_id != old.result_id:
             self.chosen_t = time.monotonic() if m.result == "confirmed" else -CHOSEN_S
@@ -262,7 +359,7 @@ class App(QtWidgets.QMainWindow):
     def show_guide(self):
         now, m = time.monotonic(), self.stage
         on = m is not None and now - self.stage_t < STATUS_S
-        self.guide.show_state(m.stage if on else "off", self.voice.state, robot=bool((self.state or {}).get("robot")) or m is not None and m.stage in ("moving", "stopped"),
+        self.guide.show_state(m.stage if on else "off", self.voice.state, robot=self.calib.voice_moves if m is not None and m.stage == "setup" else bool((self.state or {}).get("robot")) or m is not None and m.stage in ("moving", "stopped"),
                               count=m.count if on else 0, chosen=now - self.chosen_t < CHOSEN_S, busy=self.calib is not None and self.calib.busy())
 
     def switch_scores(self):
@@ -398,6 +495,9 @@ class App(QtWidgets.QMainWindow):
             self.state = self.shown = None
             self.scene.set_live(False)
             self.open_calibration() if kind in ("gaze", "collect") or code != 0 else self.show_scene()
+            c = self.calib
+            if kind == "gaze" and c.gaze_ok and c.now["gaze"] != c.before:
+                self.setup_done()
 
     def said(self, text, kind):
         """시선 화면의 아래 칸: 잘못된 것이나 지금 하는 일, 아니면 여기서 다음에 할 일"""

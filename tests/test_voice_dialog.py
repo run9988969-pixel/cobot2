@@ -89,6 +89,64 @@ def test_hello_says_when_the_gaze_window_is_closed():
     assert world.said[1:] == [SAY["ready"]]
 
 
+def asked():
+    """앱이 "헬로 로키"를 받아 설정할 것이 있는지 묻는 때"""
+    world, opened = World(), []
+    world.dialog.launch = lambda: opened.append(1) or True
+    world.dialog.hello()
+    assert opened and world.said == []                              # 묻는 말은 앱이 받은 다음에 한다
+    world.status("setup")
+    world.status("setup")
+    assert world.said == [SAY["setup"]] and world.woken == 1
+    world.said.clear()
+    return world
+
+
+@pytest.mark.parametrize("text, action, said", [
+    ("환경 설정", "SETUP_MAP", "setup_map"), ("환경설정이요.", "SETUP_MAP", "setup_map"), ("맵 설정 해줘", "SETUP_MAP", "setup_map"),
+    ("초점 설정", "SETUP_GAZE", "setup_eyes"), ("초첨설정 할게", "SETUP_GAZE", "setup_eyes"), ("눈 보정 다시 해줘", "SETUP_GAZE", "setup_eyes"),
+    ("아니", "SETUP_SKIP", "start"), ("아니요.", "SETUP_SKIP", "start"), ("아니오", "SETUP_SKIP", "start"), ("괜찮아", "SETUP_SKIP", "start"), ("안 할래", "SETUP_SKIP", "start")])
+def test_setup_question(text, action, said):
+    world = asked()
+    assert world.sentence(text) and world.sent == [(action, None)] and world.said == [SAY[said]] and world.team == []
+    world.now += 0.3
+    world.status("setup")                                           # 늦게 온 소식에 다시 묻거나 답하지 않는다
+    assert len(world.said) == 1 and not world.dialog.active
+
+
+def test_unclear_setup_answers_do_nothing():
+    world = asked()
+    for text in ("네", "이거 옮겨줘", "환경 설정 아니 초점 설정", "환경 설정 안 할게", "안녕하세요"):
+        assert world.sentence(text)
+    assert world.sent == [] and world.team == [] and world.said == [SAY["setup_again"]]      # 되묻는 것은 한 번만
+    assert not world.dialog.quick("아니", world.now, "환경 설정")            # 다른 말을 억지로 "아니"로 들은 것
+    assert not world.dialog.quick("맞아", world.now, "맞아") and world.sent == []
+    world.dialog.hello()
+    assert world.said[1:] == [SAY["setup"]]
+    assert world.dialog.quick("아니", world.now, "아니") and world.sent == [("SETUP_SKIP", None)]
+
+
+def test_starting_after_no_tells_before_the_robot_moves():
+    world = asked()
+    world.sentence("아니요")
+    world.said.clear()
+    world.now += 5
+    world.status("start")
+    world.status("moving")
+    assert world.said == [SAY["home"]]
+    world.sentence("멈춰")
+    assert world.sent[-1] == ("STOP", None)
+    world.status("idle")
+    assert world.said[1:] == [SAY["ready"]]
+    world.status("moving")                                          # 다음 이동부터는 말하지 않는다
+    assert len(world.said) == 2
+    world = asked()                                                 # 설정을 마치면 앱이 다시 묻는다
+    world.sentence("초점 설정")
+    world.now += 60
+    world.status("setup")
+    assert world.said[1:] == [SAY["setup"]]
+
+
 def test_command_is_sent_only_after_yes():
     world = World()
     world.asking("로키, 이거 옮겨줘")

@@ -21,6 +21,9 @@ _CANCEL = re.compile(r"(?<!\w)(?:취소(?:해(?:\s?줘)?)?|그만(?:해)?)(?!\w)
 _HOME = re.compile(r"^\W*(?:로봇(?:아|은|을)?\W+)?(?:이제\s+)?(?:다시\s+)?(?:(?:대기\s?자세|대기\s?위치|제자리|원위치)(?:로|에)?"
                    r"\W*(?:(?:돌아\s?가|돌아\s?와|이동\s?해|복귀\s?해?|가)(?:\s?(?:줘|주세요|라|있어))?(?:요)?)?"
                    r"|돌아\s?가(?:\s?(?:줘|주세요))?)\W*$")
+_MAP = re.compile(r"환경|(?<!\w)맵|지도")
+_EYES = re.compile(r"초[점첨]|촛점|시선|(?<!\w)눈")
+_SKIP = re.compile(r"(?<!\w)안\s?(?:해|할|하)|괜찮|됐어|필요\s?없")
 _STOP = re.compile(r"(?<!\w)(?:멈춰(?:\s?줘)?|멈추세요|정지|스톱|스탑|stop)(?!\w)", re.IGNORECASE)
 _WAYS = {"left": r"왼\s?쪽|왼편|좌측", "right": r"오른\s?쪽|오른편|우측",
          "up": r"위\s?쪽|위(?:로|에)?|윗쪽|상단", "down": r"아래\s?쪽|아래(?:로|에)?|밑(?:으로|에|쪽)?|하단"}
@@ -151,6 +154,13 @@ def find_answer(text, short_yes=False):
     if choices:
         return choices[0]
     return ("yes", None) if yes else ("no", None) if no else (None, None)
+
+
+def setup_answer(text):
+    """ "환경 설정 또는 초점 설정을 진행하시겠습니까?"의 답: map, eyes, no. 모르거나 섞여 있으면 빈 문자열"""
+    found = [name for name, good in (("map", _MAP.search(text)), ("eyes", _EYES.search(text)),
+                                     ("no", _NO.search(text) or _CANCEL.search(text) or _SKIP.search(text))) if good]
+    return found[0] if len(found) == 1 else ""
 
 
 def team_command(text):
