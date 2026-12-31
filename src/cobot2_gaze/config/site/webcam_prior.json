@@ -1,0 +1,4 @@
+{
+ "position_mm": [615, -309, 463],
+ "note": "C270 webcam body measured from RealSense depth in scans 20261228_075521 and 20261228_080632 (look photos). Used as the starting guess; webcam_calib.py refines it from the depth around this point in each scan."
+}

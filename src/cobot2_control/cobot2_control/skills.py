@@ -8,7 +8,7 @@ from typing import List, Sequence
 import numpy as np
 from scipy.spatial.transform import Rotation
 
-from .executor import SkillRegistry, TaskExecutor, _RunContext
+from .executor import HELD_WIDTH_SLACK_MM, SkillRegistry, TaskExecutor, _RunContext
 from .m0609_arm import grasp_quat_to_doosan_zyz, pose_matrix
 from .planners import apply_keep_level_pose, compute_place_on_object_pose
 from .primitives import (
@@ -32,6 +32,9 @@ from .task_types import (
     TaskExecutionError,
     TaskPhase,
 )
+
+HELD_ORIGIN = "origin"          # PLACE_HELD의 목적지: 집었던 자리
+TABLE_SLACK_MM = 30.0           # 고른 점이 작업대보다 이만큼 높으면 다른 물건 위로 본다
 
 
 def _skill_handover(executor: TaskExecutor, command: TaskCommand, ctx: _RunContext) -> str:
@@ -158,6 +161,75 @@ def _skill_place_at(executor: TaskExecutor, command: TaskCommand, ctx: _RunConte
     dest_pose = executor._resolve_destination_pose(command.destination, "place_default")
     descend = executor._execute_place_at_pose(dest_pose, ctx, step_prefix="place_at")
     return f"지정 위치 배치 완료 (하강 종료: {descend.terminated_by})"
+
+
+def _skill_pick_hold(executor: TaskExecutor, command: TaskCommand, ctx: _RunContext) -> str:
+    """`PICK_HOLD`: pick → 들어 올린 채로 끝. 어디에 놓을지는 다음 태스크(`PLACE_HELD`)가 정합니다."""
+    executor._execute_pick(command, ctx)
+    return "물체를 집어 들고 있습니다"
+
+
+def _skill_place_held(executor: TaskExecutor, command: TaskCommand, ctx: _RunContext) -> str:
+    """`PLACE_HELD`: `PICK_HOLD`로 들고 있는 물체를 내려놓기.
+
+    목적지는 `origin`(집었던 자리), 구역 이름, 작업대 위의 한 점(`base_pose_mm`의 xyz) 중 하나입니다.
+    점이면 방향은 잡은 그대로 쓰고, 높이는 잡은 높이로 계산합니다.
+    갈 수 없는 곳은 움직이기 전에 `PLACE_REJECTED`로 거절하므로, 들고 있는 채로 다른 곳을 고를 수 있습니다.
+    """
+    held = executor.held
+    if held is None:
+        raise TaskExecutionError("NOT_HOLDING", "PICK_HOLD로 들고 있는 물체가 없습니다.")
+    width = executor.gripper.get_width_mm()
+    if held.width_mm is not None and width is not None and float(width) < held.width_mm - HELD_WIDTH_SLACK_MM:
+        raise TaskExecutionError(
+            "OBJECT_LOST",
+            f"들고 있던 물체를 놓친 것 같습니다 (폭 {held.width_mm:.1f} → {float(width):.1f} mm). 그리퍼를 확인하세요.",
+        )
+
+    dest, floor_z = command.destination, float(executor.zone_config.floor_z_mm)
+    ctx.tip_above_table_mm = held.tip_above_support_mm
+    if dest.base_pose_mm is not None:
+        x, y, z = (float(v) for v in dest.base_pose_mm[:3])
+        if z > floor_z + TABLE_SLACK_MM:
+            raise TaskExecutionError("PLACE_REJECTED", f"작업대 위가 아닌 곳에는 내려놓지 않습니다 (Z={z:.1f} mm).")
+        pose = [x, y, floor_z + held.tip_above_support_mm] + held.grip_pose_mm[3:]
+    elif dest.zone == HELD_ORIGIN:
+        pose = list(held.grip_pose_mm)
+    elif dest.zone:
+        try:
+            pose = executor._resolve_destination_pose(dest, dest.zone)
+        except TaskExecutionError as exc:
+            raise TaskExecutionError("PLACE_REJECTED", str(exc)) from exc
+    else:
+        raise TaskExecutionError("PLACE_REJECTED", "PLACE_HELD에는 내려놓을 곳(destination)이 필요합니다.")
+
+    bounds = ctx.constraints.workspace_bounds or executor.zone_config.bounds
+    above_z = min(pose[2] + float(ctx.constraints.approach_clearance_mm), bounds.max_z_mm)
+    # 지금 높이로 먼저 옆으로 간다. 비스듬히 내려가면 들고 있는 물체가 다른 물건에 닿을 수 있다
+    over = [pose[0], pose[1], min(max(float(executor.arm.get_pose(ref=0)[2]), above_z), bounds.max_z_mm)] + list(pose[3:])
+    reachable = getattr(executor.arm, "check_pose_reachable", None)
+    for label, goal in (("over", over), ("above", [pose[0], pose[1], above_z] + list(pose[3:])), ("place", pose)):
+        if not bounds.contains_xyz(goal[0], goal[1], max(goal[2], bounds.min_z_mm)):
+            raise TaskExecutionError("PLACE_REJECTED", f"작업 영역 밖입니다: X={goal[0]:.1f}, Y={goal[1]:.1f}")
+        good, why = reachable(goal, ref=0) if callable(reachable) else (True, "")
+        if not good:
+            raise TaskExecutionError("PLACE_REJECTED", f"팔이 닿지 않는 곳입니다 ({label}: {why})")
+
+    executor._emit_event(ctx, TaskPhase.TRANSPORT, "place_held_over", {"pose": over})
+    ctx.step_history.append(
+        executor.execute_arm_step(
+            ArmStep(
+                generator=TargetPose(over, vel_mm_s=ctx.constraints.travel_speed_mm_s),
+                termination=ReachPose(),
+                constraints=ctx.constraints,
+                label="place_held_over",
+            ),
+            cancel_event=ctx.cancel_event,
+            recorder=ctx.recorder,
+        )
+    )
+    descend = executor._execute_place_at_pose(pose, ctx, step_prefix="place_held")
+    return f"들고 있던 물체를 내려놓았습니다 (하강 종료: {descend.terminated_by})"
 
 
 def _skill_place_on_object(executor: TaskExecutor, command: TaskCommand, ctx: _RunContext) -> str:
@@ -532,6 +604,8 @@ def build_default_registry() -> SkillRegistry:
         aliases=("PLACE_ON",),
     )
     reg.register("TIDY", _skill_tidy, wave=1, description="정리 트레이 빈 슬롯에 순차 정리")
+    reg.register("PICK_HOLD", _skill_pick_hold, wave=1, description="물체를 집어 든 채로 기다리기")
+    reg.register("PLACE_HELD", _skill_place_held, wave=1, description="들고 있는 물체를 고른 곳에 내려놓기")
     reg.register("RETURN_LOOKOUT", _skill_return_lookout, wave=1, description="관찰 자세 복귀")
 
     # Wave 2 (비파지/준접촉 스킬)

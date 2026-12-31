@@ -1,8 +1,9 @@
-"""`cobot2_gaze`의 정확도 검사, 손 조절, 학습 자료 모으기, 하루 정리 검증. 웹캠, 소리, 창, 로봇은 쓰지 않는다."""
+"""`cobot2_gaze`의 정확도 검사, 학습 자료 모으기, 하루 정리 검증. 웹캠, 소리, 창, 로봇은 쓰지 않는다."""
 
 from __future__ import annotations
 
 import json
+import os
 import time
 
 import cv2
@@ -17,7 +18,7 @@ from cobot2_gaze.dots import find_stickers, table_points
 from cobot2_gaze.gaze_geometry import vec
 from cobot2_gaze.gaze_model import Look
 from cobot2_gaze.tuning import Tuning
-from test_gaze_package import EYE, live, make_data, until  # noqa: F401  live는 pytest가 쓴다
+from test_gaze_package import EYE, FakeScreen, live, make_data  # noqa: F401  live는 pytest가 쓴다
 
 BOX, PLACES = (0, 900, -300, 300), [(x, y) for y in (-200, 0, 200) for x in (200, 450, 700)]
 
@@ -66,54 +67,86 @@ def test_accuracy_finds_the_bias(ahead):
     assert res["raw"]["mm_median"] > 40 > 15 > res["corrected"]["mm_median"] and "치우침" in report(res)
     now = check(t.samples, t.targets, np.eye(4), lambda Rn, y, p: Rn.T @ vec(y + np.radians(4), p - np.radians(3)), res["order_shift"])
     assert now["corrected"]["mm_median"] < 15 and now["corrected"]["right_hole"] == 1.0
-    assert draw_guide(dots, BOX).shape == draw_result(now, BOX).shape == draw_result(res, BOX).shape
+    assert draw_guide(dots, BOX, '1번 점', 0, True).shape == draw_result(now, BOX).shape == draw_result(res, BOX).shape
     assert evaluate(t.samples[:30], t.targets, np.eye(4)) is None and "못했습니다" in report(None)
 
 
 def test_tuning():
     t = Tuning()
-    a = look((450, 0, 0))
-    assert t.turn(a) is a and not t.used
-    t.nudge("left"), t.nudge("up"), t.nudge("up")
-    assert np.allclose(np.degrees(t.shift(0, 0)), (0.5, 1.0)) and t.used
-    t.signs[0] = -1
-    assert t.turn(a).yaw == -a.yaw and t.turn(a).pitch == a.pitch and "-+" in t.words(True)
+    assert not t.used and t.shift(0.1, 0.2) == (0.1, 0.2)
+    t.yaw, t.pitch = 0.5, 1.0
+    assert t.used and np.allclose(np.degrees(t.shift(0, 0)), (0.5, 1.0))
 
 
-def test_live_keys_and_accuracy_test(live, monkeypatch):  # noqa: F811
-    """창에서 T, 방향키, S, Y, P, 0을 누른다."""
-    from cobot2_gaze import gaze_node, tuning
+def test_accuracy_test_through_the_screen(live, monkeypatch):  # noqa: F811
+    """점이 있으면 재고 저장하고, 없으면 이유를 보여 준다. 결과는 사람이 닫을 때까지 남는다."""
+    from cobot2_gaze import gaze_node
     gaze, _, folder = live
     for name, v in dict(LEAD_S=0.3, SETTLE_S=0.05, COLLECT_S=0.35).items():
         monkeypatch.setattr(accuracy, name, v)
-    monkeypatch.setattr(tuning, "table_points", None)
-    gaze.test.dots, gaze.test.problem = table_points(table_picture(), BOX, BOX)
-    gaze.test.beep = lambda kind: None
-    shown, keys, start = [], [65361, 65362, ord("s"), ord("y"), ord("y"), ord("p"), ord("p"), ord("0"), 65361, ord("t"), 32, ord("c")], time.time()
-    for name in ("namedWindow", "setWindowTitle", "resizeWindow", "setMouseCallback", "destroyWindow"):
-        monkeypatch.setattr(cv2, name, lambda *a: None)
-    monkeypatch.setattr(cv2, "imshow", lambda name, img: shown.append(name))
-    seen = []
+    screen, start = gaze.screen, time.time()
+    gaze.first, gaze.test.beep = "test", lambda kind: None
+    screen.press = lambda: 27 if "result" in screen.shown else -1
+    assert gaze.test.problem
+    gaze_node.run_screen(gaze)
+    assert screen.shown == ["result"] and not list((folder / "results/gaze_table_test").glob("*.json"))
 
-    def key(_ms):
-        time.sleep(0.01)
+    gaze.test.dots, gaze.test.problem = table_points(table_picture(), BOX, BOX)
+    screen.shown.clear()
+
+    def key():
         assert time.time() - start < 20
         run = gaze.test.run
         if run is not None and 0 <= run.k < 9:
             gaze.tracker.target = run.targets[run.k]
-        if keys:
-            seen.append((gaze.tuning.yaw, gaze.tuning.pitch, gaze.tuning.smooth, tuple(gaze.tuning.signs)))
-            return keys.pop(0)
-        return ord("q") if "accuracy result" in shown else -1
-    monkeypatch.setattr(cv2, "waitKeyEx", key)
-    gaze_node.run_window(gaze)
-    assert seen[1][0] == 0.5 and seen[2][1] == 0.5 and seen[3][2] is False and seen[4][3] == (-1, 1) and seen[6][3] == (1, -1) and seen[8][:2] == (0, 0)
-    assert {"gaze", "look order", "accuracy result"} == set(shown)
+        return 27 if "result" in screen.shown else -1
+    screen.press = key
+    gaze_node.run_screen(gaze)
+    assert set(screen.shown) == {"test", "result"} and screen.shown.count("test") >= 18
     f = sorted((folder / "results/gaze_table_test").glob("*.json"))[-1]
     d = json.loads(f.read_text())
     assert d["kind"] == "test" and d["result"]["raw"]["mm_median"] < 5 and f.with_suffix(".png").exists()
     assert gaze.store.latest_calibration(gaze.user) is None and gaze.store.status()["gaze"] is None        # 보정으로 쓰이지 않는다
-    assert np.allclose(gaze.store.tested_bias(gaze.user), 0, atol=0.3) and abs(gaze.tuning.yaw) < 0.3
+    assert np.allclose(gaze.store.tested_bias(gaze.user), 0, atol=0.3)
+
+
+def test_collect_node(tmp_path, monkeypatch):
+    """앱이 보여 줄 그림을 보내고, 앱의 키로 한 바퀴를 한다. 얼굴 사진은 자료 폴더에만 남는다."""
+    os.environ.setdefault("ROS_AUTOMATIC_DISCOVERY_RANGE", "LOCALHOST")
+    import rclpy
+    from cobot2_gaze import collect_node
+    from rclpy.parameter import Parameter
+    make_data(tmp_path)
+    monkeypatch.setattr(collect, "beep", lambda kind: None)
+    monkeypatch.setattr(collect, "WAIT_S", 0.02)
+    monkeypatch.setattr(collect, "COLLECT_S", 0.3)
+    monkeypatch.setattr(collect_node, "find_stickers", lambda *a: [])
+
+    class Tracker:
+        face, scale, target = np.full((224, 224, 3), 128, np.uint8), 1.0, (450, 0, 0)
+
+        def read(self, now):
+            time.sleep(0.005)
+            return np.zeros((720, 1280, 3), np.uint8), look(self.target, t=now)
+    rclpy.init()
+    node = None
+    try:
+        params = [Parameter("data_dir", value=str(tmp_path))]
+        with pytest.raises(RuntimeError):                                  # 테이블에 점이 없다
+            collect_node.CollectNode(Tracker(), FakeScreen(), parameter_overrides=params)
+        monkeypatch.setattr(collect_node, "table_points", lambda *a: table_points(table_picture(), BOX, BOX))
+        node = collect_node.CollectNode(Tracker(), FakeScreen(), parameter_overrides=params)
+        start, training = time.time(), node.store.training
+        node.screen.press = lambda: 27 if collect.finished(training) or time.time() - start > 30 else 32
+        collect_node.run_screen(node)
+        assert len(collect.finished(training)) == 1 and len(list(training.glob("*/look_*.npz"))) == 9 and set(node.screen.shown) == {"collect"}
+        (training / "empty").mkdir()
+        node.clean()
+        assert not (training / "empty").exists() and "1바퀴 끝" in collect.status(training)
+    finally:
+        if node is not None:
+            node.destroy_node()
+        rclpy.try_shutdown()
 
 
 def test_collect_round(tmp_path, monkeypatch):

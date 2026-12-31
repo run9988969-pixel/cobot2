@@ -1,0 +1,263 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>아이트래킹 모델 1차 비교 — 평가 지표와 단점·보완점</title>
+<style>
+  :root { --bg:#fbfaf7; --fg:#1f2328; --muted:#5d6470; --line:#e3e0d8; --card:#fff;
+          --accent:#2f6feb; --warn:#b4540a; --ok:#1a7f37; --code:#f3f1ec; }
+  @media (prefers-color-scheme: dark) {
+    :root { --bg:#16181c; --fg:#e6e6e6; --muted:#9aa1ab; --line:#2c3038; --card:#1d2026;
+            --accent:#6ea0ff; --warn:#f0a050; --ok:#5cc36f; --code:#23262d; } }
+  * { box-sizing:border-box; }
+  body { margin:0; background:var(--bg); color:var(--fg);
+         font:16px/1.7 -apple-system,"Pretendard","Noto Sans KR","Apple SD Gothic Neo",sans-serif; }
+  main { max-width:960px; margin:0 auto; padding:48px 24px 96px; }
+  h1 { font-size:2rem; line-height:1.3; margin:0 0 8px; }
+  h2 { font-size:1.4rem; margin:56px 0 12px; padding-top:16px; border-top:1px solid var(--line); }
+  h3 { font-size:1.1rem; margin:28px 0 8px; }
+  .sub { color:var(--muted); margin:0 0 24px; }
+  nav { background:var(--card); border:1px solid var(--line); border-radius:10px; padding:14px 20px; }
+  nav ol { margin:0; padding-left:20px; } nav a { color:var(--accent); text-decoration:none; }
+  code { font-family:ui-monospace,Menlo,monospace; font-size:.88em; background:var(--code); padding:1px 5px; border-radius:4px; }
+  table { width:100%; border-collapse:collapse; margin:12px 0; font-size:.92em; }
+  th, td { border-bottom:1px solid var(--line); padding:8px 10px; text-align:left; vertical-align:top; }
+  th { color:var(--muted); font-weight:600; }
+  .card { background:var(--card); border:1px solid var(--line); border-radius:10px; padding:16px 20px; margin:16px 0; }
+  .warn { border-left:4px solid var(--warn); } .ok { border-left:4px solid var(--ok); }
+  .tag { display:inline-block; font-size:.78em; padding:1px 8px; border-radius:10px; border:1px solid var(--line); color:var(--muted); margin-right:4px; }
+  .model { background:var(--card); border:1px solid var(--line); border-radius:10px; padding:4px 20px 12px; margin:16px 0; }
+  .model h3 { margin-top:16px; }
+  .src { font-size:.85em; color:var(--muted); }
+  .src a { color:var(--accent); word-break:break-all; }
+</style>
+</head>
+<body>
+<main>
+  <h1>아이트래킹 모델 1차 비교</h1>
+  <p class="sub">평가 지표 정의, 후보 모델별 단점과 보완점 조사 · 2026-12-23 · GPU 실험 없이 문헌 조사와 노트북(CPU) 측정 기준</p>
+
+  <nav><ol>
+    <li><a href="#scope">목적과 범위</a></li>
+    <li><a href="#protocol">평가 방법</a></li>
+    <li><a href="#metrics">평가 지표</a></li>
+    <li><a href="#models">후보 모델별 단점과 보완점</a></li>
+    <li><a href="#common">공통 단점과 보완 방법</a></li>
+    <li><a href="#select">1차 선정 기준</a></li>
+    <li><a href="#next">다음 단계</a></li>
+    <li><a href="#sources">출처</a></li>
+  </ol></nav>
+
+  <h2 id="scope">1. 목적과 범위</h2>
+  <ul>
+    <li><b>목적</b>: 화면 밖 물체를 바라보면 로봇에게 그 물체를 전달하는 시스템에 쓸 시선 추정 방식을 고르기 위한 1차 비교입니다.</li>
+    <li><b>이번 단계에서 하는 것</b>: 평가 지표 정의, 모델별 알려진 단점과 보완 방법 조사, MediaPipe 기준선 측정</li>
+    <li><b>이번 단계에서 하지 않는 것</b>: GPU 모델 실행. 2차 비교에서 각 후보의 단점을 보완한 뒤 진행합니다.</li>
+  </ul>
+  <div class="card warn">
+    <b>화면 평가는 대리 지표입니다.</b> 실제 과제는 화면보다 멀고 아래쪽에 있는 물체를 보는 것이라 오차가 더 커질 수 있습니다. 화면 평가로 후보를 거른 뒤, 최종 후보는 실제 작업 공간에서 다시 평가해야 합니다.
+  </div>
+
+  <h2 id="protocol">2. 평가 방법</h2>
+  <p>녹화와 평가를 분리해서 <b>모든 모델이 같은 영상으로 평가받도록</b> 했습니다.</p>
+  <table>
+    <tr><th>단계</th><th>내용</th><th>도구</th></tr>
+    <tr><td>녹화</td><td>준비 5초 → 보정 점 17개(각 1.7초) → 시험 점 18개(화면 9칸마다 칸 안의 무작위 위치에 점 하나, 2바퀴, 순서 무작위, 각 2초). 약 70초. 웹캠 1280×720, 30fps 영상과 프레임별 점 위치를 저장</td><td><code>gaze_record.py</code></td></tr>
+    <tr><td>특징 추출</td><td>모델마다 영상의 각 프레임을 시선 값(특징 또는 각도)으로 변환</td><td><code>evaluate.py</code> 어댑터</td></tr>
+    <tr><td>보정</td><td>보정 구간 데이터로 시선 값을 화면 좌표로 바꾸는 릿지 회귀를 학습. 모든 모델에 같은 방법 적용</td><td>공통</td></tr>
+    <tr><td>채점</td><td>시험 점이 뜬 뒤 0.6~2.0초 구간만 사용. 눈이 이동 중인 첫 0.6초는 제외</td><td>공통</td></tr>
+  </table>
+
+  <h2 id="metrics">3. 평가 지표</h2>
+  <p>정확도, 정밀도, 데이터 손실은 시선 추적 분야에서 일반적으로 쓰는 정의(Holmqvist 등)를 따랐습니다. 9칸 적중률과 도달 시간은 우리 과제에 맞춰 추가했습니다. 목표값은 1차 선정용으로 제안하는 출발점이며, 결과를 보고 조정합니다.</p>
+  <table>
+    <tr><th>지표</th><th>정의</th><th>단위</th><th>프로젝트에서의 의미</th><th>제안 목표</th></tr>
+    <tr><td><b>9칸 적중률</b></td><td>시험 점마다 구간 중앙값 추정 위치가 맞는 칸에 들어간 비율</td><td>%</td><td>"맞는 물체를 골랐는가"에 가장 가까운 지표</td><td>≥ 90%</td></tr>
+    <tr><td><b>정확도</b></td><td>추정 위치(구간 중앙값)와 실제 점 사이 거리의 평균</td><td>cm, °</td><td>물체 사이 간격을 얼마나 띄워야 하는지 결정</td><td>≤ 3cm (약 3.5°)</td></tr>
+    <tr><td>가로·세로 오차</td><td>정확도를 가로(|dx|)와 세로(|dy|)로 분리</td><td>cm</td><td>세로 약점 확인</td><td>세로 ≤ 가로 × 1.5</td></tr>
+    <tr><td><b>줄별 오차</b></td><td>화면 위·가운데·아래 줄의 정확도</td><td>cm</td><td>실제 물체는 눈보다 아래에 있어서 <b>아래 줄 오차가 특히 중요</b></td><td>아래 줄 ≤ 3.5cm</td></tr>
+    <tr><td>쏠림</td><td>오차 벡터의 평균(dx, dy). 부호가 있음</td><td>cm</td><td>보정으로 고칠 수 있는 계통 오차인지 판단</td><td>|평균| ≤ 1cm</td></tr>
+    <tr><td>정밀도 SD</td><td>한 점을 보는 동안 추정 위치의 표준편차</td><td>cm</td><td>응시 시간으로 선택할 때의 안정성</td><td>≤ 1cm</td></tr>
+    <tr><td>정밀도 RMS-S2S</td><td>연속 프레임 사이 이동 거리의 제곱평균제곱근</td><td>cm</td><td>프레임 단위 떨림. SD와 순위가 다를 수 있어 둘 다 기록</td><td>참고용</td></tr>
+    <tr><td><b>데이터 손실</b></td><td>얼굴 미검출이나 깜빡임으로 값이 없는 프레임 비율(1 − 유효 비율)</td><td>%</td><td>손을 쓰기 어려운 사용자에게 끊김은 치명적</td><td>≤ 10% (필수)</td></tr>
+    <tr><td>도달 시간</td><td>점이 뜬 뒤 3프레임 중앙값이 처음으로 3cm 안에 들어올 때까지의 시간</td><td>초</td><td>반응 속도. 필터 지연 포함</td><td>≤ 0.6초</td></tr>
+    <tr><td>처리 속도</td><td>평가 컴퓨터에서의 프레임 처리 속도</td><td>fps</td><td>실시간 사용 가능 여부. <b>측정한 컴퓨터를 함께 기록</b>(CPU 값과 GPU 값은 비교 불가)</td><td>최종 장비에서 ≥ 15fps</td></tr>
+  </table>
+  <p class="src">각도 환산: 각도 = atan(오차 cm / 눈과 화면 사이 거리 cm). 거리는 MediaPipe 머리 변환 행렬로 추정하며 실측값이 아닙니다.</p>
+
+  <h3>기준선: MediaPipe + 보정 (2026-12-23 측정, 1명, 1회)</h3>
+  <table>
+    <tr><th>항목</th><th>1차 버전</th><th>개선 버전</th></tr>
+    <tr><td>정확도</td><td>5.5cm (6.3°)</td><td><b>2.5cm (3.3°)</b></td></tr>
+    <tr><td>가로 / 세로 오차</td><td>3.2 / 3.6cm</td><td>0.9 / 2.2cm</td></tr>
+    <tr><td>정밀도 SD</td><td>0.5cm</td><td>0.8cm</td></tr>
+    <tr><td>추정 거리</td><td>약 50cm</td><td>약 44cm</td></tr>
+  </table>
+  <p class="src">이 값은 <code>gaze_screen.py</code>의 검증 9점으로 잰 것이며, 위 녹화·평가 방식으로 잰 값이 아닙니다. 1차 비교 전에 <code>gaze_record.py</code>로 다시 측정해야 합니다.</p>
+
+  <h2 id="models">4. 후보 모델별 단점과 보완점</h2>
+  <p>문헌 수치는 데이터셋과 평가 조건이 서로 달라서 <b>직접 비교할 수 없습니다</b>. 방향을 잡는 참고용으로만 보고, 순위는 우리 녹화로 정합니다.</p>
+
+  <table>
+    <tr><th>모델</th><th>방식</th><th>입력</th><th>보정</th><th>1차 비교 포함</th></tr>
+    <tr><td>MediaPipe + 보정 (현재)</td><td>랜드마크 + 회귀</td><td>원본 프레임</td><td>필수</td><td>기준선</td></tr>
+    <tr><td>WebGazer</td><td>눈 영역 + 회귀</td><td>브라우저</td><td>필수</td><td>참고(브라우저 전용)</td></tr>
+    <tr><td>WebEyeTrack</td><td>경량 모델 + 머리 자세 + 소수 보정</td><td>브라우저</td><td>약 9점</td><td>조사</td></tr>
+    <tr><td>EyeTrax</td><td>Python, 웹캠 + 보정</td><td>원본 프레임</td><td>필수</td><td>조사</td></tr>
+    <tr><td>L2CS-Net</td><td>3D 시선 각도</td><td>얼굴 자르기</td><td>선택</td><td>후보</td></tr>
+    <tr><td>GazeTR</td><td>3D 시선 각도</td><td>정규화</td><td>선택</td><td>후보</td></tr>
+    <tr><td>PureGaze</td><td>3D 시선 각도</td><td>정규화</td><td>선택</td><td>후보</td></tr>
+    <tr><td>UniGaze</td><td>3D 시선 각도 (대규모 사전학습)</td><td>정규화</td><td>선택</td><td>후보 (B 크기)</td></tr>
+    <tr><td>MCGaze, GaT</td><td>3D 시선 각도 (영상)</td><td>연속 프레임</td><td>선택</td><td>제외 권장</td></tr>
+    <tr><td>Gaze-LLE</td><td>시선 대상 지도</td><td>장면 카메라</td><td>없음</td><td>별도 평가(로봇 카메라)</td></tr>
+  </table>
+
+  <div class="model">
+    <h3>MediaPipe FaceLandmarker + 보정 회귀 <span class="tag">현재 기준선</span> <span class="tag">CPU</span></h3>
+    <p><b>장점</b>: 가볍고(노트북 CPU에서 약 26fps), 설치가 쉽고, 머리 자세와 깜빡임 정보를 함께 줍니다.</p>
+    <p><b>단점</b></p>
+    <ul>
+      <li>세로 오차가 가로의 약 2.4배입니다(2.2cm 대 0.9cm). 세로 이동 폭이 작고, 눈꺼풀이 같이 움직이고, 홍채가 가려지면 모델이 위치를 추측합니다.</li>
+      <li>보정 후 머리를 움직이면 오차가 커집니다(측정은 아직 안 함).</li>
+      <li>예측이 화면 가운데로 눌리고 한쪽으로 쏠리는 경향이 있었습니다(1차 버전).</li>
+    </ul>
+    <p><b>적용한 보완</b>: 특징 22개 → 6개, 정규화 강도 조정, 불량 보정 점 재측정, 검증 기반 쏠림 보정, 해상도 1280×720, One-Euro 필터</p>
+    <p><b>추가 보완 후보</b>: 웹캠을 눈높이 아래로 옮기기, 머리가 움직일 때만 머리 자세 특징 반영, 보정 점을 세로로 늘리기(4×5), 머리 이동 시 자동 재보정</p>
+  </div>
+
+  <div class="model">
+    <h3>WebGazer <span class="tag">브라우저</span></h3>
+    <p><b>알려진 성능</b>: 가장 좋은 설정에서 약 3~4°라는 평가가 있습니다. 머리를 고정한 통제 조건에서는 더 낮은 값도 보고됐습니다.</p>
+    <p><b>단점</b></p>
+    <ul>
+      <li>머리 자세를 모델링하지 않아 <b>머리가 움직이면 정확도가 떨어집니다.</b></li>
+      <li>시간이 지나면 오차가 커집니다. WebEyeTrack 논문의 비교에서 약 20분 동안 7.79cm에서 11.62cm로 49% 늘었습니다.</li>
+      <li>클릭으로 다시 보정하는 방식이라 손을 쓰기 어려운 사용자에게 맞지 않습니다.</li>
+    </ul>
+    <p><b>보완점</b>: 머리 자세 반영, 응시 기반 재보정. 브라우저 전용이라 녹화 영상으로 평가하려면 별도 작업이 필요합니다.</p>
+  </div>
+
+  <div class="model">
+    <h3>WebEyeTrack <span class="tag">브라우저</span> <span class="tag">2025</span></h3>
+    <p><b>특징</b>: 경량 시선 모델에 모델 기반 머리 자세 추정을 더하고, <b>보정 샘플 9개 정도로 기기에서 개인 맞춤</b>을 합니다.</p>
+    <p><b>단점</b>: 같은 비교에서 시간에 따른 오차 증가가 20%로 WebGazer보다 작지만, 여전히 늘어납니다. 이 방식 자체의 절대 정확도 수치는 이번 조사에서 확인하지 못했습니다.</p>
+    <p><b>참고할 점</b>: "머리 자세 + 소수 보정" 구조는 현재 MediaPipe 버전의 보완 방향과 같습니다.</p>
+  </div>
+
+  <div class="model">
+    <h3>L2CS-Net <span class="tag">3D 각도</span> <span class="tag">얼굴 자르기</span> <span class="tag">2022</span></h3>
+    <p><b>알려진 성능</b>: MPIIGaze 3.92°, Gaze360 10.41°(원 논문)</p>
+    <p><b>단점</b></p>
+    <ul>
+      <li>로봇 환경 연구에서는 성적이 낮았습니다. NICO 연구에서 평균 19.65°였고, 책상 면 오차 중앙값 17.66cm로 책상 면 오차만은 상위권이었습니다. Gaze4HRI 처음 보는 환경 시험에서는 하위권이었습니다.</li>
+      <li>머리와 시선 방향이 다를 때 오차가 늘어납니다. 머리-시선 차이 1°당 약 0.50°(Gaze4HRI, 요약본 수치).</li>
+      <li>Gaze360으로만 학습해서 정면 근거리 상황에 최적화돼 있지 않습니다.</li>
+    </ul>
+    <p><b>보완점</b>: 사용자별 보정 회귀 적용(평가 방식에 이미 포함), 원래 구현의 얼굴 자르기 방식 그대로 사용, 여러 프레임 평균</p>
+  </div>
+
+  <div class="model">
+    <h3>GazeTR <span class="tag">3D 각도</span> <span class="tag">정규화</span></h3>
+    <p><b>알려진 성능</b>: MPIIGaze 약 4.00°(2차 인용). Gaze4HRI에서 ETH-XGaze 학습 버전은 PureGaze와 함께 상위권(조명 조건 평균 약 11~12°)</p>
+    <p><b>단점</b></p>
+    <ul>
+      <li>NICO 연구에서 책상 면 오차 중앙값이 가장 컸습니다(22.85cm).</li>
+      <li>화면만 보는 좁은 범위 연구에서는 프레임 단위 오차가 가장 컸다는 보고가 있습니다.</li>
+      <li>정규화 전처리가 필요해서 머리 자세와 카메라 내부 파라미터가 있어야 합니다.</li>
+    </ul>
+    <p><b>보완점</b>: ETH-XGaze 학습 버전 사용, 정규화 입력 사용, 웹캠 초점거리를 화각으로 근사하거나 측정</p>
+  </div>
+
+  <div class="model">
+    <h3>PureGaze <span class="tag">3D 각도</span> <span class="tag">정규화</span> <span class="tag">2022</span></h3>
+    <p><b>특징</b>: 조명이나 사람 생김새처럼 시선과 무관한 정보를 특징에서 걸러내도록 학습합니다. 시선 추정 분야 첫 도메인 일반화 프레임워크라고 소개됩니다.</p>
+    <p><b>알려진 성능</b>: Gaze4HRI에서 ETH-XGaze 학습 버전이 <b>가장 안정적</b>이었습니다. 머리-시선 차이에 따른 오차 증가가 거의 없고(1°당 0.05°), 카메라 시점 변화에도 강했습니다. RTX A4000에서 약 518fps(요약본 수치).</p>
+    <p><b>단점</b></p>
+    <ul>
+      <li><b>가까운 거리와 아래쪽 시선</b>에서 오차가 커집니다. 가장 가까울 때 14.95°, 가장 멀 때 6.85°(요약본 수치).</li>
+      <li>대상 환경 데이터 없이 일반화하는 방식이라, 대상 환경에 맞춰 적응시키는 방법보다 항상 낫지는 않습니다.</li>
+      <li>yaw/pitch 표기 규칙이 달라 3D 변환 함수를 고쳐야 할 수 있다고 저장소에 안내돼 있습니다.</li>
+    </ul>
+    <p><b>보완점</b>: ETH-XGaze 학습 버전과 정규화 입력 사용, 카메라를 눈높이 아래에 두기, 좌표 규칙 확인</p>
+  </div>
+
+  <div class="model">
+    <h3>UniGaze <span class="tag">3D 각도</span> <span class="tag">ViT</span> <span class="tag">WACV 2026</span></h3>
+    <p><b>특징</b>: 야외 얼굴 데이터로 마스크 오토인코더 사전학습을 한 뒤 시선을 학습합니다. 처음 보는 환경에서의 성능을 크게 개선했다고 보고됩니다. B, L, H 크기와 학습 가중치가 공개돼 있습니다.</p>
+    <p><b>단점</b>: 모델이 커서(특히 L, H) CPU에서는 매우 느릴 것으로 예상됩니다. 이번 조사에서 MPIIGaze나 Gaze360 기준 수치는 확인하지 못했습니다.</p>
+    <p><b>보완점</b>: 1차에서는 B 크기만 사용, 정규화 입력 사용</p>
+  </div>
+
+  <div class="model">
+    <h3>MCGaze, GaT <span class="tag">영상 입력</span></h3>
+    <p><b>단점</b>: 머리-시선 차이에 민감합니다(MCGaze 1°당 0.99°). 느리고(RTX A4000에서 MCGaze 약 20fps, GaT 약 68fps), 연속 프레임 입력이 필요합니다(Gaze4HRI, 요약본 수치).</p>
+    <p><b>판단</b>: 1차 비교에서 제외하는 것을 권장합니다.</p>
+  </div>
+
+  <div class="model">
+    <h3>Gaze-LLE <span class="tag">시선 대상</span> <span class="tag">CVPR 2025</span></h3>
+    <p><b>특징</b>: 사람과 물체가 함께 보이는 장면 이미지에서 "어디를 보는지" 지도를 바로 예측합니다. 고정된 DINOv2 위에 작은 디코더를 얹은 구조이고 코드가 공개돼 있습니다.</p>
+    <p><b>단점</b>: 사용자 얼굴을 찍는 웹캠이 아니라 장면 카메라가 필요해서 화면 평가로는 비교할 수 없습니다.</p>
+    <p><b>보완점</b>: 로봇 RealSense로 사용자와 책상을 함께 찍는 구조를 2차에서 별도 평가합니다. 웹캠과 로봇 사이 좌표 변환 문제를 피할 수 있는 대안입니다.</p>
+  </div>
+
+  <h2 id="common">5. 공통 단점과 보완 방법</h2>
+  <table>
+    <tr><th>공통 단점</th><th>근거</th><th>보완 방법</th></tr>
+    <tr><td><b>아래쪽 시선</b></td><td>Gaze4HRI: 가파르게 아래를 보면 모든 모델이 실패. MediaPipe 기준선도 세로 오차가 가장 큼</td><td>카메라를 눈높이 아래에 두기, 머리 숙임 각도 반영, 보정 점을 아래쪽에 더 촘촘히</td></tr>
+    <tr><td><b>머리 움직임</b></td><td>WebGazer 정확도 저하, WebEyeTrack 논문 지적</td><td>머리 자세 특징이나 정규화 입력 사용, 머리 이동 감지 시 재보정</td></tr>
+    <tr><td><b>개인차</b></td><td>3D 모델도 사람별 오차가 큼. ETH-XGaze 논문은 개인 보정의 큰 효과를 보고</td><td>소수 점 개인 보정(FAZE 3점, WebEyeTrack 9점, EMC-Gaze 16점에서 8.82°). 우리 평가는 17점 보정을 공통 적용</td></tr>
+    <tr><td><b>시간에 따른 변화</b></td><td>WebGazer 20분 동안 49% 증가</td><td>세션 시작과 머리 이동 시 응시 기반 재보정. 장시간 녹화로 별도 측정</td></tr>
+    <tr><td><b>처음 보는 환경</b></td><td>여러 연구에서 데이터셋이 바뀌면 성능이 크게 떨어짐</td><td>ETH-XGaze 학습 모델 우선, 대규모 사전학습 모델(UniGaze) 검토, 우리 환경에서 직접 평가</td></tr>
+    <tr><td><b>떨림</b></td><td>프레임 단위 추정은 흔들림이 큼</td><td>One-Euro 필터, 여러 프레임 중앙값, 응시 시간 기반 선택</td></tr>
+    <tr><td><b>각도 오차가 공간에서 커짐</b></td><td>NICO: 책상 면 오차 중앙값 16~22cm</td><td>물체 간격 확보, "시선으로 후보 선택 → 로봇이 가리키고 → 사용자가 확인" 구조, 음성과 결합</td></tr>
+    <tr><td>안경·조명</td><td>NICO는 안경 조건을 따로 녹화, Gaze4HRI는 조명 조건 시험</td><td>녹화 조건에 안경 유무와 조명을 기록하고 나눠서 분석</td></tr>
+  </table>
+
+  <h2 id="select">6. 1차 선정 기준</h2>
+  <div class="card">
+    <b>필수 조건</b>: 데이터 손실 10% 이하, 우리 녹화로 실행 가능, 코드와 가중치 공개
+  </div>
+  <p>필수 조건을 통과한 모델은 아래 가중치로 점수를 매겨 상위 2~3개를 2차 비교 후보로 정합니다. 가중치는 제안값이고 팀에서 조정할 수 있습니다.</p>
+  <table>
+    <tr><th>항목</th><th>가중치</th><th>이유</th></tr>
+    <tr><td>9칸 적중률</td><td>30%</td><td>물체 선택 성공에 가장 직접적</td></tr>
+    <tr><td>아래 줄 오차</td><td>25%</td><td>실제 물체가 눈보다 아래에 있음</td></tr>
+    <tr><td>정확도(전체)</td><td>20%</td><td>물체 간격 설계 기준</td></tr>
+    <tr><td>정밀도(SD)</td><td>10%</td><td>응시 기반 선택 안정성</td></tr>
+    <tr><td>보완 가능성</td><td>10%</td><td>쏠림처럼 보정으로 고칠 수 있는 오차인지, 개선 여지</td></tr>
+    <tr><td>구현 부담</td><td>5%</td><td>전처리 복잡도, 의존성, 예상 속도</td></tr>
+  </table>
+  <p><b>녹화 조건 제안</b>: 참가자 3~5명 × (웹캠 화면 위 / 눈높이 아래) × (안경 있음 / 없음, 해당자만). 참가자는 실명 대신 코드(P01 등)로 기록하고, 얼굴 영상은 본인 동의를 받아 내부에서만 보관합니다.</p>
+
+  <h2 id="next">7. 다음 단계</h2>
+  <ol>
+    <li>MediaPipe 기준선을 <code>gaze_record.py</code> + <code>evaluate.py</code>로 다시 측정</li>
+    <li>카메라 위치 비교(화면 위 대 눈높이 아래), MediaPipe만으로 진행</li>
+    <li>후보 모델의 전처리 방식(얼굴 자르기, 정규화)과 가중치 공개 여부 확인</li>
+    <li>2차: 각 후보의 단점을 보완한 뒤 GPU 컴퓨터에서 같은 녹화로 비교하고 실시간 속도 측정</li>
+    <li>최종 후보를 실제 작업 공간(화면 밖 물체)에서 평가</li>
+  </ol>
+
+  <h2 id="sources">8. 출처</h2>
+  <p class="src">문헌 수치 중 "요약본 수치"로 표시한 것은 논문 전체를 직접 읽지 못해 원문과 대조하지 않은 값입니다. 인용하기 전에 원문을 확인하세요.</p>
+  <ul class="src">
+    <li>L2CS-Net — <a href="https://arxiv.org/pdf/2203.03339">arxiv.org/pdf/2203.03339</a></li>
+    <li>Gaze Estimation for HRI: NICO Platform — <a href="https://arxiv.org/html/2509.24001v2">arxiv.org/html/2509.24001v2</a></li>
+    <li>Gaze4HRI — <a href="https://arxiv.org/html/2605.04770v1">arxiv.org/html/2605.04770v1</a></li>
+    <li>PureGaze — <a href="https://arxiv.org/abs/2103.13173">arxiv.org/abs/2103.13173</a>, <a href="https://github.com/yihuacheng/PureGaze">github.com/yihuacheng/PureGaze</a></li>
+    <li>UniGaze — <a href="https://arxiv.org/abs/2502.02307">arxiv.org/abs/2502.02307</a>, <a href="https://github.com/ut-vision/unigaze">github.com/ut-vision/unigaze</a></li>
+    <li>Gaze-LLE — <a href="https://openaccess.thecvf.com/content/CVPR2025/html/Ryan_Gaze-LLE_Gaze_Target_Estimation_via_Large-Scale_Learned_Encoders_CVPR_2025_paper.html">CVPR 2025</a></li>
+    <li>WebEyeTrack — <a href="https://arxiv.org/html/2508.19544v1">arxiv.org/html/2508.19544v1</a></li>
+    <li>WebGazer — <a href="https://webgazer.cs.brown.edu/">webgazer.cs.brown.edu</a></li>
+    <li>EMC-Gaze — <a href="https://arxiv.org/html/2603.12388v1">arxiv.org/html/2603.12388v1</a></li>
+    <li>FAZE (Few-Shot Adaptive Gaze Estimation) — <a href="https://arxiv.org/pdf/1905.01941">arxiv.org/pdf/1905.01941</a></li>
+    <li>ETH-XGaze — <a href="https://arxiv.org/pdf/2007.15837">arxiv.org/pdf/2007.15837</a></li>
+    <li>Adapting Gaze Estimation to Narrow-Range Screen Viewing — <a href="https://arxiv.org/html/2610.11036v1">arxiv.org/html/2610.11036v1</a></li>
+    <li>시선 추적 데이터 품질 지표(정확도, 정밀도, 데이터 손실) — <a href="https://pmc.ncbi.nlm.nih.gov/articles/PMC7725698">PMC7725698</a>, <a href="https://pmc.ncbi.nlm.nih.gov/articles/PMC10700439">PMC10700439</a></li>
+    <li>EyeTrax — <a href="https://pypi.org/project/eyetrax/">pypi.org/project/eyetrax</a></li>
+  </ul>
+</main>
+</body>
+</html>

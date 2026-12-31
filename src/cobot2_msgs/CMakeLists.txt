@@ -26,6 +26,8 @@ rosidl_generate_interfaces(${PROJECT_NAME}
   "msg/GazeSelection.msg"
   "msg/GazeRequest.msg"
   "msg/GazeStatus.msg"
+  "msg/GazeView.msg"
+  "msg/GazeInput.msg"
   "msg/OrchestratorState.msg"
   "srv/EstimateGrasp.srv"
   "srv/RefineGrasp.srv"

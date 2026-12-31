@@ -30,6 +30,21 @@ def frames(q):
     return shoulder, elbow, wrist, wrist @ _step("z", q[5], (0, 0, 121))
 
 
+def many(Q):
+    """frames()를 여러 자세에 한꺼번에. 넷 모두 (n, 4, 4)"""
+    Q = np.radians(np.atleast_2d(np.asarray(Q, float)))
+
+    def step(axis, k, move=(0, 0, 0)):
+        T, c, s = np.tile(np.eye(4), (len(Q), 1, 1)), np.cos(Q[:, k]), np.sin(Q[:, k])
+        i, j = (0, 1) if axis == "z" else (2, 0)
+        T[:, i, i], T[:, i, j], T[:, j, i], T[:, j, j], T[:, :3, 3] = c, -s, s, c, move
+        return T
+    shoulder = step("z", 0, (0, 0, 135)) @ step("y", 1, (0, 6.2, 0))
+    elbow = shoulder @ step("y", 2, (0, 0, 411))
+    wrist = elbow @ step("z", 3, (0, 0, 368)) @ step("y", 4)
+    return shoulder, elbow, wrist, wrist @ step("z", 5, (0, 0, 121))
+
+
 def flange(q):
     return frames(q)[3]
 

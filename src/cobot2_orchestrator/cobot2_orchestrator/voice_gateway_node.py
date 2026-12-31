@@ -27,7 +27,7 @@ from rclpy.node import Node
 from std_msgs.msg import String
 from std_srvs.srv import SetBool
 
-from cobot2_msgs.msg import GazeRequest, GazeStatus, VoiceEvent, VoiceSentence, VoiceStatus
+from cobot2_msgs.msg import GazeRequest, GazeStatus, OrchestratorState, VoiceEvent, VoiceSentence, VoiceStatus
 from cobot2_msgs.srv import SubmitUtterance
 
 from .boundary_adapters import parse_legacy_voice_keyword_json
@@ -171,11 +171,25 @@ class VoiceGatewayNode(Node):
         self.create_subscription(
             GazeStatus, str(self.get_parameter("gaze_status_topic").value), self._on_gaze_status, 10, callback_group=self._cb_in
         )
+        self.create_subscription(
+            OrchestratorState, "/cobot2/orchestrator_state", self._on_task_state, 20, callback_group=self._cb_in
+        )
         self._dialog.start()
 
     def _on_gaze_status(self, msg: GazeStatus) -> None:
         self._dialog.on_status(
             {k: getattr(msg, k) for k in ("stage", "number", "count", "problem", "note", "result_id", "result")}
+        )
+
+    def _on_task_state(self, msg: OrchestratorState) -> None:
+        self._dialog.on_task(
+            {
+                "state": msg.state,
+                "holding": bool(msg.holding_object),
+                "action": msg.last_action,
+                "error": msg.last_error_code,
+                "utterance": int(msg.active_utterance_id),
+            }
         )
 
     def _send_gaze_request(self, action: str, number: int = 0, direction: str = "", heard: Optional[float] = None) -> None:
@@ -194,7 +208,7 @@ class VoiceGatewayNode(Node):
         return True
 
     def _send_status(self, d: dict) -> None:
-        msg = VoiceStatus(**d)
+        msg = VoiceStatus(**d, question=self._dialog.question if self._dialog is not None else "")
         msg.header.stamp = self.get_clock().now().to_msg()
         self._pub_status.publish(msg)
 

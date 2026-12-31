@@ -2,14 +2,12 @@
 
 테이블의 점과 벽의 스티커를 차례로 보고, 볼 때마다 얼굴 사진(224x224)과 정답 방향을 함께 남긴다.
 얼굴 사진은 이 PC의 <시선 자료 폴더>/data/gaze_train 에만 저장한다. 지우려면 그 폴더를 지운다. 저장소에 올리지 않는다.
-    <시선 모델이 있는 python> -m cobot2_gaze.collect --data-dir <시선 자료 폴더>            다음 바퀴를 한다
-    <시선 모델이 있는 python> -m cobot2_gaze.collect --data-dir <시선 자료 폴더> --status   모은 것을 본다
+웹캠과 화면은 `collect_node`가 맡는다. 모은 것 보기: python3 -m cobot2_gaze.collect --data-dir <시선 자료 폴더>
 """
 
 from __future__ import annotations
 
 import argparse
-import json
 from pathlib import Path
 import time
 
@@ -18,11 +16,9 @@ import numpy as np
 
 from .accuracy import yaw_pitch
 from .beep import beep
-from .calibration import apply, Zero
 from .data_store import DataStore
-from .dot_pictures import draw_look_here
-from .dots import find_stickers, table_points
-from .gaze_geometry import angle, vec
+from .gaze_geometry import angle
+from .json_files import load_json, save_json
 from .korean_text import put
 
 ROUNDS = [("평소 자리", "편하게 서서 보세요"), ("평소 자리", "고개를 조금 왼쪽으로 돌린 채, 눈으로 보세요"), ("한 걸음 뒤", "편하게 보세요"),
@@ -30,7 +26,6 @@ ROUNDS = [("평소 자리", "편하게 서서 보세요"), ("평소 자리", "�
           ("오른쪽으로 반 걸음", "편하게 보세요"), ("평소 자리", "편하게 서서 보세요 (시험용)")]
 WAIT_S, COLLECT_S = 0.35, 1.2   # 키를 누른 뒤 눈이 멈추는 시간, 기록하는 시간
 ENOUGH, SHAKY_DEG = 10, 1.8     # 사진이 이보다 적거나 눈이 이보다 흔들리면 다시
-WIN = "gaze collect"
 
 
 class Round:
@@ -91,7 +86,7 @@ class Round:
     def finish(self, **info):
         """round.json이 있는 바퀴만 끝난 것이다."""
         off = [float(np.load(f)["off_deg"]) for f in self.folder.glob("look_*.npz")]
-        (self.folder / "round.json").write_text(json.dumps(dict(info, looks=len(self.done), off_deg_median=float(np.median(off))), ensure_ascii=False, indent=1))
+        save_json(self.folder / "round.json", dict(info, looks=len(self.done), off_deg_median=float(np.median(off))), indent=1)
 
 
 def faces(f):
@@ -109,7 +104,7 @@ def status(data) -> str:
     size = sum(f.stat().st_size for f in data.glob("*/*")) / 1e6
     out = [f"{len(ROUNDS)}바퀴 중 {len(done)}바퀴 끝, {looks}곳, {size:.0f}MB: {data}"]
     for f in done:
-        d = json.loads(f.read_text())
+        d = load_json(f)
         out.append(f"  {f.parent.name}: {d['place']} / {d['how']}, {d['looks']}곳, 지금 보정의 오차 보통 {d['off_deg_median']:.1f}도")
     return "\n".join(out)
 
@@ -133,89 +128,13 @@ def draw_intro(n, face):
     return img
 
 
-def run(store, tracker, maps):
-    """창. tracker: WebcamGaze (read, face, scale)"""
-    dots, problem = table_points(maps.table_img, maps.picture_box, maps.table_box)
-    if problem:
-        raise SystemExit(problem)
-    stickers, data, user = find_stickers(maps.wall_img, maps.wall_box, maps.wall_x), store.training, store.user()
-    f = store.latest_calibration(user)
-    zero = Zero.load(store, f, maps.hfov) if f else None
-
-    def way(Rn, yaw, pitch):
-        cam = Rn.T @ vec(yaw, pitch)
-        return apply(zero.model, cam) if zero else maps.T_base_webcam[:3, :3] @ cam
-    cv2.namedWindow(WIN, cv2.WINDOW_NORMAL)
-    cv2.resizeWindow(WIN, 1290, 960)
-    cv2.setWindowTitle(WIN, "학습 자료 모으기")
-    clicks = []
-    cv2.setMouseCallback(WIN, lambda e, *_: clicks.append(1) if e == cv2.EVENT_LBUTTONDOWN else None)
-    c, shown, seen, wait = None, None, 0.0, 0.0
-    try:
-        while True:
-            now = time.time()
-            frame, look = tracker.read(now)
-            if frame is None:
-                time.sleep(0.01)
-            seen = now if look is not None else seen
-            here = now - seen < 0.5
-            if c is not None:
-                if look is not None:
-                    c.add(look, tracker.face, now)
-                c.step(now)
-                if not c.todo:
-                    place, how = ROUNDS[min(len(finished(data)), len(ROUNDS) - 1)]
-                    c.finish(user=user, place=place, how=how, session=maps.session, T_base_webcam=maps.T_base_webcam.tolist(), face_scale=tracker.scale,
-                             hfov=maps.hfov, calibration=f.name if f else None)
-                    c, shown, wait = None, None, now + 1.0             # 한 번 더 눌린 키가 다음 바퀴를 시작하지 않게
-            state = (len(finished(data)), here) if c is None else (c.todo[0], c.busy, here, c.problem, len(c.done))
-            if state != shown:
-                shown = state
-                cv2.imshow(WIN, draw_intro(state[0], here) if c is None else
-                           draw_look_here(c.todo[0], c.done, dots, stickers, maps.picture_box, busy=c.busy, face=here, problem=c.problem))
-            key = cv2.waitKeyEx(1)
-            press = key != -1 and key & 0xFF in (32, 13, 10) or bool(clicks)
-            clicks.clear()
-            if key & 0xFF == 27 and key != -1:
-                return
-            if press and c is not None:
-                c.press(now)
-            elif press and here and now > wait:
-                folder = data / time.strftime("%Y%m%d_%H%M%S")
-                folder.mkdir(parents=True)
-                c = Round(dots, stickers, maps.table_z, maps.T_base_webcam, way, folder)
-            elif c is not None and key != -1 and key & 0xFF in (8, ord("b"), ord("B")):
-                c.back()
-    finally:
-        cv2.destroyAllWindows()
-        for d in data.glob("*"):                        # 한 곳도 보지 않고 그만둔 바퀴
-            if d.is_dir() and not any(d.iterdir()):
-                d.rmdir()
-
-
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--data-dir", default="")
-    ap.add_argument("--status", action="store_true")
-    ap.add_argument("--webcam", default="auto")
-    args = ap.parse_args()
     try:
-        store = DataStore(args.data_dir)
-        if not args.status:
-            from .gaze_model import WebcamGaze
-            maps = store.maps()
-            if table_points(maps.table_img, maps.picture_box, maps.table_box)[1]:
-                raise RuntimeError(table_points(maps.table_img, maps.picture_box, maps.table_box)[1])
-            tracker = WebcamGaze(store, maps, args.webcam)
-            try:
-                run(store, tracker, maps)
-            finally:
-                tracker.close()
-    except (FileNotFoundError, RuntimeError) as e:
+        print(status(DataStore(ap.parse_args().data_dir).training))
+    except FileNotFoundError as e:
         raise SystemExit(str(e)) from e
-    except KeyboardInterrupt:
-        pass
-    print(status(store.training))
 
 
 if __name__ == "__main__":

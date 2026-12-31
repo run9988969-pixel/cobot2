@@ -33,6 +33,9 @@ class OrchestratorPhase(str, Enum):
     NEED_OPERATOR = "NEED_OPERATOR"
 
 
+GAZE_POINT = "gaze_point"           # 목적지: 확정한 내려놓을 곳 (GazeSelection role="destination")
+
+
 @dataclass(frozen=True)
 class TraceEntry:
     time_s: float
@@ -61,12 +64,13 @@ class MissionPlan:
 
     task_id: str
     utterance_id: int
-    action: str                         # PLACE_AT | HANDOVER | PRESS | RETURN_LOOKOUT
+    action: str                         # PLACE_AT | HANDOVER | PRESS | RETURN_LOOKOUT | PICK_HOLD | PLACE_HELD
     target: Optional[ResolvedTarget]
     destination_zone: str
     release_mode: str
     enable_closed_loop_refine: bool
     follow_up_lookout: bool
+    destination_point_m: Optional[Tuple[float, float, float]] = None
 
 
 class UtteranceAccumulator:
@@ -152,6 +156,7 @@ class OrchestratorFSM:
         self.message: str = "READY"
         self.retry_count: int = 0
         self._task_seq: int = 0
+        self.held_on_purpose: bool = False      # PICK_HOLD가 잘 끝나 들고 있는지. 다른 이유로 들고 있으면(Fail-Hold) 사람이 확인해야 한다
         self.trace: Deque[TraceEntry] = deque(maxlen=100)
 
     def _transition(self, target: OrchestratorPhase, reason: str, *, now_s: float, detail: str = "") -> None:
@@ -204,8 +209,26 @@ class OrchestratorFSM:
         self._transition(OrchestratorPhase.PRE_CHECK, "utterance_received", now_s=now_s, detail=action)
         self.active_utterance_id = int(bundle.utterance_id)
 
+        target, place = None, None
+        self.held_on_purpose = self.held_on_purpose and holding_object
         if action == "RETURN_LOOKOUT":
-            target = None
+            pass
+        elif self.held_on_purpose or action == "PLACE_HELD" and not holding_object:
+            err = ""
+            if action != "PLACE_HELD":
+                err = "HOLDING_OBJECT"
+            elif not holding_object:
+                err = "NOT_HOLDING"
+            elif not bundle.destinations:
+                err = "NO_DESTINATION"
+            elif bundle.destinations[0] == GAZE_POINT:
+                place = scene_cache.take_place(now_s=now_s)
+                err = "" if place is not None else "NO_FRESH_PLACE"
+            if err:
+                self.last_error_code = err
+                self.message = f"받지 않음: {err}"
+                self._transition(OrchestratorPhase.WATCHING_IDLE, "held_command_rejected", now_s=now_s, detail=err)
+                return None, err
         else:
             if holding_object:
                 self.last_error_code = "HOLDING_OBJECT"
@@ -238,6 +261,7 @@ class OrchestratorFSM:
                 release_mode=self.default_release_mode,
                 enable_closed_loop_refine=self.enable_closed_loop_refine,
                 follow_up_lookout=(self.auto_return_lookout and action != "RETURN_LOOKOUT"),
+                destination_point_m=place,
             ),
             "",
         )
@@ -275,8 +299,16 @@ class OrchestratorFSM:
         """Apply Stage A retry & Fail-Hold safety transitions after `ExecuteTask` finishes."""
         norm_status = str(status or "").upper()
         norm_err = str(error_code or "").upper()
+        succeeded = norm_status == "SUCCEEDED" and not norm_err
+        self.held_on_purpose = holding_object and (self.held_on_purpose or succeeded and self.last_action == "PICK_HOLD")
 
-        if norm_status == "SUCCEEDED" and not norm_err:
+        if norm_err == "PLACE_REJECTED" and self.held_on_purpose:
+            # 움직이기 전에 거절됐고 물체를 그대로 들고 있다: 다른 곳을 고르면 된다
+            self.last_error_code, self.active_task_id, self.message = norm_err, "", message
+            self._transition(OrchestratorPhase.WATCHING_IDLE, "place_rejected", now_s=now_s, detail=message)
+            return TaskOutcomeDecision(OrchestratorPhase.WATCHING_IDLE, False, "place_rejected", message)
+
+        if succeeded:
             self.last_error_code = ""
             self.retry_count = 0
             self.active_task_id = ""

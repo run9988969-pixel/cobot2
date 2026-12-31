@@ -9,7 +9,6 @@
 
 from __future__ import annotations
 
-import json
 import time
 from pathlib import Path
 
@@ -17,6 +16,7 @@ import numpy as np
 
 from .data_store import fits
 from .gaze_geometry import angle, vec
+from .json_files import load_json, save_json
 
 SOFT = 100.0             # how carefully the stretch is used (larger = weaker)
 ENOUGH = 8               # real places needed before a stretch is tried
@@ -104,7 +104,7 @@ class Zero:
 
     @classmethod
     def load(cls, store, f, hfov):
-        d = json.loads(Path(f).read_text())
+        d = load_json(f)
         z = cls(store, d["user"], d["session"], hfov)
         z.names, z.ways, z.truth, z.lens, z.file = d["names"], d["ways"], d["truth"], d["lens"], Path(f)
         z.shift = d["shift"]
@@ -152,6 +152,4 @@ class Zero:
         d = dict(kind="lens", user=self.user, session=self.session, shift=self.shift, names=self.names, ways=self.ways, truth=self.truth, lens=self.lens,
                  result=dict(model=self.model, bias_yaw_deg=0.0, bias_pitch_deg=0.0, deg_mean=float(np.mean(self.errors)),
                              deg_max=float(np.max(self.errors)), errors=np.round(self.errors, 2).tolist()))
-        tmp = self.file.with_suffix(".tmp")
-        tmp.write_text(json.dumps(d))
-        tmp.replace(self.file)
+        save_json(self.file, d)

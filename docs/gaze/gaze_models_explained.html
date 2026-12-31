@@ -1,0 +1,319 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>딥러닝 시선 추정 모델 정리 — L2CS-Net, PureGaze, GazeTR, UniGaze</title>
+<style>
+  :root {
+    --bg: #fbfaf7; --fg: #1f2328; --muted: #5d6470; --line: #e3e0d8;
+    --card: #ffffff; --accent: #2f6feb; --warn: #b4540a; --ok: #1a7f37; --code: #f3f1ec;
+  }
+  @media (prefers-color-scheme: dark) {
+    :root { --bg: #16181c; --fg: #e6e6e6; --muted: #9aa1ab; --line: #2c3038;
+            --card: #1d2026; --accent: #6ea0ff; --warn: #f0a050; --ok: #5cc36f; --code: #23262d; }
+  }
+  * { box-sizing: border-box; }
+  body { margin: 0; background: var(--bg); color: var(--fg);
+         font: 16px/1.7 -apple-system, "Pretendard", "Noto Sans KR", "Apple SD Gothic Neo", sans-serif; }
+  main { max-width: 900px; margin: 0 auto; padding: 48px 24px 96px; }
+  h1 { font-size: 2rem; line-height: 1.3; margin: 0 0 8px; }
+  h2 { font-size: 1.4rem; margin: 56px 0 12px; padding-top: 16px; border-top: 1px solid var(--line); }
+  h3 { font-size: 1.1rem; margin: 28px 0 8px; }
+  .sub { color: var(--muted); margin: 0 0 24px; }
+  nav { background: var(--card); border: 1px solid var(--line); border-radius: 10px; padding: 14px 20px; }
+  nav ol { margin: 0; padding-left: 20px; }
+  nav a { color: var(--accent); text-decoration: none; }
+  code { font-family: "JetBrains Mono", ui-monospace, Menlo, monospace; font-size: .9em;
+         background: var(--code); padding: 1px 5px; border-radius: 4px; }
+  table { width: 100%; border-collapse: collapse; margin: 12px 0; font-size: .94em; }
+  th, td { border-bottom: 1px solid var(--line); padding: 8px 10px; text-align: left; vertical-align: top; }
+  th { color: var(--muted); font-weight: 600; }
+  td.n, th.n { text-align: right; font-variant-numeric: tabular-nums; }
+  .card { background: var(--card); border: 1px solid var(--line); border-radius: 10px; padding: 16px 20px; margin: 16px 0; }
+  .warn { border-left: 4px solid var(--warn); }
+  .ok { border-left: 4px solid var(--ok); }
+  .flow { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; margin: 16px 0; }
+  .flow span.box { background: var(--card); border: 1px solid var(--line); border-radius: 8px; padding: 8px 12px; font-size: .92em; }
+  .flow span.arr { color: var(--muted); }
+  .tag { display: inline-block; font-size: .78em; color: var(--muted); border: 1px solid var(--line);
+         border-radius: 999px; padding: 0 8px; margin-left: 6px; vertical-align: middle; }
+  .k { color: var(--accent); font-weight: 600; }
+  .model { background: var(--card); border: 1px solid var(--line); border-radius: 12px; padding: 4px 24px 16px; margin: 24px 0; }
+  .model h2 { border-top: none; margin-top: 16px; }
+  dl.facts { display: grid; grid-template-columns: 9em 1fr; gap: 4px 16px; margin: 12px 0; }
+  dl.facts dt { color: var(--muted); }
+  dl.facts dd { margin: 0; }
+  .note { color: var(--muted); font-size: .9em; }
+</style>
+</head>
+<body>
+<main>
+  <h1>딥러닝 시선 추정 모델 정리</h1>
+  <p class="sub">1차 비교에 쓴 MediaPipe 외 4개 모델(L2CS-Net, PureGaze, GazeTR, UniGaze-B)의 원리, 우리 연결 방식, 1차 결과, 단점과 보완점 · 2026-12-24</p>
+
+  <nav>
+    <ol>
+      <li><a href="#specs">사용 환경·제원</a></li>
+      <li><a href="#overview">한눈에 보기</a></li>
+      <li><a href="#concepts">공통 개념: 시선 각도, 전처리, 화면 좌표 변환</a></li>
+      <li><a href="#l2cs">L2CS-Net</a></li>
+      <li><a href="#puregaze">PureGaze</a></li>
+      <li><a href="#gazetr">GazeTR</a></li>
+      <li><a href="#unigaze">UniGaze</a></li>
+      <li><a href="#results">1차 비교 결과</a></li>
+      <li><a href="#constraint">실행 제약: GPU 전용</a></li>
+      <li><a href="#limits">한계와 확인할 점</a></li>
+      <li><a href="#sources">출처</a></li>
+    </ol>
+  </nav>
+
+  <!-- 1 -->
+  <h2 id="specs">1. 사용 환경·제원</h2>
+  <p>4개 모델은 모두 <b>GPU 컴퓨터(ms-04)에서만</b> 돌렸습니다. 노트북에서는 실행하지 않습니다(<a href="#constraint">9장</a>).</p>
+  <table>
+    <tr><th>항목</th><th>내용</th></tr>
+    <tr><td>컴퓨터</td><td>GPU 컴퓨터 ms-04: NVIDIA RTX 4060 Laptop, CPU i7-13620H, Ubuntu, Python 3.12.3</td></tr>
+    <tr><td>딥러닝 프레임워크</td><td>PyTorch 2.16.0 (CUDA 13.2), torchvision 0.29.2, timm 1.0.32</td></tr>
+    <tr><td>얼굴 검출·머리 자세</td><td>L2CS-Net: RetinaFace(MobileNet-0.25) · 나머지 3개: MediaPipe FaceLandmarker 1.5.0 + canonical 얼굴 모델</td></tr>
+    <tr><td>웹캠 입력</td><td>1280×720 MJPG 30fps (녹화 영상을 나중에 처리)</td></tr>
+    <tr><td>녹화</td><td>참가자 P01, 2개(노트북 웹캠, GPU 컴퓨터 웹캠), <b>둘 다 안경 착용</b></td></tr>
+    <tr><td>코드</td><td><code>adapters_gpu.py</code>(모델 연결), <code>evaluate.py</code>(보정·채점)</td></tr>
+  </table>
+
+  <!-- 2 -->
+  <h2 id="overview">2. 한눈에 보기</h2>
+  <p>4개 모두 <b>얼굴 이미지를 넣으면 시선 각도 두 개(좌우 yaw, 위아래 pitch)를 바로 출력</b>하는 시선 전용 딥러닝 모델입니다. MediaPipe처럼 홍채 위치로 시선을 직접 계산하지 않습니다.</p>
+  <table>
+    <tr><th>모델</th><th>뼈대</th><th>학습 데이터</th><th>전처리</th><th>핵심 아이디어</th><th>1차 결과</th></tr>
+    <tr><td><b>UniGaze-B</b></td><td>ViT-B/16</td><td>대규모 얼굴 사전학습 + 여러 시선 데이터셋</td><td>정규화</td><td>대규모 자기지도 사전학습으로 처음 보는 환경에 강하게</td><td class="k">1위</td></tr>
+    <tr><td><b>PureGaze</b></td><td>ResNet-50</td><td>ETH-XGaze</td><td>정규화</td><td>시선과 무관한 정보를 걸러내도록 학습</td><td>2위</td></tr>
+    <tr><td><b>GazeTR</b></td><td>ResNet-18 + Transformer</td><td>ETH-XGaze</td><td>정규화</td><td>CNN 특징을 Transformer로 종합</td><td>녹화마다 달라짐</td></tr>
+    <tr><td><b>L2CS-Net</b></td><td>ResNet-50</td><td>Gaze360</td><td>얼굴 자르기</td><td>각도를 구간 분류 + 회귀로 함께 학습</td><td>녹화마다 달라짐</td></tr>
+  </table>
+
+  <!-- 3 -->
+  <h2 id="concepts">3. 공통 개념</h2>
+
+  <h3>3-1. 시선 각도 (yaw, pitch)</h3>
+  <p>시선 방향을 각도 두 개로 나타냅니다. <b>yaw</b>는 좌우, <b>pitch</b>는 위아래입니다. 각도는 "어느 방향을 보는지"만 알려주고, 화면이나 책상의 어느 지점인지는 알려주지 않습니다. 그래서 화면 좌표로 바꾸는 보정이 따로 필요합니다(3-3).</p>
+
+  <h3>3-2. 전처리 두 가지</h3>
+  <p>모델마다 학습할 때 받은 입력 형태가 달라서, <b>원래 구현의 전처리를 그대로 따라야</b> 성능이 제대로 나옵니다. 전처리가 다르면 모델이 나빠 보이는 게 아니라 비교 자체가 틀어집니다.</p>
+
+  <div class="card">
+    <p><b>얼굴 자르기 (L2CS-Net)</b></p>
+    <div class="flow">
+      <span class="box">웹캠 프레임</span><span class="arr">→</span>
+      <span class="box">RetinaFace 얼굴 상자</span><span class="arr">→</span>
+      <span class="box">잘라서 224×224</span><span class="arr">→</span>
+      <span class="box">448로 확대 + ImageNet 정규화</span><span class="arr">→</span>
+      <span class="box">모델</span>
+    </div>
+    <p class="note">간단하지만 머리가 기울거나 돌아가면 그대로 입력에 반영됩니다.</p>
+  </div>
+
+  <div class="card">
+    <p><b>ETH-XGaze 정규화 (PureGaze, GazeTR, UniGaze)</b></p>
+    <div class="flow">
+      <span class="box">웹캠 프레임</span><span class="arr">→</span>
+      <span class="box">MediaPipe 얼굴 점</span><span class="arr">→</span>
+      <span class="box">머리 자세 계산 (solvePnP)</span><span class="arr">→</span>
+      <span class="box">가상 카메라 기준으로 회전·확대</span><span class="arr">→</span>
+      <span class="box">224×224 정면 얼굴</span><span class="arr">→</span>
+      <span class="box">모델</span><span class="arr">→</span>
+      <span class="box">각도를 원래 카메라 기준으로 되돌림</span>
+    </div>
+    <ul>
+      <li>"가상 카메라가 얼굴 정면 60cm 거리에서 찍은 것처럼" 이미지를 바꿉니다(초점거리 960, 거리 600mm, 224×224). 머리 자세와 거리 차이가 줄어들어 모델이 눈에 집중할 수 있습니다.</li>
+      <li>머리 자세는 MediaPipe 얼굴 점과 MediaPipe의 3D 표준 얼굴 모델(canonical face model)을 맞춰서 구합니다.</li>
+      <li>이 과정에 <b>웹캠 초점거리</b>가 필요한데, 웹캠 보정을 하지 않아서 <b>화각 70°로 근사</b>했습니다. 실제 값을 재면 결과가 달라질 수 있습니다.</li>
+      <li>모델 출력은 정규화된(가상 카메라) 기준이라, 회전을 거꾸로 적용해 원래 웹캠 기준 각도로 되돌립니다.</li>
+    </ul>
+  </div>
+
+  <h3>3-3. 각도를 화면 좌표로 바꾸기 (모든 모델 공통)</h3>
+  <p>모델이 낸 yaw, pitch를 <b>같은 17점 보정 릿지 회귀</b>로 화면 좌표(픽셀)로 바꿉니다. MediaPipe도 같은 방식입니다. 모델마다 다른 출력 형태를 한 기준으로 맞추고, 사람마다 다른 눈 모양 차이(개인차)도 이 보정이 흡수합니다.</p>
+  <div class="flow">
+    <span class="box">녹화 영상</span><span class="arr">→</span>
+    <span class="box">모델별 yaw, pitch</span><span class="arr">→</span>
+    <span class="box">보정 점 17개로 회귀 학습</span><span class="arr">→</span>
+    <span class="box">시험 점 18개 채점</span>
+  </div>
+  <p class="note">모델을 돌린 결과(yaw, pitch)는 녹화마다 <code>features_모델.npz</code>로 저장돼서, 채점 방식만 바꿀 때는 모델을 다시 돌리지 않습니다.</p>
+
+  <!-- 4 -->
+  <div class="model" id="l2cs">
+    <h2>4. L2CS-Net <span class="tag">2022</span><span class="tag">얼굴 자르기</span></h2>
+    <p>각도를 <b>구간으로 나눠 맞히는 분류</b>와 <b>정확한 값을 맞히는 회귀</b>를 함께 학습하는 시선 추정 모델입니다. 처음 팀 계획표에 있던 후보입니다.</p>
+    <dl class="facts">
+      <dt>구조</dt><dd>ResNet-50 뼈대 위에 yaw용, pitch용 출력부를 따로 둠. 각 출력부는 각도를 4° 간격 90개 구간(−180°~180°)으로 나눈 확률을 냄</dd>
+      <dt>출력 계산</dt><dd>구간 확률(softmax)의 기댓값 → 각도. 학습 때는 구간 분류 손실(cross-entropy)과 각도 회귀 손실(L2)을 함께 씀</dd>
+      <dt>학습 데이터</dt><dd>Gaze360 (실내외, 넓은 머리·시선 각도 범위)</dd>
+      <dt>입력</dt><dd>RetinaFace로 찾은 얼굴 상자 → RGB 224×224 → 448 확대 + ImageNet 정규화</dd>
+      <dt>문헌 성능</dt><dd>MPIIGaze 3.92°, Gaze360 10.41° (원 논문). 로봇 환경 연구(NICO, Gaze4HRI)에서는 하위권</dd>
+      <dt>가중치</dt><dd>공식 Google Drive가 404라서 Py-Feat의 safetensors 재배포본 사용. 공식 모델 구조와 빠짐없이 일치 확인</dd>
+      <dt>라이선스</dt><dd>코드 MIT, 가중치는 Gaze360 학습이라 <b>상업 사용 불가</b></dd>
+    </dl>
+    <h3>우리 결과</h3>
+    <table>
+      <tr><th>녹화</th><th class="n">정확도</th><th class="n">9칸 적중</th><th class="n">3° 이내</th><th class="n">아래 줄 오차</th><th class="n">떨림 SD</th><th class="n">GPU 속도</th></tr>
+      <tr><td>노트북</td><td class="n">3.16cm (3.97°)</td><td class="n">72%</td><td class="n">22%</td><td class="n">3.70cm</td><td class="n">1.03cm</td><td class="n">25fps</td></tr>
+      <tr><td>GPU 컴퓨터</td><td class="n">2.30cm (3.36°)</td><td class="n">83%</td><td class="n">50%</td><td class="n">2.97cm</td><td class="n">1.10cm</td><td class="n">25fps</td></tr>
+    </table>
+    <ul>
+      <li><b>장점</b>: 구조가 단순하고, 정규화가 필요 없어 카메라 초점거리를 몰라도 됨</li>
+      <li><b>단점</b>: 4개 중 가장 느림(얼굴 검출기 + 448 입력). 녹화마다 순위가 바뀌어 불안정. 머리와 시선 방향이 다를 때 오차가 늘어난다는 보고(Gaze4HRI)</li>
+      <li><b>보완점</b>: 사용자별 보정 회귀(적용함), 여러 프레임 평균, 떨림 필터</li>
+      <li><b>구현 메모</b>: 처음에 각도 환산 거리가 기본값 60cm로 들어가던 버그를 고쳐서 모든 모델이 같은 거리(MediaPipe 추정값)를 쓰게 함. RetinaFace 가중치는 구형 pickle이라 실행 없이 내용을 검사한 뒤 안전한 형식으로 변환</li>
+    </ul>
+  </div>
+
+  <!-- 5 -->
+  <div class="model" id="puregaze">
+    <h2>5. PureGaze <span class="tag">2022</span><span class="tag">정규화</span></h2>
+    <p>조명, 피부색, 생김새처럼 <b>시선과 관계없는 정보를 특징에서 걸러내도록</b> 학습한 모델입니다. 처음 보는 환경에서도 성능을 유지하는 것(도메인 일반화)이 목표입니다.</p>
+    <dl class="facts">
+      <dt>구조</dt><dd>ResNet-50 특징 추출 + 시선 추정부. 학습 때만 특징으로 얼굴을 복원하는 부분을 붙여서, "시선은 맞히되 나머지 정보는 지우도록" 서로 경쟁시키며 학습(자기 적대 학습). 실행 때는 특징 추출 + 시선 추정부만 씀</dd>
+      <dt>학습 데이터</dt><dd>ETH-XGaze (정면 근거리, 넓은 머리 자세 범위)</dd>
+      <dt>입력</dt><dd>ETH-XGaze 정규화 224×224, BGR, 0~1 (평균·표준편차 정규화 없음)</dd>
+      <dt>출력</dt><dd>(pitch, yaw)</dd>
+      <dt>문헌 성능</dt><dd>로봇 환경 벤치마크 Gaze4HRI에서 ETH-XGaze 학습 버전이 가장 안정적. 머리-시선 차이에 따른 오차 증가가 거의 없음(요약본 수치)</dd>
+      <dt>라이선스</dt><dd>CC BY-NC, <b>비상업</b></dd>
+    </dl>
+    <h3>우리 결과</h3>
+    <table>
+      <tr><th>녹화</th><th class="n">정확도</th><th class="n">9칸 적중</th><th class="n">3° 이내</th><th class="n">아래 줄 오차</th><th class="n">떨림 SD</th><th class="n">GPU 속도</th></tr>
+      <tr><td>노트북</td><td class="n">1.82cm (2.30°)</td><td class="n">89%</td><td class="n">72%</td><td class="n">2.36cm</td><td class="n">1.27cm</td><td class="n">56fps</td></tr>
+      <tr><td>GPU 컴퓨터</td><td class="n">1.76cm (2.58°)</td><td class="n">100%</td><td class="n">61%</td><td class="n">2.00cm</td><td class="n">1.05cm</td><td class="n">55fps</td></tr>
+    </table>
+    <ul>
+      <li><b>장점</b>: 두 녹화 모두 2위로 <b>조건이 바뀌어도 안정적</b>(1.82cm, 1.76cm). 문헌의 로봇 환경 결과와도 맞음</li>
+      <li><b>단점</b>: 떨림이 MediaPipe의 약 2배. 가까운 거리와 아래쪽 시선에서 오차가 커진다는 보고. CPU에서 가장 느림(i7에서 3.7fps)</li>
+      <li><b>보완점</b>: 떨림 필터(One-Euro, 여러 프레임 중앙값), 카메라를 눈높이 아래에 두기, 웹캠 초점거리 측정</li>
+      <li><b>구현 메모</b>: 가중치(127MB)가 구형 pickle이라 검사 후 safetensors로 변환. 정규화된 얼굴이 뒤집히거나 반전되지 않은 것을 숫자로 확인</li>
+    </ul>
+  </div>
+
+  <!-- 6 -->
+  <div class="model" id="gazetr">
+    <h2>6. GazeTR (Hybrid) <span class="tag">2021</span><span class="tag">정규화</span></h2>
+    <p>CNN이 뽑은 얼굴 특징을 <b>Transformer로 종합</b>해서 시선을 추정합니다. 우리가 쓴 것은 CNN과 Transformer를 섞은 Hybrid 버전입니다.</p>
+    <dl class="facts">
+      <dt>구조</dt><dd>ResNet-18로 특징 지도 추출 → 위치마다 토큰으로 펼쳐 분류 토큰과 함께 6층 Transformer에 넣음 → 분류 토큰으로 시선 출력</dd>
+      <dt>학습 데이터</dt><dd>ETH-XGaze</dd>
+      <dt>입력</dt><dd>ETH-XGaze 정규화 224×224, BGR, 0~1</dd>
+      <dt>출력</dt><dd><b>(yaw, pitch)</b>: 다른 모델과 순서가 반대. 녹화의 보정 구간에서 출력과 점 위치의 상관(|r| ≥ 0.96)으로 확인</dd>
+      <dt>문헌 성능</dt><dd>MPIIGaze 약 4.00°(2차 인용). Gaze4HRI에서 PureGaze와 함께 상위권, NICO 연구에서는 책상 면 오차가 가장 컸음</dd>
+      <dt>라이선스</dt><dd>CC BY-NC-SA 4.0, <b>비상업</b></dd>
+    </dl>
+    <h3>우리 결과</h3>
+    <table>
+      <tr><th>녹화</th><th class="n">정확도</th><th class="n">9칸 적중</th><th class="n">3° 이내</th><th class="n">아래 줄 오차</th><th class="n">떨림 SD</th><th class="n">GPU 속도</th></tr>
+      <tr><td>노트북</td><td class="n">2.74cm (3.45°)</td><td class="n">94%</td><td class="n">44%</td><td class="n">2.75cm</td><td class="n">1.53cm</td><td class="n">53fps</td></tr>
+      <tr><td>GPU 컴퓨터</td><td class="n">2.29cm (3.36°)</td><td class="n">94%</td><td class="n">33%</td><td class="n">3.27cm</td><td class="n">1.17cm</td><td class="n">55fps</td></tr>
+    </table>
+    <ul>
+      <li><b>장점</b>: 9칸 적중률은 두 녹화 모두 94%. 뼈대가 작아서(ResNet-18) 4개 중 CPU에서 가장 빠름(i7에서 29.4fps)</li>
+      <li><b>단점</b>: 3° 이내 비율이 낮음(33~44%). 즉 칸은 맞혀도 점에서 꽤 떨어짐. 떨림이 4개 중 가장 큼(노트북 녹화 1.53cm)</li>
+      <li><b>보완점</b>: 떨림 필터, 웹캠 초점거리 측정</li>
+      <li><b>구현 메모</b>: 원래 코드가 GPU를 무조건 쓰도록 고정돼 있어 어댑터에서 장치를 따르게 고침(GPU 결과는 차이 0.0)</li>
+    </ul>
+  </div>
+
+  <!-- 7 -->
+  <div class="model" id="unigaze">
+    <h2>7. UniGaze <span class="tag">WACV 2026</span><span class="tag">정규화</span></h2>
+    <p>시선 정답이 없는 <b>대규모 얼굴 이미지로 먼저 얼굴을 이해하도록 사전학습</b>한 뒤, 시선 데이터로 학습한 모델입니다. 처음 보는 환경에서의 성능을 크게 높였다고 보고됩니다. 우리는 가장 작은 B 버전을 썼습니다.</p>
+    <dl class="facts">
+      <dt>구조</dt><dd>ViT-B/16 (약 8,700만 파라미터). 이미지를 16×16 조각으로 나눠 Transformer로 처리. L, H 버전은 더 큼</dd>
+      <dt>사전학습</dt><dd>마스크 오토인코더(MAE): 얼굴 이미지의 일부를 가리고 나머지로 복원하게 하면서 얼굴 구조를 익힘. 정답 시선이 필요 없음</dd>
+      <dt>시선 학습</dt><dd>여러 시선 데이터셋을 합쳐 학습한 가중치(<code>unigaze_b16_joint</code>, Hugging Face 배포)</dd>
+      <dt>입력</dt><dd>ETH-XGaze 정규화 224×224, RGB, ImageNet 평균·표준편차 정규화</dd>
+      <dt>출력</dt><dd>(pitch, yaw)</dd>
+      <dt>문헌 성능</dt><dd>처음 보는 데이터셋 기준 성능 개선을 보고. 구체 수치는 이번 조사에서 원문 대조하지 못함</dd>
+      <dt>라이선스</dt><dd>MG-NC-RAI-2.0, <b>비상업</b></dd>
+    </dl>
+    <h3>우리 결과</h3>
+    <table>
+      <tr><th>녹화</th><th class="n">정확도</th><th class="n">9칸 적중</th><th class="n">3° 이내</th><th class="n">아래 줄 오차</th><th class="n">떨림 SD</th><th class="n">GPU 속도</th></tr>
+      <tr><td>노트북</td><td class="n"><b>1.13cm (1.43°)</b></td><td class="n"><b>100%</b></td><td class="n"><b>100%</b></td><td class="n"><b>1.00cm</b></td><td class="n">0.88cm</td><td class="n">50fps</td></tr>
+      <tr><td>GPU 컴퓨터</td><td class="n"><b>0.94cm (1.38°)</b></td><td class="n"><b>100%</b></td><td class="n"><b>100%</b></td><td class="n"><b>1.28cm</b></td><td class="n">0.76cm</td><td class="n">50fps</td></tr>
+    </table>
+    <ul>
+      <li><b>장점</b>: 두 녹화 모두 1위. 오차가 PureGaze의 약 절반이고, 시험 점 18개 전부를 맞는 칸·3° 이내로 맞힘. <b>아래 줄 오차가 가장 작아</b> 걱정했던 위·아래 약점이 가장 적음. 딥러닝 모델 중 떨림도 가장 작음</li>
+      <li><b>단점</b>: 모델이 커서 CPU로는 실시간 불가(i7에서 7.7fps). L, H 버전은 더 무거움. 비상업 라이선스</li>
+      <li><b>보완점·다음 시험</b>: UniGaze-L, H의 정확도와 RTX 4060 속도 확인, 떨림 필터, GPU 컴퓨터에서 실시간 데모 연결</li>
+      <li><b>구현 메모</b>: 공식 안내는 오래된 timm 0.3.2를 요구하지만 최신 timm 1.0.32에서 동작 확인. 가중치는 처음부터 safetensors로 배포됨</li>
+    </ul>
+  </div>
+
+  <!-- 8 -->
+  <h2 id="results">8. 1차 비교 결과 (MediaPipe 포함)</h2>
+  <table>
+    <tr><th>모델</th><th>녹화</th><th class="n">정확도</th><th class="n">9칸 적중</th><th class="n">3° 이내</th><th class="n">아래 줄 오차</th><th class="n">떨림 SD</th></tr>
+    <tr><td><b>UniGaze-B</b></td><td>노트북</td><td class="n"><b>1.13cm (1.43°)</b></td><td class="n">100%</td><td class="n">100%</td><td class="n">1.00cm</td><td class="n">0.88cm</td></tr>
+    <tr><td>PureGaze</td><td>노트북</td><td class="n">1.82cm (2.30°)</td><td class="n">89%</td><td class="n">72%</td><td class="n">2.36cm</td><td class="n">1.27cm</td></tr>
+    <tr><td>MediaPipe</td><td>노트북</td><td class="n">2.19cm (2.76°)</td><td class="n">78%</td><td class="n">61%</td><td class="n">1.93cm</td><td class="n">0.66cm</td></tr>
+    <tr><td>GazeTR</td><td>노트북</td><td class="n">2.74cm (3.45°)</td><td class="n">94%</td><td class="n">44%</td><td class="n">2.75cm</td><td class="n">1.53cm</td></tr>
+    <tr><td>L2CS-Net</td><td>노트북</td><td class="n">3.16cm (3.97°)</td><td class="n">72%</td><td class="n">22%</td><td class="n">3.70cm</td><td class="n">1.03cm</td></tr>
+    <tr><td><b>UniGaze-B</b></td><td>GPU 컴퓨터</td><td class="n"><b>0.94cm (1.38°)</b></td><td class="n">100%</td><td class="n">100%</td><td class="n">1.28cm</td><td class="n">0.76cm</td></tr>
+    <tr><td>PureGaze</td><td>GPU 컴퓨터</td><td class="n">1.76cm (2.58°)</td><td class="n">100%</td><td class="n">61%</td><td class="n">2.00cm</td><td class="n">1.05cm</td></tr>
+    <tr><td>GazeTR</td><td>GPU 컴퓨터</td><td class="n">2.29cm (3.36°)</td><td class="n">94%</td><td class="n">33%</td><td class="n">3.27cm</td><td class="n">1.17cm</td></tr>
+    <tr><td>L2CS-Net</td><td>GPU 컴퓨터</td><td class="n">2.30cm (3.36°)</td><td class="n">83%</td><td class="n">50%</td><td class="n">2.97cm</td><td class="n">1.10cm</td></tr>
+    <tr><td>MediaPipe</td><td>GPU 컴퓨터</td><td class="n">3.59cm (5.25°)</td><td class="n">78%</td><td class="n">22%</td><td class="n">3.86cm</td><td class="n">0.43cm</td></tr>
+  </table>
+  <div class="card ok">
+    <b>읽는 법</b>
+    <ul>
+      <li><b>정확도</b>: 점을 볼 때 추정 위치와 실제 점 사이 평균 거리. 작을수록 좋음</li>
+      <li><b>9칸 적중</b>: 추정 위치가 점이 있는 칸(화면 3×3)에 들어간 비율. "맞는 물체를 골랐나"에 가장 가까움. 화면 밖 예측은 미적중</li>
+      <li><b>아래 줄 오차</b>: 책상 위 물체처럼 아래를 볼 때의 성능</li>
+      <li><b>떨림 SD</b>: 한 점을 보는 동안의 흔들림. 딥러닝 모델은 필터 없이 채점함</li>
+    </ul>
+  </div>
+
+  <!-- 9 -->
+  <h2 id="constraint">9. 실행 제약: GPU 전용</h2>
+  <div class="card warn">
+    <p><b>4개 모델은 GPU 컴퓨터에서만 실험하고, GPU 없는 노트북에서는 돌리지 않습니다.</b> CPU로 돌리려고 코드를 고치거나 우회하지도 않습니다. 노트북에서 실험하는 모델은 MediaPipe뿐입니다.</p>
+  </div>
+  <table>
+    <tr><th>모델</th><th class="n">GPU (RTX 4060)</th><th class="n">CPU (i7-13620H) 측정</th></tr>
+    <tr><td>UniGaze-B</td><td class="n">50fps</td><td class="n">7.7fps</td></tr>
+    <tr><td>GazeTR</td><td class="n">55fps</td><td class="n">29.4fps</td></tr>
+    <tr><td>L2CS-Net</td><td class="n">25fps</td><td class="n">6.2fps</td></tr>
+    <tr><td>PureGaze</td><td class="n">55fps</td><td class="n">3.7fps</td></tr>
+  </table>
+  <ul>
+    <li>노트북(i5-10210U)에는 GPU가 없고, CPU도 위 i7보다 느려서 실시간(30fps)과 거리가 멉니다.</li>
+    <li>원래 코드도 GPU를 전제로 합니다(GazeTR은 GPU 고정, RetinaFace도 GPU와 CPU 설정이 다름).</li>
+    <li>노트북에서 녹화한 영상은 GPU 컴퓨터로 보내 모델을 돌리고, 저장된 결과로 채점·문서 작업을 합니다.</li>
+  </ul>
+
+  <!-- 10 -->
+  <h2 id="limits">10. 한계와 확인할 점</h2>
+  <ul>
+    <li><b>표본이 작음</b>: 참가자 1명, 녹화 2개. 시험 점 1개가 적중률 약 6%p. 순위를 확정하려면 참가자 3~5명이 필요합니다.</li>
+    <li><b>안경 조건만 측정</b>: 두 녹화 모두 안경을 쓴 상태입니다. 안경 없는 조건은 아직 측정하지 않았습니다.</li>
+    <li><b>웹캠 초점거리 근사</b>: 정규화를 쓰는 3개 모델(UniGaze, PureGaze, GazeTR)은 화각 70° 근사값에 영향을 받습니다.</li>
+    <li><b>화면 평가와 실제 과제의 차이</b>: 실제 과제(화면 밖 책상 위 물체)는 거리가 더 멀고 더 아래를 봅니다. 화면에서의 순위가 그대로 이어진다는 보장은 없습니다.</li>
+    <li><b>문헌 수치</b>: "요약본 수치", "2차 인용"으로 표시한 값은 원문과 대조하지 않았습니다. 인용 전에 원문을 확인하세요.</li>
+    <li><b>라이선스</b>: 4개 모두 비상업 조건입니다. 연구·시연에는 문제없지만 제품화하려면 다시 검토해야 합니다.</li>
+  </ul>
+
+  <!-- 11 -->
+  <h2 id="sources">11. 출처</h2>
+  <ul>
+    <li>L2CS-Net — arxiv.org/abs/2203.03339, github.com/Ahmednull/L2CS-Net, 가중치 재배포 huggingface.co/py-feat/l2cs</li>
+    <li>PureGaze — arxiv.org/abs/2103.13173, github.com/yihuacheng/PureGaze</li>
+    <li>GazeTR — github.com/yihuacheng/GazeTR</li>
+    <li>UniGaze — arxiv.org/abs/2502.02307, github.com/ut-vision/UniGaze, huggingface.co/UniGaze/UniGaze-models</li>
+    <li>ETH-XGaze (정규화 방식) — arxiv.org/abs/2007.15837</li>
+    <li>Gaze4HRI — arxiv.org/html/2605.04770v1 · NICO 로봇 시선 연구 — arxiv.org/html/2509.24001v2</li>
+    <li>우리 결과 — <code>results/summary.csv</code>, 구현 — <code>adapters_gpu.py</code>, <code>evaluate.py</code></li>
+  </ul>
+  <p class="sub" style="margin-top:48px">관련 문서: <code>eyetracking_explained.html</code>(MediaPipe 원리) · <code>model_comparison.html</code>(지표와 모델 조사)</p>
+</main>
+</body>
+</html>

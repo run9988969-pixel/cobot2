@@ -1,0 +1,160 @@
+{
+ "day": "20261228",
+ "calibration": "20261228_192548",
+ "metrics": {
+  "table_median_mm": {
+   "name": "테이블 시선 오차, 보통(중앙값)",
+   "value": 29.633933252270097,
+   "n": 9,
+   "range95": [
+    19,
+    114
+   ],
+   "unit": "mm",
+   "goal": 30,
+   "ok": true
+  },
+  "table_p90_mm": {
+   "name": "테이블 시선 오차, 큰 경우(90%)",
+   "value": 124.37791920875381,
+   "n": 9,
+   "range95": null,
+   "unit": "mm",
+   "goal": 75,
+   "ok": false
+  },
+  "table_deg": {
+   "name": "테이블 시선 각도 오차, 보통",
+   "value": 1.3397213362867424,
+   "n": 9,
+   "range95": null,
+   "unit": "deg",
+   "goal": null,
+   "ok": null
+  },
+  "wall_median_mm": {
+   "name": "벽 시선 오차, 보통(중앙값)",
+   "value": 36.83313725437999,
+   "n": 7,
+   "range95": [
+    15,
+    82
+   ],
+   "unit": "mm",
+   "goal": 50,
+   "ok": true
+  },
+  "wall_p90_mm": {
+   "name": "벽 시선 오차, 큰 경우(90%)",
+   "value": 87.21943262632107,
+   "n": 7,
+   "range95": null,
+   "unit": "mm",
+   "goal": 70,
+   "ok": false
+  },
+  "wall_deg": {
+   "name": "벽 시선 각도 오차, 보통",
+   "value": 1.8022653756835805,
+   "n": 7,
+   "range95": null,
+   "unit": "deg",
+   "goal": null,
+   "ok": null
+  },
+  "first_guess": {
+   "name": "첫 후보가 맞은 비율",
+   "value": 0.875,
+   "n": 16,
+   "range95": [
+    0.6397666856325173,
+    0.9650232506629428
+   ],
+   "unit": "rate",
+   "goal": 0.9,
+   "ok": false
+  },
+  "offered": {
+   "name": "후보 목록에 정답이 있던 비율",
+   "value": 0.875,
+   "n": 16,
+   "range95": [
+    0.6397666856325173,
+    0.9650232506629428
+   ],
+   "unit": "rate",
+   "goal": 0.95,
+   "ok": false
+  },
+  "trips_ok": {
+   "name": "로봇 이동 성공 (사람이 멈춘 것 제외)",
+   "value": 1.0,
+   "n": 21,
+   "range95": [
+    0.8453561767357979,
+    0.9999999999999999
+   ],
+   "unit": "rate",
+   "goal": 0.95,
+   "ok": true
+  },
+  "stops_ok": {
+   "name": "이동 중 정지가 들은 비율",
+   "value": 1.0,
+   "n": 4,
+   "range95": [
+    0.5100999795960008,
+    1.0
+   ],
+   "unit": "rate",
+   "goal": 1.0,
+   "ok": true
+  },
+  "wait_s": {
+   "name": "스페이스 -> 로봇 사진까지, 보통",
+   "value": 9.0,
+   "n": 11,
+   "range95": [
+    5.0,
+    13.0
+   ],
+   "unit": "s",
+   "goal": 10,
+   "ok": true
+  },
+  "remeasure_mm": {
+   "name": "로봇 카메라로 다시 잰 위치와 지도 차이, 보통",
+   "value": 6.003475975283952,
+   "n": 4,
+   "range95": [
+    0,
+    7
+   ],
+   "unit": "mm",
+   "goal": 15,
+   "ok": true
+  }
+ },
+ "robot": {
+  "trips": 14,
+  "arrived": 11,
+  "back": 10,
+  "back_tries": 12,
+  "by_hand": 4,
+  "errors": [],
+  "wait": [
+   6.0,
+   10.0,
+   9.0,
+   6.0,
+   13.0,
+   5.0,
+   8.0,
+   8.0,
+   12.0,
+   11.0,
+   12.0
+  ],
+  "cancelled_at_arrival": 1
+ }
+}

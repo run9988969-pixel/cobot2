@@ -36,6 +36,8 @@ class SceneCache:
         self._gaze: Optional[GazeSelectionData] = None
         self._gaze_rx_s: float = 0.0
         self._latched_gaze: Optional[GazeSelectionData] = None
+        self._place: Optional[Tuple[float, float, float]] = None
+        self._place_rx_s: float = 0.0
 
     def reset(self) -> None:
         """Clear cached observations (used between independent test cycles or operator reset)."""
@@ -44,6 +46,16 @@ class SceneCache:
         self._gaze = None
         self._gaze_rx_s = 0.0
         self._latched_gaze = None
+        self._place = None
+
+    def update_place(self, point_m: Tuple[float, float, float], *, rx_time_s: float) -> None:
+        """확정한 내려놓을 곳. 집을 물건과 섞이지 않게 따로 둔다."""
+        self._place, self._place_rx_s = point_m, float(rx_time_s)
+
+    def take_place(self, *, now_s: float) -> Optional[Tuple[float, float, float]]:
+        """확정한 내려놓을 곳을 한 번만 꺼낸다. 없거나 오래됐으면 None"""
+        place, self._place = self._place, None
+        return place if (float(now_s) - self._place_rx_s) <= self.max_gaze_age_s else None
 
     def update_scene(self, scene: SceneStateData, *, rx_time_s: float) -> None:
         self._scene = scene

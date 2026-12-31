@@ -41,11 +41,3 @@ def put(img, x, y, text, size=20, color=(30, 30, 30), edge=None):
         roi += (np.array(color, np.float32) - roi) * m[0][part]
         img[y0:y1, x0:x1] = roi.astype(np.uint8)
     return w
-
-
-def legend(img, x, y, items, size=17):
-    """[(BGR, text)]: coloured squares with their meaning in one row."""
-    for col, text in items:
-        img[y + 4:y + 4 + size, x:x + size] = col
-        x += size + 7
-        x += put(img, x, y, text, size, (60, 60, 60)) + 18

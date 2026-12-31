@@ -102,6 +102,19 @@ class SkillRegistry:
 
 
 @dataclass
+class HeldObject:
+    """`PICK_HOLD`로 들고 있는 물체. 내려놓을 때 잡은 높이와 방향을 그대로 씁니다."""
+
+    grip_pose_mm: List[float]
+    tip_above_support_mm: float
+    width_mm: Optional[float] = None
+
+
+HELD_ACTIONS = ("PLACE_HELD", "RETURN_LOOKOUT")     # 물체를 든 채로 시작해도 되는 태스크
+HELD_WIDTH_SLACK_MM = 5.0                           # 들고 있는 동안 폭이 이보다 달라지면 놓쳤거나 손으로 뺀 것
+
+
+@dataclass
 class _RunContext:
     task_id: str
     action: str
@@ -146,10 +159,24 @@ class TaskExecutor:
         self._grasp_refiner = grasp_refiner
         self.tidy_slots = TidySlotManager(self.zone_config.tidy_slots)
         self._holding_object: bool = False
+        self._held: Optional[HeldObject] = None
 
     @property
     def holding_object(self) -> bool:
         return self._holding_object
+
+    @property
+    def held(self) -> Optional[HeldObject]:
+        """들고 있는 물체. 언제 어떻게 잡았는지 모르면 None"""
+        return self._held if self._holding_object else None
+
+    def _forget_if_opened(self) -> None:
+        """들고 있던 물체를 사람이 그리퍼를 열어 뺐으면 빈손으로 바꿉니다."""
+        held, width = self.held, self.gripper.get_width_mm()
+        if held is None or held.width_mm is None or width is None:
+            return
+        if float(width) > held.width_mm + HELD_WIDTH_SLACK_MM:
+            self._holding_object, self._held = False, None
 
     def _load_hand_eye(self) -> Optional[np.ndarray]:
         if self._hand_eye_matrix is not None:
@@ -774,6 +801,11 @@ class TaskExecutor:
 
         ctx.holding_object = True
         self._holding_object = True
+        self._held = HeldObject(
+            grip_pose_mm=[float(v) for v in plan["grip"]],
+            tip_above_support_mm=float(plan["tip_above_table_mm"]),
+            width_mm=ctx.step_history[-1].final_width_mm,
+        )
 
         # 들어올리기 (컵 등 keep_level 반영)
         self._emit_event(ctx, TaskPhase.LIFT, "lift_object")
@@ -835,6 +867,7 @@ class TaskExecutor:
         else:
             ctx.holding_object = True
             self._holding_object = True
+            self._held = None                       # 언제 잡은 물체인지 모른다
         raise TaskExecutionError(
             "GRIPPER_OCCUPIED",
             f"손가락 사이에 이미 물체가 있습니다 (실측 폭 {float(got):.1f} mm). "
@@ -957,6 +990,7 @@ class TaskExecutor:
         """`TaskCommand`를 실행하고 항상 구조화된 `TaskResult`를 반환합니다."""
         started = time.monotonic()
         canonical_action, handler, exists = self.registry.get(command.action)
+        self._forget_if_opened()
 
         overrides: Dict[str, Any] = {}
         if isinstance(command.constraints, Constraints):
@@ -1040,6 +1074,13 @@ class TaskExecutor:
                     self.arm.check_ready(expected_tcp=self.zone_config.default_tcp_name)
                 except ArmError as exc:
                     raise TaskExecutionError("NOT_READY", str(exc)) from exc
+
+            if self.held is not None and canonical_action not in HELD_ACTIONS:
+                # 좁은 물체를 들고 있으면 이동용 닫힘 검사로는 알 수 없어, 새 파지가 물체를 떨어뜨릴 수 있다
+                raise TaskExecutionError(
+                    "HOLDING_OBJECT",
+                    "물체를 들고 있어 다른 작업을 시작하지 않았습니다. 먼저 PLACE_HELD로 내려놓으세요.",
+                )
 
             self._emit_event(ctx, TaskPhase.PRECHECK, "task_start")
             done_msg = handler(self, command, ctx)

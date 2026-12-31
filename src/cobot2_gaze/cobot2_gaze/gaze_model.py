@@ -8,12 +8,13 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 import glob
-import json
 from pathlib import Path
 from typing import Optional
 
 import cv2
 import numpy as np
+
+from .json_files import load_json
 
 MEAN, STD = np.array([0.485, 0.456, 0.406]), np.array([0.229, 0.224, 0.225])
 
@@ -136,7 +137,7 @@ class WebcamGaze:
 
     def _face_scale(self):
         """실제 눈까지의 거리 / 모델이 본 거리. 스캔 때 두 카메라가 동시에 찍은 사진으로 구한다 (그 사람에게만 정확)."""
-        cal = json.loads((self.maps.session_dir / "webcam_calib" / "webcam_calib.json").read_text())
+        cal = load_json(self.maps.session_dir / "webcam_calib" / "webcam_calib.json")
         if not cal.get("eyes_mm"):
             return 1.0
         T, ratios = self.maps.T_base_webcam, []

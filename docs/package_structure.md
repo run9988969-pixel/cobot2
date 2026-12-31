@@ -21,7 +21,7 @@
 
 | 파트 | 담당 범위 | 현재 경로 / 브랜치 | 담당 외 영역 (경계) |
 | --- | --- | --- | --- |
-| **Part 1. 시선 추적** | 웹캠 화각 보정, 3D 시선 벡터 추정(`UniGaze-B`), 응시 지점/방향 발행 | `eye_tracking/`<br>(`feat/eye-tracking`, `feat/camera-calibration`) | 세그멘테이션, 로봇/그리퍼 제어 |
+| **Part 1. 시선 추적** | 웹캠 화각 보정, 3D 시선 벡터 추정(`UniGaze-B`), 응시 지점/방향 발행 | `src/cobot2_gaze/`, 기록은 `docs/gaze/`<br>(`feat/robot-scan`) | 세그멘테이션, 로봇/그리퍼 제어 |
 | **Part 2. 인식 · 파지점** | 2D/3D 세그멘테이션, 후보 파지점 생성(기존/`pca_2d`/Cornell), 안전 필터·100점 채점 | `src/universal_seg_tools/`, `pca_2d/`, `grasp_select.py`<br>(`feat/modular-grasp`) | 로봇/그리퍼 직접 구동 |
 | **Part 3. 로봇팔 태스크 실행** | M0609 비동기 어댑터, RG2 브링업 어댑터, `ArmStep`+`GripStep` 프리미티브, 태스크 실행(`HANDOVER`/`PLACE_AT`/`PLACE_ON_OBJECT`/`TIDY`), 외력 감시·Fail-Hold 취소, `BagRecorder` | `m0609_arm.py`, `rg2_gripper.py`, `test_*.py` → 추후 `src/cobot2_control/`<br>(`feat/robot-control-foundation`) | 시선/세그멘테이션 모델 직접 import, STT 파싱 |
 | **Part 4. 음성 · UI · FSM** | STT + 의도/슬롯 파싱(`가져다 줘`/`올려 줘`/`정리해 줘`/`멈춰`), 확인 UI/TTS, 상위 상태머신 | 추후 `src/cobot2_hri/` | `dsr_controller2`/Modbus 직접 호출 |

@@ -2,12 +2,12 @@
 
 사진마다 color.png, depth_aligned.png(mm), pose.json(그때 카메라의 위치), frames.json(카메라 정보)이 있고
 사람을 찍은 자리에는 webcam.png와 webcam.json이 더 있다. 얼굴 사진이므로 저장소에 올리지 않는다.
+`moving/`에는 이동 중에 찍은 사진이 있다(정밀 맵용). 시각마다 .jpg, .png(깊이 mm), .json(카메라 위치, 관절, 도는 속도)이다.
 """
 
 from __future__ import annotations
 
 from dataclasses import dataclass
-import json
 from pathlib import Path
 import time
 from typing import Optional
@@ -15,6 +15,8 @@ from typing import Optional
 import cv2
 import numpy as np
 from scipy.spatial.transform import Rotation
+
+from .json_files import load_json, save_json
 
 
 @dataclass
@@ -26,20 +28,22 @@ class Snap:
     K: np.ndarray
     T: np.ndarray               # 카메라 → base_link (mm)
     folder: Path
+    joints: Optional[list] = None       # 맵 넓히기와 이동 중 사진에서만 적는다
+    body: Optional[tuple] = None        # (점, 두께): 사진에 찍혔을 수 있는 로봇 자신
 
     def webcam(self):
         """(사진, 웹캠 정보) 또는 None"""
         f = self.folder / "webcam.png"
-        return (cv2.imread(str(f)), json.loads((self.folder / "webcam.json").read_text())) if f.exists() else None
+        return (cv2.imread(str(f)), load_json(self.folder / "webcam.json")) if f.exists() else None
 
 
-def new_session(scans) -> Path:
-    folder = Path(scans) / (time.strftime("%Y%m%d_%H%M%S") + "_sweep")
+def new_session(scans, kind="sweep") -> Path:
+    folder = Path(scans) / (time.strftime("%Y%m%d_%H%M%S") + "_" + kind)
     folder.mkdir(parents=True)
     return folder
 
 
-def save_snap(session, k, label, photo, webcam=None):
+def save_snap(session, k, label, photo, webcam=None, joints=None):
     """webcam: (사진, 정보)"""
     d = Path(session) / "snaps" / f"{k:02d}_{label.replace(' ', '_').replace('/', '_')}"
     d.mkdir(parents=True)
@@ -47,12 +51,39 @@ def save_snap(session, k, label, photo, webcam=None):
     cv2.imwrite(str(d / "depth_aligned.png"), np.clip(np.round(photo.depth), 0, 65535).astype(np.uint16))
     h, w = photo.depth.shape
     info = dict(stamp_ns=int(1e9 * photo.t), size=[w, h], camera_info=dict(width=w, height=h, k=np.ravel(photo.K).tolist()))
-    (d / "frames.json").write_text(json.dumps(dict(color=info, depth_aligned=info, missing=[])))
-    (d / "pose.json").write_text(json.dumps(dict(k=k, label=label, still=True, T_base_camera=np.asarray(photo.T).tolist())))
+    save_json(d / "frames.json", dict(color=info, depth_aligned=info, missing=[]))
+    pose = dict(k=k, label=label, still=True, T_base_camera=np.asarray(photo.T).tolist())
+    if joints is not None:
+        pose["joints_deg"] = [float(v) for v in joints]
+    save_json(d / "pose.json", pose)
     if webcam is not None:
         cv2.imwrite(str(d / "webcam.png"), webcam[0])
-        (d / "webcam.json").write_text(json.dumps(webcam[1]))
+        save_json(d / "webcam.json", webcam[1])
     return d
+
+
+def save_frame(session, frame, joints=None):
+    """frame: 카메라가 보낸 그대로의 (시각 ns, JPEG, 깊이 PNG, K, 카메라의 위치, 도는 속도 도/초). joints: 그때의 관절 (도)"""
+    t, jpg, png, K, T, turn = frame
+    d = Path(session) / "moving"
+    d.mkdir(exist_ok=True)
+    (d / f"{t}.jpg").write_bytes(jpg)
+    (d / f"{t}.png").write_bytes(png)
+    save_json(d / f"{t}.json", dict(k=np.ravel(K).tolist(), T_base_camera=np.asarray(T).tolist(), turn_deg_s=float(turn),
+                                     joints_deg=None if joints is None else [float(v) for v in joints]))
+
+
+def moving_frames(session) -> list:
+    return sorted((Path(session) / "moving").glob("*.json"))
+
+
+def load_frame(file):
+    """(Snap, 도는 속도 도/초)"""
+    d = load_json(file)
+    color, depth = cv2.imread(str(file.with_suffix(".jpg"))), cv2.imread(str(file.with_suffix(".png")), cv2.IMREAD_UNCHANGED)
+    if color is None or depth is None:
+        raise ValueError(f"이동 중 사진을 읽을 수 없습니다: {file.stem}")
+    return Snap(file.stem, "moving", color, depth, np.array(d["k"], float).reshape(3, 3), np.array(d["T_base_camera"]), file.parent, d.get("joints_deg")), d["turn_deg_s"]
 
 
 def old_pose(p):
@@ -75,7 +106,7 @@ def load_snaps(session):
     for d in sorted((Path(session) / "snaps").glob("*")):
         if not (d / "pose.json").exists() or not (d / "frames.json").exists():
             continue
-        pose, frames = (json.loads((d / f).read_text()) for f in ("pose.json", "frames.json"))
+        pose, frames = (load_json(d / f) for f in ("pose.json", "frames.json"))
         if frames.get("missing"):
             continue
         if "T_base_camera" in pose:
@@ -89,7 +120,7 @@ def load_snaps(session):
         color, depth = cv2.imread(str(d / "color.png")), cv2.imread(str(d / "depth_aligned.png"), cv2.IMREAD_UNCHANGED)
         if color is None or depth is None:
             continue
-        out.append(Snap(d.name, pose["label"], color, depth, np.array(frames["color"]["camera_info"]["k"], float).reshape(3, 3), T, d))
+        out.append(Snap(d.name, pose["label"], color, depth, np.array(frames["color"]["camera_info"]["k"], float).reshape(3, 3), T, d, pose.get("joints_deg")))
     return out
 
 

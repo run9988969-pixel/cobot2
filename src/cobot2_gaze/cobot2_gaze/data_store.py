@@ -7,7 +7,6 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
-import json
 import math
 import os
 from pathlib import Path
@@ -18,16 +17,10 @@ from typing import Optional
 import cv2
 import numpy as np
 
+from .json_files import add_line, load_json, read_json, save_json
+
 GOOD = {"table": 0.9, "wall": 0.35}      # 스캔 사진이 테이블, 벽을 이만큼은 담아야 쓴다
 GLASSES = {None: "", True: "+glasses", False: "-glasses"}
-
-
-def read_json(path):
-    """파일이 없거나 깨졌으면 None"""
-    try:
-        return json.loads(Path(path).read_text())
-    except (OSError, ValueError):
-        return None
 
 
 def in_korean(who) -> str:
@@ -95,20 +88,20 @@ class DataStore:
         if not re.fullmatch(r"P\d\d", code):
             raise ValueError("P03 같은 번호만 씁니다. 이름은 쓰지 않습니다")
         self.results.mkdir(exist_ok=True)
-        self._write(self.results / "gaze_person.json", json.dumps(dict(code=code, glasses=glasses, codes=sorted({*self.person()["codes"], code}))) + "\n")
+        save_json(self.results / "gaze_person.json", dict(code=code, glasses=glasses, codes=sorted({*self.person()["codes"], code})))
 
     def shifts(self) -> dict:
         f = self.results / "gaze_shift.json"
-        return json.loads(f.read_text()) if f.exists() else {}
+        return load_json(f) if f.exists() else {}
 
     def save_shift(self, user, value):
         self.results.mkdir(exist_ok=True)
-        self._write(self.results / "gaze_shift.json", json.dumps({**self.shifts(), user: value}, indent=1) + "\n")
+        save_json(self.results / "gaze_shift.json", {**self.shifts(), user: value}, indent=1)
 
     def latest_calibration(self, user) -> Optional[Path]:
         """이 사람의 가장 새로운 렌즈 보정."""
         for f in sorted(self.calibrations.glob("*.json"), reverse=True):
-            d = json.loads(f.read_text())
+            d = load_json(f)
             if d.get("kind") == "lens" and fits(d.get("user"), user):
                 return f
         return None
@@ -117,7 +110,7 @@ class DataStore:
         """정확도 검사 결과. 렌즈 보정과 같은 폴더에 두지만 보정으로 쓰이지 않는다."""
         self.calibrations.mkdir(parents=True, exist_ok=True)
         f = self.calibrations / (time.strftime("%Y%m%d_%H%M%S") + ".json")
-        self._write(f, json.dumps(d, default=float))
+        save_json(f, d)
         if picture is not None:
             cv2.imwrite(str(f.with_suffix(".png")), picture)
         return f.name
@@ -145,14 +138,7 @@ class DataStore:
 
     def _log(self, name, d):
         self.results.mkdir(exist_ok=True)
-        with (self.results / name).open("a") as f:
-            f.write(json.dumps(dict(t=round(time.time(), 2), **d), ensure_ascii=False) + "\n")
-
-    @staticmethod
-    def _write(path, text):
-        part = path.with_suffix(".tmp")
-        part.write_text(text)
-        part.replace(path)
+        add_line(self.results / name, dict(t=round(time.time(), 2), **d))
 
     # --------------------------------------------- 로봇 카메라가 본 것 ---
     def seen(self, name) -> dict:
@@ -196,7 +182,7 @@ class DataStore:
     def confirm_webcam(self, session):
         """사람이 사진에서 웹캠 자리가 맞다고 했다."""
         f = self.scan(session) / "webcam_calib" / "webcam_calib.json"
-        self._write(f, json.dumps(dict(json.loads(f.read_text()), confirmed=True), indent=1))
+        save_json(f, dict(load_json(f), confirmed=True), indent=1)
 
     def status(self) -> dict:
         """무엇이 보정되어 있는지. table, wall, webcam: 쓰고 있는 스캔 이름. failed: 그보다 새로 했지만 실패한 스캔.
@@ -240,7 +226,7 @@ class DataStore:
         table_scan, wall_scan = self._picture("table", scans), self._picture("wall", scans)
         if session is None or table_scan is None:
             raise FileNotFoundError(f"웹캠 위치나 테이블 사진이 있는 스캔이 없습니다: {self.root / 'scans'}")
-        cal = json.loads((session / "webcam_calib" / "webcam_calib.json").read_text())
+        cal = load_json(session / "webcam_calib" / "webcam_calib.json")
         width, height = cal.get("image_size") or (1280, 720)
         mosaic = self._mosaic(table_scan)
         wall = (self._mosaic(wall_scan) if wall_scan else mosaic).get("wall") or {}

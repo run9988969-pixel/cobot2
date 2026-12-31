@@ -162,6 +162,11 @@ class TaskOrchestratorNode(Node):
     def _on_gaze_selection(self, msg: GazeSelection) -> None:
         now_s = time.monotonic()
         pt = (float(msg.point_m.x), float(msg.point_m.y), float(msg.point_m.z))
+        if msg.role == "destination":
+            if msg.confirmed:
+                with self._lock:
+                    self._scene_cache.update_place(pt, rx_time_s=now_s)
+            return
         data = GazeSelectionData(
             stamp_s=now_s,
             confirmed=bool(msg.confirmed),
@@ -276,7 +281,7 @@ class TaskOrchestratorNode(Node):
             task_id = plan.task_id if attempt == 1 else f"{plan.task_id}_r{attempt - 1}"
 
             grasp_target: Optional[GraspTarget] = None
-            if plan.action != "RETURN_LOOKOUT":
+            if plan.action not in ("RETURN_LOOKOUT", "PLACE_HELD"):
                 assert plan.target is not None
                 grasp_target, err_code, err_msg = self._resolve_grasp_target(plan.target)
                 if grasp_target is None:
@@ -373,7 +378,13 @@ class TaskOrchestratorNode(Node):
         spec.task_id = task_id
         spec.action = plan.action
         spec.release_mode = plan.release_mode
-        spec.destination_zone = plan.destination_zone if plan.action == "PLACE_AT" else ""
+        spec.destination_zone = plan.destination_zone if plan.action in ("PLACE_AT", "PLACE_HELD") else ""
+        if plan.destination_point_m is not None:
+            spec.destination_zone, spec.has_destination_pose = "", True
+            spec.destination_pose.header.frame_id = "base_link"
+            p = spec.destination_pose.pose
+            p.position.x, p.position.y, p.position.z = plan.destination_point_m
+            p.orientation.x, p.orientation.w = 1.0, 0.0
         # Keep numeric fields <= 0 so task_executor_node Dynamic Parameters stay the single source of truth.
         spec.grip_force_n = 0.0
         spec.speed_m_s = 0.0

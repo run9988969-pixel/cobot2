@@ -53,6 +53,16 @@ DEFAULT_COMMAND_SPECS: Dict[str, dict] = {
         "stem": ("가져오", "가지고 오", "건네"),
         "with_ask": ("가져다", "갖다"),
     },
+    "PICK_HOLD": {
+        "spoken": ("집어", "잡아"),
+        "stem": ("집으", "잡으"),
+        "with_ask": (),
+    },
+    "PLACE_HELD": {
+        "spoken": ("내려놔", "내려놓아", "내려둬", "내려"),
+        "stem": ("내려놓으", "내리"),
+        "with_ask": (),
+    },
     "RETURN_LOOKOUT": {
         "spoken": ("복귀", "돌아가", "관찰자세", "홈으로"),
         "stem": ("돌아가",),
@@ -81,7 +91,9 @@ DEFAULT_OBJECT_ALIASES: Dict[str, Tuple[str, ...]] = {
 }
 
 DEFAULT_DESTINATION_ALIASES: Dict[str, Tuple[str, ...]] = {
-    "place_default": ("저기", "기본", "배치구역", "자리", "place_default"),
+    "place_default": ("저기", "기본", "배치구역", "정해진 자리", "자리", "place_default"),
+    "gaze_point": ("본 곳", "본 자리"),
+    "origin": ("제자리", "원래 자리"),
     "pos1": ("1번", "pos1", "첫번째"),
     "pos2": ("2번", "pos2", "두번째"),
     "pos3": ("3번", "pos3", "세번째"),
@@ -230,6 +242,10 @@ def parse_utterance(
     # 4) Explicit object & destination aliases (offline rule layer)
     found.extend(_find_alias_matches(raw, obj_map, role="target", kind=KIND_OBJECT, occupied_spans=occupied))
     found.extend(_find_alias_matches(raw, dst_map, role="destination", kind=KIND_KEYWORD, occupied_spans=occupied))
+
+    # 들고 있는 것을 "저기에" 내려놓으라는 말은 기본 구역이 아니라 바라본 곳이다
+    if any(item[5] == "PLACE_HELD" for item in found):
+        found = [(*item[:5], "gaze_point", item[6]) if item[4] == "destination" and item[6] == "저기" else item for item in found]
 
     # Sort strictly by appearance order in the utterance.
     found.sort(key=lambda item: (item[0], item[1]))

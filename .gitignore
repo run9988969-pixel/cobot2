@@ -14,3 +14,17 @@ log/
 *.pt
 *.pth
 *.swp
+
+# 예전 시선 작업 폴더: 얼굴 녹화와 사람별 자료가 남아 있을 수 있다. 절대 올리지 않는다 (코드는 src/cobot2_gaze)
+/eye_tracking/
+# 시선 자료 폴더에 생기는 것들 (얼굴 사진, 사람별 보정, 모델)
+recordings/
+gaze_train/
+gaze_table_test/
+gaze_person.json
+gaze_shift.json
+gaze_confirmed.jsonl
+gaze_zero_looks.jsonl
+robot_looks.jsonl
+face_landmarker.task
+*.safetensors

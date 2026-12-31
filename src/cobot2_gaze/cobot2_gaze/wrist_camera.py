@@ -6,6 +6,7 @@ from collections import deque
 
 import cv2
 import numpy as np
+from rclpy.duration import Duration
 from rclpy.qos import qos_profile_sensor_data
 from rclpy.time import Time
 from scipy.spatial.transform import Rotation
@@ -20,6 +21,9 @@ LATE_NS = 200_000_000           # 로봇 위치가 사진보다 이만큼 늦으
 STOPPED_S = 1.0
 WHY = [("no camera", "로봇 카메라가 꺼져 있습니다"), ("camera", "로봇 카메라 영상이 멈췄습니다"),
        ("robot pose", "로봇 위치를 받지 못하고 있습니다. 브링업을 확인하세요"), ("arm is moving", "로봇이 움직이는 중입니다. 멈춘 뒤 다시 하세요")]
+FILM_NS = 250_000_000           # 이동 중에는 이 간격으로 한 장씩 남긴다
+PAIR_NS = 20_000_000            # 사진과 깊이의 시각이 이 안에서 같아야 한다
+TURN_NS = 50_000_000
 DEPTHS = 5                      # 깊이는 잡음이 많아 여러 장의 중간값을 쓴다
 
 
@@ -51,15 +55,47 @@ class WristCamera:
         """pictures=False면 카메라 정보와 로봇 위치만 받는다."""
         self.node, self.mount = node, np.asarray(T_tool0_camera, float)
         self.color, self.info, self.depths = None, None, deque(maxlen=DEPTHS)
-        self.buffer = tf2_ros.Buffer(node=node)
+        self.colors, self.film = deque(maxlen=4), None          # film: 이동 중에 모으는 [(사진, 깊이)], None이면 모으지 않는다
+        self.buffer = tf2_ros.Buffer(cache_time=Duration(seconds=60), node=node)        # 한 번의 이동보다 길게
         self.listener = tf2_ros.TransformListener(self.buffer, node)
         names = {k: node.declare_parameter(k, v).value for k, v in dict(
             color_topic="/camera/color/image_raw/compressed", depth_topic="/camera/aligned_depth_to_color/image_raw/compressedDepth",
             camera_info_topic="/camera/aligned_depth_to_color/camera_info").items()}
         node.create_subscription(CameraInfo, names["camera_info_topic"], lambda m: setattr(self, "info", m), qos_profile_sensor_data)
         if pictures:
-            node.create_subscription(CompressedImage, names["color_topic"], lambda m: setattr(self, "color", m), qos_profile_sensor_data)
-            node.create_subscription(CompressedImage, names["depth_topic"], lambda m: self.depths.append(m), qos_profile_sensor_data)
+            node.create_subscription(CompressedImage, names["color_topic"], self._color, qos_profile_sensor_data)
+            node.create_subscription(CompressedImage, names["depth_topic"], self._depth, qos_profile_sensor_data)
+
+    def _color(self, m):
+        self.color = m
+        self.colors.append(m)
+        self._film()
+
+    def _depth(self, m):
+        self.depths.append(m)
+        self._film()
+
+    def _film(self):
+        film = self.film
+        if film is None or not self.depths:
+            return
+        depth = self.depths[-1]
+        t = stamp_ns(depth)
+        pair = min(list(self.colors), key=lambda c: abs(stamp_ns(c) - t), default=None)
+        if pair is not None and abs(stamp_ns(pair) - t) <= PAIR_NS and (not film or t - stamp_ns(film[-1][1]) >= FILM_NS):
+            film.append((pair, depth))
+
+    def filmed(self):
+        """모은 것을 하나씩: (시각 ns, JPEG, 깊이 PNG, K, 카메라의 위치, 도는 속도 도/초). 위치를 모르는 것은 뺀다. 모으기는 끝난다."""
+        film, self.film = self.film or [], None
+        for color, depth in film:
+            t = stamp_ns(depth)
+            try:
+                T, (A, B) = self._tool0(t) @ self.mount, (self._tool0(t + d) for d in (-TURN_NS, TURN_NS))
+            except tf2_ros.TransformException:
+                continue
+            turn = np.degrees(np.linalg.norm(Rotation.from_matrix(A[:3, :3].T @ B[:3, :3]).as_rotvec())) * 1e9 / (2 * TURN_NS)
+            yield t, bytes(color.data), bytes(depth.data)[12:], self.intrinsics(), T, turn
 
     def fresh(self, msg, what):
         if msg is None:
@@ -106,6 +142,11 @@ class WristCamera:
         """(지금 화면, 카메라의 위치 4x4). 팔이 움직이고 있어도 된다."""
         color = self.fresh(self.color, "picture")
         return decode(color), self.pose(stamp_ns(color))[0]
+
+    def depth_now(self):
+        """(가장 새 깊이, K, 그때 카메라의 위치). 팔이 움직이는 동안 길을 살필 때 쓴다."""
+        last = self.fresh(self.depths[-1] if self.depths else None, "depth")
+        return decode_depth(last), self.intrinsics(), self.pose(stamp_ns(last))[0]
 
     def photo(self) -> WristPhoto:
         """팔이 멈춘 지금 자리의 사진."""

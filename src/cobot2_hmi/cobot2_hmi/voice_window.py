@@ -30,7 +30,7 @@ from rclpy.signals import SignalHandlerOptions
 from std_srvs.srv import SetBool, Trigger
 
 VOICE_NODE = "voice_gateway_node"
-LOGS_OF = (VOICE_NODE, "gaze_node", "scan_node", "calibration_window")
+LOGS_OF = (VOICE_NODE, "gaze_node", "scan_node", "gaze_collect", "gaze_app")
 LOST_S = 3.0                    # 상태가 이만큼 안 오면 음성 노드가 꺼진 것으로 본다
 KEEP = 100                      # 켤 때 보여 줄 지난 기록
 GRAY, GREEN, ORANGE, RED, BLUE = "#8b95b2", "#2fd6a3", "#ffb454", "#ff6b7a", "#5b9dff"
@@ -49,7 +49,7 @@ RESULTS = {  # 문장이 어떻게 되었는지: (글, 색)
     "ignored": ("부른 말이 아님", "#8a8f98"),
     "no_command": ("명령·키워드 없음", GRAY),
 }
-COMMANDS = {"PLACE_AT": "옮겨줘", "PRESS": "눌러줘", "HANDOVER": "가져다줘", "RETURN_LOOKOUT": "돌아가"}
+COMMANDS = {"PLACE_AT": "옮겨줘", "PRESS": "눌러줘", "HANDOVER": "가져다줘", "RETURN_LOOKOUT": "돌아가", "PICK_HOLD": "집어줘", "PLACE_HELD": "내려놔"}
 THIS = "이거·그거·저거"
 LOG_COLORS = {Log.WARN: ORANGE, Log.ERROR: RED, Log.FATAL: RED}
 

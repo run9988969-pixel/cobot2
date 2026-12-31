@@ -2,13 +2,13 @@
 
 스페이스를 누르면 손목 카메라 사진을 `/cobot2/segment_all`로 나눠 번호를 붙여 묻는다.
 move_robot이 꺼져 있으면(기본) 로봇이 지금 보는 사진을 쓴다. 켜면 로봇이 본 쪽으로 가서 찍고 돌아오며, 이동은 작업 실행기에 부탁한다.
+창은 띄우지 않는다. 화면과 키는 앱(`gaze_app`)이 맡고, 앱이 이 노드를 켠다.
 시선 모델이 있는 파이썬으로 실행한다: `<python> -m cobot2_gaze.gaze_node --ros-args -p data_dir:=<시선 자료 폴더>`
 """
 
 from __future__ import annotations
 
 from collections import deque
-import math
 import os
 import signal
 import threading
@@ -16,28 +16,29 @@ import time
 
 from ament_index_python.packages import get_package_share_directory
 from cobot2_msgs.msg import GazeRequest, SceneState
-import cv2
 import numpy as np
 import rclpy
 from rclpy.executors import ExternalShutdownException, SingleThreadedExecutor
 from rclpy.node import Node
 from rclpy.signals import SignalHandlerOptions
-from sensor_msgs.msg import CompressedImage
 
 from .arm_mover import ArmMover
 from .beep import beep
 from .calibration import apply, Zero
 from .data_store import DataStore
-from .gaze_geometry import angle, Beside, Dwell, hit, LastLook, pick, vec
+from .dot_pictures import draw_note
+from .gaze_geometry import angle, Beside, Dwell, hit, pick, to_objects, vec
 from .lens_looks import LensLooks
-from .live_view import advice, BLUE, GREEN, LiveView, NAMES, ORANGE
+from .live_view import advice, BLUE, BROWN, GREEN, ORANGE, webcam_picture
 from .look_flow import LookFlow
 from .look_plan import load_look, LookPlan
+from .place_question import PlaceQuestion
 from .question import Question
 from .robot_look import RobotLook
+from .screen import AppScreen
 from .segment_client import SegmentClient
 from .selection import Selection
-from .table_scene_node import SCENE, VIEW
+from .table_scene_node import SCENE
 from .tuning import DotTest, Tuning
 from .voice_link import VoiceLink
 from .wrist_camera import in_words, NoPicture, WristCamera
@@ -45,22 +46,15 @@ from .wrist_camera import in_words, NoPicture, WristCamera
 STEADY_S, STEADY_N = 0.7, 8         # 스페이스를 누르면 바로 전 이만큼의 시선을 쓴다
 FEED_S = 3.0
 READY_S = 10.0                      # 작업 실행기와 카메라를 이만큼 기다린다. 없으면 보정이 이유를 알려 준다
+WAIT_S = 3.0                        # start:=wait로 켜면 이만큼 알린 뒤 대기 자세로 간다. 그 사이 키나 "멈춰"로 그만둔다
 AGAIN_S = 30.0                      # "로키"라고 다시 부른 뒤 로봇이 이보다 늦게 돌아오면 그곳을 보러 가지 않는다
 SPOKEN = {getattr(GazeRequest, n): n for n in ("YES", "NUMBER", "DIRECTION", "CANCEL", "KEEP")}
-ARROWS = {65361: "left", 65362: "up", 65363: "right", 65364: "down"}
-KEYS = "스페이스 = 로봇 카메라 사진에서 본 물건 고르기 (로봇은 움직이지 않습니다)     T = 정확도 검사     Q = 닫기"
-KEYS_ROBOT = "스페이스 = 지금 보는 곳 확인 (로봇이 움직입니다)     C = 시선 보정     T = 정확도 검사     Q = 준비자세로 보내고 닫기     Esc = 그대로 닫기"
-
-
-def to_objects(msg):
-    """SceneState(SI) → 화면과 계산에 쓰는 mm, 도"""
-    return [dict(id=o.id, x=1000 * o.position_m.x, y=1000 * o.position_m.y, height=1000 * o.height_m, size=(1000 * o.length_m, 1000 * o.width_m),
-                 angle=math.degrees(o.yaw_rad), stale=o.stale, at_edge=o.at_edge) for o in msg.objects]
+LEVELS = {BLUE: "info", GREEN: "good", BROWN: "warn", ORANGE: "warn"}      # 안내 글의 색 → GazeView.level. 나머지는 빨강이다
 
 
 class GazeNode(Node):
-    def __init__(self, tracker=None, **kwargs):
-        """tracker: read(now) → (웹캠 사진, Look). 없으면 웹캠과 시선 모델을 켠다."""
+    def __init__(self, tracker=None, screen=None, **kwargs):
+        """tracker: read(now) → (웹캠 사진, Look). 없으면 웹캠과 시선 모델을 켠다. screen: AppScreen 대신 쓸 것 (시험용)"""
         super().__init__("gaze_node", **kwargs)
         self.store = DataStore(self.declare_parameter("data_dir", "").value)
         self.user = self.declare_parameter("user", "").value or self.store.user()
@@ -69,11 +63,12 @@ class GazeNode(Node):
 
         def number(name, value):
             return float(self.declare_parameter(name, value).value)
-        self.smooth_s, self.trail_s, self.pick_deg = number("smooth_s", 0.3), number("trail_s", 1.5), number("pick_deg", 5.0)
+        self.smooth_s, self.pick_deg = number("smooth_s", 0.3), number("pick_deg", 5.0)
         self.tuning, self.seconds = Tuning(number("yaw_offset_deg", 0.0), number("pitch_offset_deg", 0.0)), number("seconds", 0.0)
-        self.first = self.declare_parameter("start", "").value          # calibrate: 시선 보정만 하고 닫기, test: 정확도 검사부터
-        if self.first not in ("", "calibrate", "test"):
-            raise RuntimeError(f"start는 calibrate나 test입니다: {self.first}")
+        self.first = self.declare_parameter("start", "").value          # calibrate: 시선 보정만, test: 정확도 검사만 하고 끝내기, wait: 대기 자세로 가서 시작하기
+        if self.first not in ("", "calibrate", "test", "wait"):
+            raise RuntimeError(f"start는 calibrate, test, wait입니다: {self.first}")
+        self.leaving_at = None                          # wait: 대기 자세로 떠날 때
         self.maps = m = self.store.maps(self.declare_parameter("session", "").value)
         self.zero = None
         f = self.store.latest_calibration(self.user)
@@ -86,22 +81,22 @@ class GazeNode(Node):
             tracker = WebcamGaze(self.store, m, webcam)
         if scale := number("face_scale", 0.0):          # 실제 눈까지의 거리 / 모델이 본 거리. 0이면 스캔 사진으로 구한 값
             tracker.scale = scale
-        self.tracker = tracker
+        self.tracker, self.frame = tracker, None
         self.beside = None if m.height is None else Beside(m.height, m.picture_box, m.px_mm, m.table_box, m.table_z)
         self.camera = WristCamera(self, self.store.table_setup()["T_tool0_camera"])
         self.segment, self.selection = SegmentClient(self), Selection(self, self.camera)
-        self.scene, self.scene_t, self.picture, self.picture_t = None, 0.0, None, 0.0
+        self.scene, self.scene_t = None, 0.0
         self.create_subscription(SceneState, SCENE, self._on_scene, 10)
-        self.create_subscription(CompressedImage, VIEW, self._on_view, 1)
-        self.view, self.dwell, self.was = LiveView(m, int(number("picture_height", 640))), Dwell(), LastLook()
+        self.dwell = Dwell()
         self.looks, self.spots = deque(), deque()       # (Look, 로봇 기준 방향), (시각, 종류, 위치)
-        self.question, self.hint, self.sure, self.count = None, (0.0, ""), None, deque(maxlen=30)
+        self.question, self.hint, self.sure = None, (0.0, ""), None
         self.robot = self.flow = self.lens = None
         self.test = DotTest(m, self.store, beep)
         if self.declare_parameter("move_robot", False).value:
             look = self.declare_parameter("look_config", "").value or os.path.join(get_package_share_directory("cobot2_gaze"), "config", "look.yaml")
             plan = LookPlan(load_look(look), self.camera.mount, m.T_base_webcam[:3, 3], self.store.seen("around"), self.store.seen("surfaces"))
             self.robot = RobotLook(plan, ArmMover(self), self.camera, self.store, self.get_logger().info)
+        self.screen = screen or AppScreen(self, self.robot, lambda: self.question is None and self.lens is None and self.flow is None and self.first != "test")
         self.voice = None
         if self.declare_parameter("voice", False).value:
             self.voice = VoiceLink(self, self.robot.stop if self.robot is not None else lambda: None)
@@ -110,9 +105,6 @@ class GazeNode(Node):
     # -------------------------------------------------------- 받는 것 ---
     def _on_scene(self, msg):
         self.scene, self.scene_t = msg, time.time()
-
-    def _on_view(self, msg):
-        self.picture, self.picture_t = msg, time.time()
 
     def objects(self, now):
         """(물체들, 문제, 테이블이 보이는 비율)"""
@@ -133,9 +125,9 @@ class GazeNode(Node):
         return g / np.linalg.norm(g)
 
     def read(self, now):
-        """(웹캠 사진, Look)"""
-        frame, look = self.tracker.read(now)
-        return frame, None if look is None else self.tuning.turn(look)
+        """웹캠 한 장의 Look. 얼굴이 없으면 None"""
+        self.frame, look = self.tracker.read(now)
+        return look
 
     def where(self, eye, way):
         m = self.maps
@@ -197,6 +189,31 @@ class GazeNode(Node):
         self.flow = LookFlow(self.robot, None, now)
         self.flow.send("back", now, cmd=cmd)
 
+    def start_waiting(self, key, now, began):
+        """start:=wait: 로봇과 카메라의 소식이 오면 잠시 알린 뒤 대기 자세로 간다. 이 키를 여기서 썼으면 True"""
+        stops = self.voice.stops if self.voice is not None else 0
+        if self.leaving_at is None:
+            if self.flow is not None:                       # 그새 사람이 다른 일을 시켰다
+                self.first = ""
+            elif self.robot is None or now - began > READY_S:
+                self.first, self.hint = "", (now, "로봇이나 카메라의 소식이 없어 대기 자세로 가지 않았습니다" if self.robot is not None else "")
+            elif self.robot.ready():
+                if self.robot.away:
+                    self.leaving_at, self.stops_then = now + WAIT_S, stops
+                    self.hint = now, "곧 로봇이 대기 자세로 갑니다. 비상정지를 손에 드세요. 막으려면 스페이스나 Esc를 누르세요"
+                else:
+                    self.first = ""
+            return False
+        if key == -1 and stops == self.stops_then and self.flow is None and now < self.leaving_at:
+            return False
+        go = key == -1 and stops == self.stops_then and self.flow is None
+        self.first, self.leaving_at = "", None
+        if go:
+            self.go("back", now)
+        elif self.flow is None:
+            self.hint = now, "대기 자세로 가지 않았습니다"
+        return key != -1
+
     # ------------------------------------------------------------ 음성 ---
     def hear(self, now, leaving=False):
         """말로 한 요청 하나를 처리하고 상태를 알린다. 키보드와 같은 길로 가며, 길이 위험할 때와 보정 중에는 듣지 않는다."""
@@ -206,23 +223,25 @@ class GazeNode(Node):
         stops, m = v.stops, v.take()
         if self.flow is not None and self.flow.phase in ("stopped", "end"):
             v.forget()
-        if m is not None and self.lens is None and self.test.run is None and not leaving:
+        if m is not None and self.lens is None and not leaving:
             if m.action == GazeRequest.LOOK:
                 self.hear_look(m, now)
             elif m.action == GazeRequest.HOME:
                 self.hear_home(now)
+            elif m.action == GazeRequest.LOOK_PLACE:
+                self.hear_place(m, now)
             elif m.action in SPOKEN and self.question is not None:
                 self.question.hear(SPOKEN[m.action], now, m.number, m.direction)
             if v.stops != stops:                        # 처리하는 사이에 멈추라고 했다
                 v.stop()
-        if self.lens is not None or self.test.run is not None:
+        if self.lens is not None:
             v.report("other")
         elif self.question is not None:
             v.report(**self.question.state())
         elif self.flow is not None:
             v.report(self.flow.stage)
         else:
-            v.report("start" if self.robot is not None and self.robot.busy() else "idle", note=self.hint[1] if now - self.hint[0] < 4 else "")
+            v.report("moving" if self.leaving_at is not None else "start" if self.first == "wait" or self.robot is not None and self.robot.busy() else "idle", note=self.hint[1] if now - self.hint[0] < 4 else "")
 
     def hear_look(self, m, now):
         """로키: 말하기 시작한 때 보던 곳을 확인한다. 로봇이 다른 자세에 있으면 먼저 기다리는 자세로 돌아간다."""
@@ -242,6 +261,21 @@ class GazeNode(Node):
             self.go("back", now)
         else:
             self.look_at(look, now)
+
+    def hear_place(self, m, now):
+        """들고 있는 물건을 내려놓을 곳 묻기: 말하기 시작한 때 보던 테이블 위의 점. 로봇은 움직이지 않는다."""
+        v, look = self.voice, self.steady(now, self.voice.looks_at(m.heard), "'로키'라고 말하세요")
+        asking = isinstance(self.question, PlaceQuestion)
+        if look is None or self.flow is not None or self.question is not None and not asking or self.robot is not None and self.robot.busy():
+            v.finished("refused")
+            return
+        try:
+            photo = self.camera.photo()
+        except NoPicture as e:
+            self.hint = now, in_words(str(e))
+            v.finished("no_camera")
+            return
+        self.question = PlaceQuestion(photo, *look, now, self.maps.table_z, self.maps.table_box)
 
     def hear_home(self, now):
         v = self.voice
@@ -293,7 +327,7 @@ class GazeNode(Node):
 
     def calibrate(self, now):
         if self.robot is None:
-            self.hint = now, "시선 보정은 로봇이 움직여야 합니다. move_robot:=true로 다시 켜세요"
+            self.hint = now, "시선 보정은 로봇이 움직여야 합니다. 로봇 움직임을 고르고 다시 켜세요"
         else:
             self.lens = LensLooks(self.robot, Zero(self.store, self.user, self.maps.session, self.maps.hfov), beep,
                                   lambda **d: self.store.log_lens(user=self.user, session=self.maps.session, **d), now)
@@ -301,7 +335,7 @@ class GazeNode(Node):
     def step_lens(self, key, now):
         """렌즈 보기 한 장면"""
         self.robot.beat()
-        _, look = self.read(now)
+        look = self.read(now)
         if look is not None:
             self.lens.add(look, now)
         self.lens.step(now, key, look is not None)
@@ -315,40 +349,12 @@ class GazeNode(Node):
         self.looks.clear()
         return False
 
-    # ------------------------------------------------- 조절과 정확도 검사 ---
-    def tune(self, key, arrow):
-        """S, Y, P, 0, 방향키. 이 창에서만 바뀌고 저장하지 않는다."""
-        t = self.tuning
-        if arrow:
-            t.nudge(arrow)
-        elif key in (ord("s"), ord("S")):
-            t.smooth = not t.smooth
-        elif key in (ord("y"), ord("Y")):
-            t.signs[0] *= -1
-        elif key in (ord("p"), ord("P")):
-            t.signs[1] *= -1
-        elif key == ord("0"):
-            t.yaw = t.pitch = 0.0
-            self.zero = None
-
-    def start_test(self, now):
-        """정확도 검사를 시작하고 보는 순서 그림을 돌려준다. 할 수 없으면 None"""
-        guide = self.test.start(now)
-        if guide is None:
-            self.hint = now + 2, self.test.problem
-        return guide
-
-    def end_test(self, now):
-        """검사가 끝났으면 결과 그림. 아니면 None"""
-        if self.test.run is None or not self.test.run.over:
-            return None
-        picture, res, text = self.test.finish(self.direction, self.user, self.zero is not None)
+    # ------------------------------------------------------- 정확도 검사 ---
+    def end_test(self):
+        """검사를 끝내고 결과 그림을 돌려준다."""
+        picture, _, text = self.test.finish(self.direction, self.user, self.zero is not None)
         self.get_logger().info(text)
-        if res is None:
-            self.hint = now + 2, text
-        elif self.zero is None:                         # 검사로 렌즈 보정을 바꾸지는 않는다
-            self.tuning.yaw, self.tuning.pitch = res["bias_yaw_deg"], res["bias_pitch_deg"]
-        return picture
+        return draw_note("정확도를 재지 못했습니다", text.split("\n")) if picture is None else picture
 
     def step_question(self, key, clicks, now):
         q = self.question
@@ -376,6 +382,10 @@ class GazeNode(Node):
     def confirmed(self, q, now, tell=True):
         """확정한 물건을 알리고 보정에 더한다. tell=False: 로봇이 멈춘 상태라 다른 노드에 알리지 않는다."""
         point = np.round(q.answer["point"], 1).tolist()
+        if q.answer["kind"] == "place":                 # 사람이 옮긴 점일 수 있어 시선 보정에는 쓰지 않는다
+            self.selection.place_at(point)
+            self.sure = now, q.surface, point, q.answer["name"]
+            return
         if tell:
             self.selection.confirm(point, q.answer["name"])
             self.sure = now, q.surface, point, q.answer["name"]
@@ -392,27 +402,24 @@ class GazeNode(Node):
 
     # ------------------------------------------------------------ 화면 ---
     def watch(self, now):
-        """웹캠 한 장. 음성을 쓰면 말하기 시작한 때의 시선을 찾을 수 있게 기억한다."""
-        frame, look = self.read(now)
+        """웹캠 한 장의 (Look, 로봇 기준 방향). 음성을 쓰면 말하기 시작한 때의 시선을 찾을 수 있게 기억한다."""
+        look = self.read(now)
         way = None if look is None else self.way(look)
         if look is not None and self.voice is not None:
             self.voice.seen(look, way)
-        return frame, look, way
+        if self.frame is not None:
+            self.screen.webcam(lambda: webcam_picture(self.frame, self.maps, look and look.eye, way))
+        return look, way
 
     def step(self, now):
-        """웹캠 한 장을 처리하고 실시간 화면을 돌려준다."""
-        frame, look, way = self.watch(now)
+        """웹캠 한 장을 처리하고 실시간 화면을 앱에 보낸다."""
+        look, way = self.watch(now)
         while self.looks and now - self.looks[0][0].t > STEADY_S:
             self.looks.popleft()
-        while self.spots and now - self.spots[0][0] > self.trail_s:
+        while self.spots and now - self.spots[0][0] > self.smooth_s:
             self.spots.popleft()
-        self.count.append(now)
         spot = None
-        if self.test.run is not None:
-            self.test.run.step(now)
         if look is not None:
-            if self.test.run is not None:
-                self.test.run.add(look)
             self.looks.append((look, way))
             spot = self.where(look.eye, way)
             if spot:
@@ -423,67 +430,57 @@ class GazeNode(Node):
             found, _, _ = pick(*self.middle(recent), objs, self.pick_deg, self.maps.table_z)
         held = self.dwell.add(now, found["id"] if found else None)
         target = next((o for o in objs if o["id"] == held), None) if held is not None else None
-        self.was.add(now, spot[0] if spot else None, spot[1] if spot else None, target)
-        return self.render(now, frame, look, way, spot, objs, problem, seen, target)
+        self.tell(now, look, way, spot, objs, problem, seen, target)
 
-    def render(self, now, frame, look, way, spot, objs, problem, seen, target):
-        picture, self.picture = self.picture, None
-        if picture is not None:
-            self.view.show_table(cv2.imdecode(np.frombuffer(bytes(picture.data), np.uint8), cv2.IMREAD_UNCHANGED))
-        elif self.view.live and now - self.picture_t > FEED_S:
-            self.view.show_table(None)
-        near = [(k, p) for t, k, p in self.spots if now - t <= (self.smooth_s if self.tuning.smooth else 1e-4)]
+    def tell(self, now, look, way, spot, objs, problem, seen, target):
+        """실시간 화면을 숫자로 보낸다. 앱이 그린다."""
         shown = None
-        if near:
-            kinds = [k for k, _ in near]
+        if self.spots:
+            kinds = [k for _, k, _ in self.spots]
             kind = max(set(kinds), key=kinds.count)
-            shown = kind, np.median([p for k, p in near if k == kind], axis=0)
-        wall, obj = self.was.get(now)
+            shown = kind, np.median([p for _, k, p in self.spots if k == kind], axis=0)
         text = advice(look is not None, spot, target, objs, problem, self.maps.old_webcam, self.zero is not None or self.tuning.used, seen)
         if self.sure and now - self.sure[0] < 5:
             text = f"확정했습니다: {self.sure[3]}", GREEN
         if now - self.hint[0] < 4:
             text = self.hint[1], ORANGE
-        run, dot = self.test.run, None
-        if run is not None:
-            text = run.banner(), BLUE
-            dot = (run.targets[run.k], run.taking) if 0 <= run.k < len(run.targets) else None
         if self.flow is not None:
             text = self.flow.banner()
-        fps = (len(self.count) - 1) / max(1e-3, now - self.count[0]) if len(self.count) > 1 else 0.0
-        info = f"초당 {fps:.0f}장    " + ("얼굴 없음" if look is None else "테이블과 벽 밖" if spot is None else
-                                       f"{NAMES[spot[0]]} x {spot[1][0]:.0f} y {spot[1][1]:.0f} z {spot[1][2]:.0f}mm")
-        if look is not None:
-            info += f"    웹캠에서 얼굴까지 {np.linalg.norm(look.eye - self.maps.T_base_webcam[:3, 3]) / 10:.0f}cm"
-        return self.view.draw(text=text, trail=[(k, p) for _, k, p in self.spots], spot=shown, objects=objs, target=target,
-                              was=(wall and (now - wall[0], wall[1]), obj and (now - obj[0], (obj[1]["x"], obj[1]["y"]))),
-                              sure=self.sure and self.sure[1:3], dot=dot, info=info, more=self.tuning.words(self.zero is not None),
-                              webcam=None if frame is None else self.view.thumbnail(frame, *(() if look is None else (look.eye, way))),
-                              keys=KEYS if self.robot is None else KEYS_ROBOT)
+        self.screen.tell(eye=None if look is None else look.eye, way=way, spot=shown, target=target and target["id"], text=(text[0], LEVELS.get(text[1], "bad")),
+                         sure=self.sure and self.sure[2], asking=self.flow is not None and self.flow.phase in ("near", "stopped", "end"))
 
 
-def read_key(ms):
-    """(누른 글자의 번호 또는 -1, 방향키 이름 또는 None). NumLock 같은 표시는 뺀다."""
-    key = cv2.waitKeyEx(ms)
-    if key == -1:
-        return -1, None
-    arrow = ARROWS.get(key & 0xFFFF)
-    return (key & 0xFFFF if arrow else key & 0xFF), arrow
+def run_test(node):
+    """정확도 검사 한 번: 볼 점을 보여 주고, 결과를 닫을 때까지 기다린다."""
+    screen, shown = node.screen, None
+    if node.test.start(time.time()):
+        while rclpy.ok() and not node.test.run.over:
+            now, r = time.time(), node.test.run
+            r.step(now)
+            look = node.read(now)
+            if look is not None:
+                r.add(look)
+            if (r.k, r.taking) != shown:
+                shown = r.k, r.taking
+                screen.show("test", node.test.draw())
+            if screen.key(1)[0] == 27:
+                return
+        picture = node.end_test()
+    else:
+        picture = draw_note("정확도 검사를 할 수 없습니다", [node.test.problem])
+    screen.show("result", picture)
+    while rclpy.ok() and screen.key(100)[0] not in (13, 27, 32):
+        pass
 
 
-def picture_window(name, title, picture):
-    cv2.namedWindow(name, cv2.WINDOW_NORMAL)
-    cv2.setWindowTitle(name, title)
-    cv2.imshow(name, picture)
-
-
-def run_window(node):
-    """창과 키보드"""
-    live, ask, lens, clicks = "gaze", "question", "lens", []
-    cv2.namedWindow(live, cv2.WINDOW_NORMAL)
-    cv2.setWindowTitle(live, "보고 있는 곳")
+def run_screen(node):
+    """화면과 키보드"""
+    ask, lens, clicks, screen = "question", "lens", [], node.screen
     shown, leaving, calibrating, start, first = None, False, False, time.time(), node.first
     alone = first == "calibrate"                        # 캘리브레이션 창이 보정만 시켰다
+    if first == "test":
+        run_test(node)
+        return
     while rclpy.ok():
         now = time.time()
         if node.seconds and now - start > node.seconds:
@@ -497,30 +494,22 @@ def run_window(node):
         node.hear(now, leaving)
         if node.lens is not None:
             if not calibrating:
-                cv2.namedWindow(lens, cv2.WINDOW_NORMAL)
-                cv2.resizeWindow(lens, 1200, 700)
-                cv2.setWindowTitle(lens, "시선 보정: 로봇 카메라 렌즈 보기")
                 calibrating, face = True, False
-            cv2.imshow(lens, node.lens.draw(face))
-            face = node.step_lens(read_key(1)[0], now)
+            screen.show(lens, node.lens.draw(face))
+            face = node.step_lens(screen.key(1)[0], now)
             if node.lens is None:
-                cv2.destroyWindow(lens)
                 calibrating = False
                 if alone:
                     return
             continue
         if node.question is None:
             if shown is not None:
-                cv2.destroyWindow(ask)
+                screen.close(ask)
                 shown = None
-            cv2.imshow(live, node.step(now))
-            result = node.end_test(now)
-            if result is not None:
-                picture_window("accuracy result", "정확도 결과", result)
-            key, arrow = read_key(1)
-            if first == "test" and node.count and now - start > 1:
-                first, key = "", ord("t")
-            testing = node.test.run is not None
+            node.step(now)
+            key, arrow = screen.key(1)
+            if node.first == "wait" and node.start_waiting(key, now, start):
+                continue
             if node.flow is not None:                   # 로봇이 움직이는 동안 모든 키는 로봇의 것이다
                 flow = node.flow
                 node.step_flow(key, now, held=arrow is not None)
@@ -528,23 +517,15 @@ def run_window(node):
                     if node.robot.state == "home":
                         return
                     leaving = False
-            elif key in (ord("q"), ord("Q")) and node.robot is not None and not testing:
+            elif key in (ord("q"), ord("Q")) and node.robot is not None:
                 leaving = True
                 node.go("home", now)
             elif key in (27, ord("q"), ord("Q")):
                 return
-            elif testing and key in (32, ord("c"), ord("C"), ord("t"), ord("T")):
-                pass                                    # 검사하는 동안에는 다른 일을 시작하지 않는다
             elif key == 32:
                 node.ask(now)
             elif key in (ord("c"), ord("C")):
                 node.calibrate(now)
-            elif key in (ord("t"), ord("T")):
-                guide = node.start_test(now)
-                if guide is not None:
-                    picture_window("look order", "보는 순서", guide)
-            else:
-                node.tune(key, arrow)
             continue
         if node.voice is not None:
             node.watch(now)                             # 묻는 동안에도 다른 곳을 보고 "로키"라고 부를 수 있다
@@ -552,13 +533,10 @@ def run_window(node):
         state = q.phase, q.sel, q.note, len(q.found), id(q), str(q.found[-1]["point"]) if q.found else ""
         if state != shown:
             if shown is None:
-                cv2.namedWindow(ask, cv2.WINDOW_NORMAL)
-                cv2.resizeWindow(ask, 1280, 810)
-                cv2.setWindowTitle(ask, "여기가 맞나요?")
-                cv2.setMouseCallback(ask, lambda e, x, y, *_: clicks.append((x, y)) if e == cv2.EVENT_LBUTTONDOWN else None)
+                screen.open(ask, lambda x, y: clicks.append((x, y)))
             shown = state
-            cv2.imshow(ask, q.draw())
-        key, arrow = read_key(20)
+            screen.show(ask, q.draw())
+        key, arrow = screen.key(20)
         if arrow:
             q.move(arrow)
         node.step_question(-1 if arrow else key, clicks, now)
@@ -582,7 +560,7 @@ def main(args=None):
                 pass
         spinner = threading.Thread(target=spin, daemon=True)
         spinner.start()
-        run_window(node)
+        run_screen(node)
     except KeyboardInterrupt:
         pass
     except (FileNotFoundError, RuntimeError) as e:
@@ -592,7 +570,6 @@ def main(args=None):
             signal.signal(s, signal.SIG_IGN)
         if node is not None and node.robot is not None and not node.robot.close():
             print("로봇이 멈춘 것을 확인하지 못했습니다. 아직 움직이면 비상정지를 누르세요!", flush=True)
-        cv2.destroyAllWindows()
         executor.shutdown()
         if spinner is not None:
             spinner.join(timeout=2.0)

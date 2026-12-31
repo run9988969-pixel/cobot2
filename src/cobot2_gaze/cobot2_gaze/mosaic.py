@@ -6,13 +6,13 @@
 
 from __future__ import annotations
 
-import json
 from pathlib import Path
 import re
 
 import cv2
 import numpy as np
 
+from .json_files import save_json
 from .scan_files import turns
 
 NEAR, FAR = 280.0, 1500.0       # 이보다 가까운 것은 그리퍼
@@ -226,5 +226,5 @@ def make_mosaic(session, snaps, fixed, px=1.0) -> dict:
     if looks:
         cv2.imwrite(str(out / "look.png"), look_strip(looks))
         info["look"] = dict(photos=[p.label for p in looks])
-    (out / "mosaic.json").write_text(json.dumps(info, indent=1, default=float))
+    save_json(out / "mosaic.json", info, indent=1)
     return info

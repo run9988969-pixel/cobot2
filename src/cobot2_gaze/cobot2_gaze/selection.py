@@ -22,29 +22,36 @@ class Selection:
         self.pub = node.create_publisher(GazeSelection, TOPIC, 10)
         node.create_timer(0.2, self.tick)
 
-    def _message(self, source):
-        t, point, label = self.place
+    def _message(self, source, point, label):
         m = GazeSelection(confirmed=True, label=label, source=source)
         m.header.stamp, m.header.frame_id = self.node.get_clock().now().to_msg(), "base_link"
         m.point_m.x, m.point_m.y, m.point_m.z = (float(v) / 1000 for v in point)
         return m
 
+    def place_at(self, point):
+        """들고 있는 물건을 내려놓을 점 (base_link 기준 mm). 한 번만 알리고, 앞서 고른 물건은 그만 알린다."""
+        self.place = None
+        m = self._message("gaze_confirmed", point, "place")
+        m.role = "destination"
+        self.pub.publish(m)
+
     def confirm(self, point, label):
         """point: base_link 기준 mm"""
-        self.place = self.node.get_clock().now().nanoseconds, tuple(point), label
-        self.pub.publish(self._seen("gaze_confirmed"))                 # 화소도 함께: 받는 쪽은 첫 알림만 보고 폭과 방향을 잰다
+        self.place = place = self.node.get_clock().now().nanoseconds, tuple(point), label
+        self.pub.publish(self._seen("gaze_confirmed", place))                 # 화소도 함께: 받는 쪽은 첫 알림만 보고 폭과 방향을 잰다
 
     def tick(self):
-        if self.place is None or self.node.get_clock().now().nanoseconds - self.place[0] > KEEP_S * 1e9:
+        place = self.place
+        if place is None or self.node.get_clock().now().nanoseconds - place[0] > KEEP_S * 1e9:
             return
-        self.pub.publish(self._seen("gaze_pixel"))
+        self.pub.publish(self._seen("gaze_pixel", place))
 
-    def _seen(self, source):
-        m = self._message(source)
+    def _seen(self, source, place):
+        m = self._message(source, *place[1:])
         try:
             K, info = self.camera.intrinsics(), self.camera.info
             T, m.arm_moving = self.camera.pose(stamp_ns(info))
-            u, v, m.in_view = to_pixel(self.place[1], K, T, (info.width, info.height))
+            u, v, m.in_view = to_pixel(place[1], K, T, (info.width, info.height))
             m.image_width, m.image_height = info.width, info.height
             m.has_pixel = u is not None
             if m.has_pixel:

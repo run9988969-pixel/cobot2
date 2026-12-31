@@ -8,13 +8,16 @@ from __future__ import annotations
 import time
 
 import cv2
+import numpy as np
 
+from . import arm_model as arm
 from .arm_mover import Stopped
 from .face_frame import look
 from .look_plan import near, Refused
 from .mosaic import make_mosaic
-from .scan_files import load_snaps, new_session, save_snap, upright
+from .scan_files import load_snaps, new_session, save_frame, save_snap, upright
 from .scan_plan import USER
+from .scene_picture import make_scene
 from .table_learning import learn_cables
 from .webcam_pose import find_webcam_pose, NoWebcam
 from .wrist_camera import in_words, NoPicture
@@ -129,16 +132,38 @@ class ScanRun:
         return self.session
 
     def _rows(self, rows, webcam, find):
-        k, total = 0, len(rows)
+        k, total, film = 0, len(rows), True
         for step, (label, joints) in enumerate(rows, 1):
             self.tell("MOVING", step=step, total=total, word=label)
-            self.move(joints)
+            film = film and label != USER               # 사람 앞으로 갈 때부터는 남기지 않는다
+            self.filmed_move(joints) if film else self.move(joints)
             if label == USER:
                 k = self.user(k, step, total, webcam, find)
                 continue
             self.tell("PHOTO", step=step, total=total, word=label)
             save_snap(self.session, k, label, self.photo())
             k += 1
+
+    def filmed_move(self, joints):
+        """이동하면서 정밀 맵에 쓸 사진을 남긴다. 보기 위한 것이라 남기지 못해도 스캔은 계속한다."""
+        self.camera.film, here = [], self.mover.joints()
+        try:
+            self.move(joints)
+        except BaseException:
+            self.camera.film = None
+            raise
+        self.keep_film(here, joints)
+
+    def keep_film(self, a, b):
+        """a에서 b로 가는 동안 모은 사진을 저장한다. 관절 이동이라 카메라의 위치로 그때의 관절을 안다."""
+        try:
+            Q = arm.between(a, b, 100)
+            ways = np.array([(arm.tool0(q) @ self.camera.mount)[:3].ravel() * ([1, 1, 1, 0.01] * 3) for q in Q])
+            for frame in self.camera.filmed():
+                k = np.linalg.norm(ways - np.asarray(frame[4])[:3].ravel() * ([1, 1, 1, 0.01] * 3), axis=1).argmin()
+                save_frame(self.session, frame, Q[k])
+        except (OSError, NoPicture):
+            pass
 
     def user(self, k, step, total, webcam, find):
         """사람이 웹캠을 보는 사진 세 장. 얼굴이 두 카메라에 함께 들어올 때까지 기다린다."""
@@ -191,7 +216,11 @@ class ScanRun:
         snaps = load_snaps(self.session)
         if "table" in parts or "wall" in parts:
             self.tell("COMPUTING", message="테이블과 벽 사진을 만드는 중")
-            make_mosaic(self.session, snaps, self.store.workspace())
+            info = make_mosaic(self.session, snaps, self.store.workspace())
+            try:
+                make_scene(self.session, snaps, info)
+            except (ValueError, KeyError, cv2.error) as e:      # 앱의 배경일 뿐이라 없어도 된다
+                log(f"앱의 배경 그림은 만들지 못했습니다: {e}")
         if self.stop():
             raise Failed("촬영은 끝났지만 계산을 중단했습니다")
         if "webcam" in parts and not self.face_failed:
