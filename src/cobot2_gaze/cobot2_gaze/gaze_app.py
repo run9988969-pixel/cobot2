@@ -30,8 +30,11 @@ from .gaze_geometry import to_objects
 from .json_files import read_json, save_json
 from .scene_view import CARD, CYAN, EDGE, H, INK, Picture, Scene, SOFT, W
 from .voice_bar import VoiceBar
+from .voice_guide import VoiceGuide
 
 NAME = "아이트래킹"
+STATUS_S = 3.0                  # 시선 노드의 상태가 이만큼 끊기면 꺼진 것으로 본다
+CHOSEN_S = 25.0                 # "무엇을 할까요?" 뒤에 음성 노드가 명령을 기다리는 시간
 TABLE_BOX = (-40, 930, -320, 330)       # workspace.json이 없을 때의 테이블
 KEYS = {Qt.Key_Space: 32, Qt.Key_Return: 13, Qt.Key_Enter: 13, Qt.Key_Escape: 27}
 ARROWS = {Qt.Key_Left: "left", Qt.Key_Up: "up", Qt.Key_Right: "right", Qt.Key_Down: "down"}
@@ -105,7 +108,15 @@ class App(QtWidgets.QMainWindow):
             x.setContentsMargins(0, 0, 0, 0)
             x.setSpacing(0)
         row.addWidget(self.pages, 1)
-        row.addWidget(self.cameras)
+        self.guide, self.side = VoiceGuide(), self.dark()
+        self.stage, self.stage_t, self.chosen_t = None, 0.0, -CHOSEN_S          # 시선 노드의 GazeStatus, 받은 때, 물건을 고른 때
+        side = QtWidgets.QVBoxLayout(self.side)
+        side.setContentsMargins(14, 14, 14, 14)
+        side.setSpacing(12)
+        side.addWidget(self.cameras, 100)
+        side.addWidget(self.guide)
+        side.addStretch(1)
+        row.addWidget(self.side)
         lay.addLayout(row, 1)
         lay.addWidget(self.voice)
         self.setCentralWidget(whole)
@@ -135,6 +146,11 @@ class App(QtWidgets.QMainWindow):
         self.show_cameras()
         link.voice.connect(self.on_voice)
         link.sentence.connect(self.voice.on_sentence)
+        link.sentence.connect(self.on_sentence)
+        link.status.connect(self.on_status)
+        self.guide_timer = QtCore.QTimer(self, interval=500, timeout=self.show_guide)
+        self.guide_timer.start()
+        self.show_guide()
         link.voice_said.connect(self.voice.said)
         self.voice.listen.connect(link.listen)
         self.voice.halt.connect(link.halt)
@@ -206,7 +222,8 @@ class App(QtWidgets.QMainWindow):
         self.pages.setCurrentWidget(self.calib_page)
 
     def show_cameras(self, *_):
-        """두 카메라. 캘리브레이션 창에는 따로 있으므로 거기서는 접는다. 안 보일 때는 받지도 않는다."""
+        """오른쪽의 두 카메라와 말 안내. 캘리브레이션 창에는 카메라가 따로 있으므로 접는다. 안 보일 때는 받지도 않는다."""
+        self.side.setVisible(self.pages.currentWidget() is not self.calib_page)
         on = self.want_cameras and self.pages.currentWidget() is not self.calib_page
         self.cameras.setVisible(on)
         self.link.watch_webcam(on)
@@ -226,7 +243,27 @@ class App(QtWidgets.QMainWindow):
 
     def resizeEvent(self, e):  # noqa: N802  Qt가 부르는 이름
         super().resizeEvent(e)
-        self.cameras.set_width(min(520, max(300, self.width() * 26 // 100)))
+        wide = min(520, max(320, self.width() * 26 // 100))
+        self.side.setFixedWidth(wide)
+        self.cameras.set_width(wide - 28)
+
+    # ---------------------------------------------------------- 말 안내 ---
+    def on_status(self, m):
+        old, self.stage, self.stage_t = self.stage, m, time.monotonic()
+        if old is not None and m.result_id != old.result_id:
+            self.chosen_t = time.monotonic() if m.result == "confirmed" else -CHOSEN_S
+        self.show_guide()
+
+    def on_sentence(self, m):
+        if m.status in ("sent", "no_receiver"):           # 고른 물건에 시킬 일을 이미 말했다
+            self.chosen_t = -CHOSEN_S
+            self.show_guide()
+
+    def show_guide(self):
+        now, m = time.monotonic(), self.stage
+        on = m is not None and now - self.stage_t < STATUS_S
+        self.guide.show_state(m.stage if on else "off", self.voice.state, robot=bool((self.state or {}).get("robot")) or m is not None and m.stage in ("moving", "stopped"),
+                              count=m.count if on else 0, chosen=now - self.chosen_t < CHOSEN_S, busy=self.calib is not None and self.calib.busy())
 
     def switch_scores(self):
         self.scene.show_scores = not self.scene.show_scores

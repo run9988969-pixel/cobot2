@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from cobot2_msgs.msg import GazeInput, GazeView, SceneState, VoiceSentence, VoiceStatus
+from cobot2_msgs.msg import GazeInput, GazeStatus, GazeView, SceneState, VoiceSentence, VoiceStatus
 from PyQt5 import QtCore
 from rclpy.qos import qos_profile_sensor_data
 from sensor_msgs.msg import CompressedImage
@@ -13,11 +13,12 @@ from .screen import INPUT, PICTURE, VIEW, WEBCAM
 from .table_scene_node import SCENE, VIEW as TABLE
 
 VOICE, SENTENCE, LISTEN = "/cobot2/voice_status", "/cobot2/voice_sentence", "/cobot2/voice_listen"
+STATUS = "/cobot2/gaze_status"
 HALT = "/cobot2/emergency_stop"
 
 
 class AppLink(ScanLink):
-    view, scene, voice, sentence = (QtCore.pyqtSignal(object) for _ in range(4))
+    view, scene, voice, sentence, status = (QtCore.pyqtSignal(object) for _ in range(5))
     voice_said, webcam = QtCore.pyqtSignal(str), QtCore.pyqtSignal(bytes)
     table, picture = QtCore.pyqtSignal(bytes), QtCore.pyqtSignal(str, bytes)      # picture: (이름, JPEG)
 
@@ -31,6 +32,7 @@ class AppLink(ScanLink):
         n.create_subscription(SceneState, SCENE, lambda m: self.scene.emit(m), 1)
         n.create_subscription(CompressedImage, TABLE, lambda m: self.table.emit(bytes(m.data)), 1)
         n.create_subscription(VoiceStatus, VOICE, lambda m: self.voice.emit(m), 1)
+        n.create_subscription(GazeStatus, STATUS, lambda m: self.status.emit(m), 10)
         n.create_subscription(VoiceSentence, SENTENCE, lambda m: self.sentence.emit(m), 30)
         self.voice_dir = n.declare_parameter("voice_dir", "").value
         self.listener, self.halter = n.create_client(SetBool, LISTEN), n.create_client(Trigger, HALT)

@@ -490,3 +490,70 @@ def test_hello_rokey_starts_without_asking(app, monkeypatch):
     c.live()
     assert asked and len(ran) == 2
     w.switch_voice_moves()
+
+
+def test_every_word_of_the_guide_works():
+    """안내에 적은 말을 실제 시선 대화에 넣으면 그 일이 된다."""
+    from cobot2_gaze.voice_words import guide
+    from test_voice_dialog import World
+    does = {"로키": "LOOK", "대기 자세로": "HOME", "맞아": "YES", "취소": "CANCEL", "2번": "NUMBER", "멈춰": "STOP"}
+    seen = set()
+    for stage, count, chosen in (("off", 0, False), ("idle", 0, False), ("idle", 0, True), ("moving", 0, False), ("masking", 0, False),
+                                 ("ask", 0, False), ("ask", 1, False), ("ask", 3, False), ("cut", 1, False), ("stopped", 0, False)):
+        title, words, _ = guide(stage, count=count, chosen=chosen)
+        assert title and words
+        for phrase, _ in words:
+            for word in phrase.split(" · "):
+                w = World()
+                asked = []
+                w.dialog.launch = lambda asked=asked: asked.append(1) or True
+                if chosen:                                                  # 말로 고른 직후
+                    w.asking()
+                    w.status("idle", result="confirmed")
+                    w.sent.clear()
+                elif stage != "off":
+                    w.status("idle")
+                    w.status(stage, 1 if count else 0, count)
+                w.quick({"로키": "로 키", "2번": "이 번"}.get(word, word)) or w.sentence(word)      # 짧은 말은 컴퓨터 안에서 먼저 알아듣는다
+                got = [a for a, _ in w.sent]
+                seen.add(word)
+                if word == "헬로 로키":
+                    assert asked
+                elif word.endswith("줘"):
+                    assert w.team if chosen else got == ["LOOK"] and w.dialog.pending, (stage, word)
+                elif word == "아니":
+                    assert got == ["KEEP"]
+                elif "쪽" in word:
+                    assert got == ["DIRECTION"], (stage, word)
+                else:
+                    assert got == [does[word]], (stage, word, got)
+    assert {"왼쪽", "아래쪽", "옮겨줘", "로키, 이거 가져다줘", "눌러줘"} <= seen
+    for stage in ("start", "keyboard", "other"):
+        assert guide(stage)[1] == []
+    assert guide("idle", voice="mic_error")[1] == [] and guide("off", busy=True)[1] == []
+    assert "대기 자세로" not in [w for w, _ in guide("idle", robot=False)[1]]
+
+
+def test_guide_follows_the_state(app):
+    from cobot2_msgs.msg import GazeStatus, VoiceSentence, VoiceStatus
+    w, _, _, _, _, _, _ = app
+    w.stage = None
+    assert "음성이 꺼져" in w.guide.state.text() and w.guide.isVisible()
+    w.on_voice(VoiceStatus(state="waiting"))
+    w.on_status(GazeStatus(stage="idle"))
+    assert "로키, 이거 옮겨줘" in w.guide.words.text()
+    w.on_status(GazeStatus(stage="ask", number=1, count=3))
+    assert "맞아" in w.guide.words.text() and "왼쪽" in w.guide.words.text()
+    w.on_status(GazeStatus(stage="idle", result_id=1, result="confirmed"))
+    assert "무엇을 할까요" in w.guide.state.text()
+    w.on_sentence(VoiceSentence(status="sent"))
+    assert "무엇을 할까요" not in w.guide.state.text()
+    w.stage_t -= 10
+    w.calib.kind = None
+    w.show_guide()
+    assert "헬로 로키" in w.guide.words.text()
+    w.calib.kind = "live"
+    w.switch_cameras()                                                      # 카메라를 꺼도 안내는 남는다
+    assert w.guide.isVisible() and not w.cameras.isVisible()
+    w.pages.setCurrentWidget(w.calib_page)
+    assert not w.guide.isVisible()
