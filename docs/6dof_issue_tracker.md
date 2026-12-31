@@ -10,12 +10,12 @@
 
 | ID | 상태 | 결정 / 전환 주제 | 핵심 변화 및 경계 |
 | :--- | :--- | :--- | :--- |
-| **A-01** | 구현 중 | **4-DoF → 6-DoF 파이프라인 단계적 전이** | 인식(`grasp_6dof_selector.py`) → `PRESS`(`surface_normal.py`, `skills.py`) → `PICK`(`planners.py`, `executor.py`) 순 전이. `PLACE_*`는 다음 단계 |
+| **A-01** | 구현 중 | **4-DoF → 6-DoF 파이프라인 단계적 전이** | 인식(`grasp_6dof_selector.py`) → `PRESS` → `PICK` → **`PLACE_*`** 6-DoF 자세 보존(`T_obj_tcp`)·인출 대칭화 완료 |
 | **A-02** | 채택 | **휴리스틱 우회 기각 → 물리·기하 기반 정석 전이** | `click_surface_bias` 기각. 클릭은 CC 시드로만 유지하고 `MoveJ` 정렬 + `-approach_axis` pull-out + 향후 NBV/누적 장애물 맵으로 해결 |
 | **A-03** | 설계 확정 (미구현) | **MoveIt 2 점진 통합 및 단일 제어권 경계** | 1차: 읽기 전용 `compute_ik` + `check_state_validity`(제어권 영향 없음) / 2차: `cobot2_control` 하위 어댑터(`plan_only` 또는 상호 배타 전환) |
 | **A-04** | 1차 완료 | **임시 가드 · 하드웨어 보정의 설정 외부화 계층** | `zones*.yaml` `robot_guards:` 단일 원본 + 만료/재측정 조건 명시 + 공통 헬퍼(`verify_ik_tcp_consistency`) 통합 |
 | **A-05** | 부분 완료 | **HMI 표시 상태와 요청 입력 상태 분리** | `ent_zg` echo-back 차단(`97b096e`) 및 `sampling_mode` 별칭 초기화 완료. `ent_label` 표시/입력 분리 잔여 |
-| **A-06** | 계획 (미착수) | **배치(`PLACE_*`) 6-DoF 계약 및 다중 시점(NBV) 확장** | `T_obj_tcp` 유지 또는 재파지(re-grasp) 경계 정의, `needs_nbv` → 다중 시점 장애물 누적, `ik_checker_fn` 연결 |
+| **A-06** | 1차 완료 (NBV 잔여) | **배치(`PLACE_*`) 6-DoF 계약 및 다중 시점(NBV) 확장** | `compute_place_plan()` · `compute_place_on_object_pose()` 자세 보존 + `-approach_axis` pull-out 완료. `needs_nbv` → 다중 시점 장애물 누적 및 `ik_checker_fn` 연결 잔여 |
 
 ### A-03 목표 경계 구조 (`cobot2_control` 단일 제어권 + MoveIt 2 점진 결합)
 
@@ -46,6 +46,7 @@ flowchart TD
 | **I-06** | 미해결 | 단일 시점 RGB-D 천장 가림으로 인한 `rg2_base_link` 충돌 사각지대 | `runs/debug_cyl/v2_{13s_world,71s_exec}.png` |
 | **I-07** | 진행 중 (외부화 완료) | 임시 IK/자가충돌 가드 코드 하드코딩 및 `verify_ik_tcp_consistency` 중복 제거 | `64b08bd` (`zones*.yaml`, `m0609_arm.py`, `skills.py`, `executor.py`) |
 | **I-08** | 미해결 (신규 실증) | `overhang_shelf` 측면 6-DoF 정적 파지/사전접근은 무충돌이나 **`MoveJ` 스윕 경로 충돌(`416.8 N`)** | `runs/phase2_overhang_pullout_verify/{02_cylinder_6dof_overlay.png,summary.json}` |
+| **I-09** | 해결 | `PLACE` 6-DoF 자세 계약(`T_obj_tcp` 보존·`pull_out`) + `PICK`/`keep_level` `0.94` vs `0.85` 임계값 불일치 해소 | `runs/phase2_6dof_place_verify/{before_place,after_place,fruits_summary}.json` |
 
 ---
 
@@ -140,4 +141,20 @@ flowchart TD
     - `grasp` (`[429.8, -233.5, 141.5] mm`): `RG2 Y=[-238.9, -9.9] mm`, `Z=[133.1, 228.7] mm` → 선반 천장(`Z=235.0 mm`) 대비 `6.3 mm` 여유.
 - **원인**: `local_antipodal_6dof`가 찾은 최종 파지·사전 접근 포즈는 모두 정적으로 무충돌이고 `solve_ik_deg(sol_space=2)`도 통과(`J3=109.5°`)했으나, 시작 시점(`[360, +50, 240] mm`)에서 `pre_grasp`로 넘어가는 **`MoveJ` 관절 보간 중간 궤적의 장애물 충돌 검사(swept-path check)가 없음**.
 - **정석 해결 방향 (`A-03`)**: `MoveIt 2 PlanningScene` + OMPL(자유 공간 경로 계획)로 시작→`pre_grasp` 충돌 회피 경로를 생성한 뒤, 정밀 직선 구간(`descend`/`pull-out`)만 기존 `ArmStep`으로 수행.
+
+---
+
+## I-09 — `PLACE` / `PLACE_ON_OBJECT` 6-DoF 자세 계약 및 `0.85`/`0.94` 임계값 불일치 해소
+- **문제 정의**: 측면·경사 6-DoF로 잡은 물체를 `PLACE_AT`/`PLACE_ON_OBJECT`할 때 정적 구역의 `pitch=180°`가 덮어써지며 물체가 눕혀지고, 해제 후 수직 `+Z` 후퇴가 놓인 물체 옆면을 긁음. 또한 라이브 검증 중 `orange(tilt=26.1°)`가 `PICK`(`0.94`)에서는 비수직인데 `apply_keep_level_pose`(`0.85`)에서는 수직으로 되돌아가는 `20°~32°` 사각 구간 발견.
+- **발견 근거**:
+  - `runs/phase2_6dof_place_verify/before_place.json`: `held_tilt=76.1°` → `place_on_tilt=0.0°` (`pitch=180.0°` 하드코딩).
+  - 라이브 `fruits` 1차 실행 로그: `move_to_pre_grasp is_topdown=False` ↔ `place_at_transport is_topdown=True` (`ry=180.0°`).
+- **변경 내용**:
+  - `planners.py`: `TOPDOWN_COS_THRESH = 0.94` 단일 상수로 `apply_keep_level_pose` · `compute_pick_plan` · `compute_place_plan` 통일. `compute_place_plan()` 신규 추가(자세 보존 + `-approach_axis` 반직선 clamp `pull_out` 후 수직 `retreat`), `compute_place_on_object_pose()`도 `apply_keep_level_pose()` 경유.
+  - `executor.py`: `_RunContext`에 `pick_is_topdown`/`pick_ori_zyz` 저장(초기 파지 및 `RefineGrasp` 이후 둘 다 갱신), `_execute_place_at_pose()`에 `compute_place_plan()` 및 `place_pull_out` 단계 연동.
+- **검증**:
+  - `after_place.json`: `place_on_tilt_deg=76.1°`, `dot(pull_out, -approach_axis)=1.000000`.
+  - 단위·통합: `test_phase2b_integration.py` `8/8` 통과(`test_6dof_place_pose_contract_and_retreat_pull_out` 포함, `Cycle 1 6-DoF PLACE_AT → Cycle 2 4-DoF 무오염 → Cycle 3 6-DoF PLACE_ON_OBJECT`).
+  - Gazebo 실물리(`fruits`, `headless:=true`): `pick_pull_out`(`[+13.2, +51.2, +107.8] mm`) ↔ `place_at_transport`(`is_topdown=False`, `ry=153.87°`) ↔ `place_at_pull_out`(`[+13.2, +51.2, +107.8] mm`) → **`SUCCEEDED`**.
+- **별도 관찰(미수정)**: 회귀 실행 중 `tests/test_canonical_closed_loop.py::test_exp01_before_zslice_vs_after_urdf_mesh_scenarios_b_and_c` 1건(`cobot2_perception`, 미수정 패키지)에서 `center_error_xy_mm=21.89 mm < 6.0 mm` 실패 확인(별도 점검 필요).
 

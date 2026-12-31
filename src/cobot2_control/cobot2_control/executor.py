@@ -20,7 +20,13 @@ from .m0609_arm import (
     pose_gap,
     verify_ik_tcp_consistency,
 )
-from .planners import TidySlotManager, apply_keep_level_pose, compute_minimal_open_width_mm, compute_pick_plan
+from .planners import (
+    TidySlotManager,
+    apply_keep_level_pose,
+    compute_minimal_open_width_mm,
+    compute_pick_plan,
+    compute_place_plan,
+)
 from .primitives import (
     AnyOf,
     ArmStep,
@@ -114,6 +120,8 @@ class _RunContext:
     holding_object: bool = False
     step_history: List[StepOutcome] = field(default_factory=list)
     tip_above_table_mm: float = 8.0
+    pick_is_topdown: bool = True
+    pick_ori_zyz: Optional[List[float]] = None
 
 
 # ---------------------------------------------------------------------------
@@ -565,6 +573,8 @@ class TaskExecutor:
             jitter=command.execution_jitter,
         )
         ctx.tip_above_table_mm = float(plan["tip_above_table_mm"])
+        ctx.pick_is_topdown = bool(plan.get("is_topdown", True))
+        ctx.pick_ori_zyz = [float(v) for v in plan["grip"][3:6]]
 
         # 0) APPROACH 이동 전 IK 도달 가능성 사전 확인 (0 mm 이동 상태에서 UNREACHABLE_POSE 차단)
         ik_checker = getattr(self.arm, "check_pose_reachable", None)
@@ -726,6 +736,8 @@ class TaskExecutor:
                     )
                     plan["open_width_mm"] = max(float(plan["open_width_mm"]), first_open_mm)
                 ctx.tip_above_table_mm = float(plan["tip_above_table_mm"])
+                ctx.pick_is_topdown = bool(plan.get("is_topdown", True))
+                ctx.pick_ori_zyz = [float(v) for v in plan["grip"][3:6]]
                 self._emit_event(
                     ctx,
                     TaskPhase.APPROACH,
@@ -937,29 +949,27 @@ class TaskExecutor:
         *,
         step_prefix: str = "place",
     ) -> StepOutcome:
-        """물체를 들고 있는 상태에서 지정 6D 포즈로 이동 → 소프트 터치 하강 → 해제 → 상승."""
-        bounds = ctx.constraints.workspace_bounds or self.zone_config.bounds
-        # 카메라 우클릭으로 빈 작업대 바닥(예: D435i Z=-0.1~3.6mm)을 지정한 경우,
-        # 파지 시 바닥 이격 높이(floor_z_mm + tip_above_table_mm) 및 min_z_mm 이상으로 안전 보정
-        safe_floor_z = max(
-            float(self.zone_config.floor_z_mm)
-            + max(float(ctx.tip_above_table_mm), float(self.zone_config.floor_gap_mm)),
-            float(bounds.min_z_mm),
+        """물체를 들고 있는 상태에서 6-DoF 자세 계약(`T_obj_tcp`)을 유지하며 이동 → 소프트 터치 하강 → 해제 → 인출/후퇴."""
+        cur_pose = self.arm.get_pose(ref=0)
+        place_plan = compute_place_plan(
+            dest_pose,
+            cur_pose,
+            self.zone_config,
+            ctx.constraints,
+            tip_above_table_mm=float(ctx.tip_above_table_mm),
+            pick_is_topdown=bool(ctx.pick_is_topdown),
+            pick_ori_zyz=ctx.pick_ori_zyz,
         )
-        place_pose = list(dest_pose)
-        if place_pose[2] < safe_floor_z:
-            place_pose[2] = safe_floor_z
-        if not bounds.contains_xyz(place_pose[0], place_pose[1], place_pose[2]):
-            raise TaskExecutionError(
-                "OUT_OF_WORKSPACE",
-                f"배치 목적지가 작업 영역 밖입니다: ({place_pose[0]:.1f}, {place_pose[1]:.1f}, {place_pose[2]:.1f})",
-            )
+        above_pose = place_plan["above"]
+        place_pose = place_plan["place"]
 
-        above_z = min(place_pose[2] + float(ctx.constraints.approach_clearance_mm), bounds.max_z_mm)
-        above_pose = [place_pose[0], place_pose[1], above_z, place_pose[3], place_pose[4], place_pose[5]]
-
-        # 1) 상공 이동
-        self._emit_event(ctx, TaskPhase.TRANSPORT, f"{step_prefix}_transport", {"above_pose": above_pose})
+        # 1) 상공 이동 (비수직 파지 물체는 기울기를 유지하며 수직 상공으로 이동)
+        self._emit_event(
+            ctx,
+            TaskPhase.TRANSPORT,
+            f"{step_prefix}_transport",
+            {"above_pose": above_pose, "is_topdown": bool(place_plan["is_topdown"])},
+        )
         ctx.step_history.append(
             self.execute_arm_step(
                 ArmStep(
@@ -1014,13 +1024,33 @@ class TaskExecutor:
         ctx.holding_object = False
         self._holding_object = False
 
-        # 4) 수직 안전 후퇴
-        self._emit_event(ctx, TaskPhase.RETREAT, f"{step_prefix}_retreat")
+        # 4) 안전 후퇴 (비수직 6-DoF 배치 시 먼저 `-approach_axis`로 손을 빼내 놓인 물체 전도를 방지)
         retreat_c = ctx.constraints.copy_with(keep_level=False)
+        if place_plan.get("pull_out") is not None:
+            pull_out_vel = min(float(ctx.constraints.travel_speed_mm_s), 35.0)
+            self._emit_event(
+                ctx,
+                TaskPhase.RETREAT,
+                f"{step_prefix}_pull_out",
+                {"pull_out_mm": [round(float(v), 1) for v in place_plan["pull_out"][:3]]},
+            )
+            ctx.step_history.append(
+                self.execute_arm_step(
+                    ArmStep(
+                        generator=TargetPose(place_plan["pull_out"], vel_mm_s=pull_out_vel),
+                        termination=ReachPose(),
+                        constraints=retreat_c,
+                        label=f"{step_prefix}_pull_out",
+                    ),
+                    cancel_event=ctx.cancel_event,
+                    recorder=ctx.recorder,
+                )
+            )
+        self._emit_event(ctx, TaskPhase.RETREAT, f"{step_prefix}_retreat")
         ctx.step_history.append(
             self.execute_arm_step(
                 ArmStep(
-                    generator=TargetPose(above_pose, vel_mm_s=ctx.constraints.travel_speed_mm_s),
+                    generator=TargetPose(place_plan["retreat"], vel_mm_s=ctx.constraints.travel_speed_mm_s),
                     termination=ReachPose(),
                     constraints=retreat_c,
                     label=f"{step_prefix}_retreat",

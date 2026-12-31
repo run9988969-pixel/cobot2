@@ -430,5 +430,81 @@ def test_robot_guards_yaml_loading_and_ik_tcp_consistency():
     assert len(received["joint_weights"]) == 6
 
 
+def test_6dof_place_pose_contract_and_retreat_pull_out():
+    """비수직 6-DoF PLACE_AT / PLACE_ON_OBJECT: 자세 보존(T_obj_tcp), `-approach_axis` pull-out, Cycle 리셋 검증."""
+    from cobot2_control.planners import compute_place_on_object_pose, compute_place_plan
+    from cobot2_control.task_types import Constraints
+
+    zc = load_zone_config()
+    c = Constraints(approach_clearance_mm=90.0, delivery_yaw_offset_deg=15.0)
+    appr = np.array([0.1078, -0.9646, -0.2405], dtype=np.float64)
+    appr /= np.linalg.norm(appr)
+    y_close = np.cross(np.array([0.0, 0.0, 1.0]), appr)
+    y_close /= np.linalg.norm(y_close)
+    x_orth = np.cross(y_close, appr)
+    q_side = Rotation.from_matrix(np.column_stack([x_orth, y_close, appr])).as_quat().tolist()
+    zyz_side = grasp_quat_to_doosan_zyz(q_side, [0.0, 160.0, 0.0], symmetric_jaw=True)
+    cur_side = [416.9, -117.7, 250.0] + zyz_side
+
+    # 1) compute_place_plan: 정적 zone [0, 180, 0]을 받아도 측면 기울기(~76.1°) 보존 + -approach_axis pull_out
+    dest_zone = [420.0, 200.0, 160.0, 0.0, 180.0, 0.0]
+    p_plan = compute_place_plan(
+        dest_zone,
+        cur_side,
+        zc,
+        c,
+        tip_above_table_mm=42.5,
+        pick_is_topdown=False,
+        pick_ori_zyz=zyz_side,
+    )
+    assert p_plan["is_topdown"] is False
+    R_pl = Rotation.from_euler("ZYZ", p_plan["place"][3:6], degrees=True).as_matrix()
+    tilt_pl = float(math.degrees(math.acos(float(np.clip(-R_pl[2, 2], -1.0, 1.0)))))
+    assert math.isclose(tilt_pl, 76.1, abs_tol=0.5)
+    assert p_plan["pull_out"] is not None
+    po_vec = np.asarray(p_plan["pull_out"][:3]) - np.asarray(p_plan["place"][:3])
+    assert math.isclose(float(np.dot(po_vec / np.linalg.norm(po_vec), -R_pl[:, 2])), 1.0, abs_tol=1e-4)
+    assert np.allclose(p_plan["retreat"][:2], p_plan["pull_out"][:2], atol=1e-3)
+
+    # 2) compute_place_on_object_pose: 하드코딩 pitch=180° 대신 측면 기울기 보존
+    held = GraspTarget(grasp_ok=True, name="shelf_cylinder", base_mm=[429.8, -233.5, 196.8], width_mm=45.4, height_mm=97.8, grasp_z_mm=141.5, quat_xyzw=q_side)
+    sec = GraspTarget(grasp_ok=True, name="box", base_mm=[420.0, 120.0, 181.0], height_mm=82.0, width_mm=120.0)
+    pose_on = compute_place_on_object_pose(held, sec, cur_side, zc, c, tip_above_table_mm=42.5)
+    R_on = Rotation.from_euler("ZYZ", pose_on[3:6], degrees=True).as_matrix()
+    assert math.isclose(float(math.degrees(math.acos(float(np.clip(-R_on[2, 2], -1.0, 1.0))))), 76.1, abs_tol=0.5)
+
+    # 3) Multi-cycle Executor: Cycle 1 (6-DoF PLACE_AT) -> Cycle 2 (4-DoF 무오염) -> Cycle 3 (6-DoF PLACE_ON_OBJECT)
+    arm = _FakeArmBackend()
+    arm.pose = [350.0, 0.0, 340.0, 0.0, 160.0, 0.0]
+    grip = _FakeGripperBackend()
+    ex = TaskExecutor(arm, grip, zone_config=zc)
+
+    r1 = ex.run(TaskCommand(task_id="c1-6d-place", action="PLACE_AT", target=held, destination=DestinationSpec(zone="place_default")))
+    assert r1.status == TaskStatus.SUCCEEDED, r1
+    l1 = [s.label for s in r1.step_history]
+    assert "place_at_pull_out" in l1
+    assert l1.index("place_at_open") < l1.index("place_at_pull_out") < l1.index("place_at_retreat")
+    desc1 = next(s for s in r1.step_history if s.label == "place_at_descend")
+    R_d1 = Rotation.from_euler("ZYZ", desc1.command_summary["resolved_goal_pose"][3:6], degrees=True).as_matrix()
+    assert abs(float(R_d1[2, 2])) < 0.35
+
+    r2 = ex.run(
+        TaskCommand(
+            task_id="c2-4d-place",
+            action="PLACE_AT",
+            target=GraspTarget(grasp_ok=True, name="apple", base_mm=[420.0, 80.0, 175.0], height_mm=75.0, width_mm=70.0),
+            destination=DestinationSpec(zone="place_default"),
+        )
+    )
+    assert r2.status == TaskStatus.SUCCEEDED, r2
+    l2 = [s.label for s in r2.step_history]
+    assert "pick_pull_out" not in l2 and "place_at_pull_out" not in l2
+
+    r3 = ex.run(TaskCommand(task_id="c3-6d-place-on", action="PLACE_ON_OBJECT", target=held, secondary_target=sec))
+    assert r3.status == TaskStatus.SUCCEEDED, r3
+    l3 = [s.label for s in r3.step_history]
+    assert "place_on_pull_out" in l3
+
+
 if __name__ == "__main__":
     raise SystemExit(pytest.main([__file__, "-v"]))

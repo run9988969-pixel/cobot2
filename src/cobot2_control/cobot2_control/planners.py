@@ -81,6 +81,10 @@ class TidySlotManager:
 # 기하 / 계획 계산 헬퍼 (순수 파이썬)
 # ---------------------------------------------------------------------------
 
+# 수직/근수직(기울기 ~20° 이하, cos(20°)≈0.94) 단일 기준 임계값 — PICK/keep_level/PLACE 공통 원본
+TOPDOWN_COS_THRESH = 0.94
+
+
 def apply_keep_level_pose(
     target_pose: Sequence[float],
     cur_pose: Sequence[float],
@@ -89,13 +93,13 @@ def apply_keep_level_pose(
     """`keep_level=True`일 때 파지된 물체의 상향축이 기울어지지 않도록 자세를 유지합니다.
 
     불변식:
-      - 수직/근수직 파지(`|R_cur[2, 2]| >= 0.85`): 툴 Z축을 수직 아래(`ry=180.0°`)로 고정하고 Z 회전만 허용.
-      - 측면/기울어진 6-DoF 파지(`|R_cur[2, 2]| < 0.85`): `ry=180°`로 강제하면 컵 등 용기가 90° 눕혀지므로,
+      - 수직/근수직 파지(`|R_cur[2, 2]| >= TOPDOWN_COS_THRESH`): 툴 Z축을 수직 아래(`ry=180.0°`)로 고정하고 Z 회전만 허용.
+      - 측면/기울어진 6-DoF 파지(`|R_cur[2, 2]| < TOPDOWN_COS_THRESH`): `ry=180°`로 강제하면 컵 등 용기가 눕혀지므로,
         현재 자세(`R_cur`)의 기울기를 보존한 채 베이스 Z축 둘레(`delivery_yaw_offset_deg`)로만 회전.
     """
     out = [float(v) for v in target_pose[:6]]
     R_cur = Rotation.from_euler("ZYZ", [float(v) for v in cur_pose[3:6]], degrees=True).as_matrix()
-    if abs(float(R_cur[2, 2])) < 0.85:
+    if abs(float(R_cur[2, 2])) < TOPDOWN_COS_THRESH:
         R_keep = Rotation.from_euler("z", float(delivery_yaw_offset_deg), degrees=True).as_matrix() @ R_cur
         zyz = Rotation.from_matrix(R_keep).as_euler("ZYZ", degrees=True)
         out[3], out[4], out[5] = float(zyz[0]), float(zyz[1]), float(zyz[2])
@@ -282,7 +286,7 @@ def compute_pick_plan(
     turn = grasp_quat_to_doosan_zyz(quat, cur_pose[3:6], symmetric_jaw=True)
     approach_axis = R_grasp[:, 2]
     # 수직 상방 근사(기울기 ~20° 이하)는 기존 4-DoF 경로와 호환, 비수직(6-DoF)은 MoveJ 사전 정렬 + pull-out 사용
-    is_topdown = abs(float(approach_axis[2])) >= 0.94
+    is_topdown = abs(float(approach_axis[2])) >= TOPDOWN_COS_THRESH
 
     # 6-DoF pre-grasp = p_grasp - approach_dist * approach_axis
     grip_xyz = np.array([x, y, grip_z], dtype=np.float64)
@@ -344,6 +348,91 @@ def compute_pick_plan(
     }
 
 
+def compute_place_plan(
+    dest_pose: Sequence[float],
+    cur_pose: Sequence[float],
+    zone_config: ZoneConfig,
+    constraints: Constraints,
+    *,
+    tip_above_table_mm: float,
+    pick_is_topdown: bool = True,
+    pick_ori_zyz: Optional[Sequence[float]] = None,
+    retreat_pull_out_mm: Optional[float] = None,
+) -> Dict[str, Any]:
+    """파지된 물체 자세(`T_obj_tcp`)를 보존하는 6-DoF 배치(`PLACE_AT` / `PLACE_ON_OBJECT`) 계획 계산.
+
+    - 수직/근수직 파지(`is_topdown=True`): 기존 `dest_pose` 자세 유지, 해제 후 수직 `+Z` 후퇴(`pull_out=None`).
+    - 측면/비수직 6-DoF 파지(`is_topdown=False`): 정적 구역의 `pitch=180°` 강제 덮어쓰기를 막고
+      파지 자세의 기울기를 유지한 채 수평(`-Z`) 하강·해제 후, `-approach_axis` 직선 인출(`pull_out`)을 거쳐
+      자유 공간에서 안전 상공(`retreat`)으로 상승합니다.
+    """
+    bounds = constraints.workspace_bounds or zone_config.bounds
+    safe_floor_z = max(
+        float(zone_config.floor_z_mm)
+        + max(float(tip_above_table_mm), float(zone_config.floor_gap_mm)),
+        float(bounds.min_z_mm),
+    )
+    place_pose = [float(v) for v in dest_pose[:6]]
+    if place_pose[2] < safe_floor_z:
+        place_pose[2] = safe_floor_z
+    if not bounds.contains_xyz(place_pose[0], place_pose[1], place_pose[2]):
+        raise TaskExecutionError(
+            "OUT_OF_WORKSPACE",
+            f"배치 목적지가 작업 영역 밖입니다: ({place_pose[0]:.1f}, {place_pose[1]:.1f}, {place_pose[2]:.1f})",
+        )
+
+    # 파지 시점의 비수직 자세 보존(정적 zone의 [0, 180, 0] 덮어쓰기 방지)
+    ref_ori = list(pick_ori_zyz) if (pick_ori_zyz is not None and len(pick_ori_zyz) == 3) else list(cur_pose[3:6])
+    ref_pose = [float(cur_pose[0]), float(cur_pose[1]), float(cur_pose[2]), float(ref_ori[0]), float(ref_ori[1]), float(ref_ori[2])]
+    R_ref = Rotation.from_euler("ZYZ", [float(v) for v in ref_ori], degrees=True).as_matrix()
+    is_non_topdown_held = (not bool(pick_is_topdown)) or (
+        bool(constraints.keep_level) and abs(float(R_ref[2, 2])) < TOPDOWN_COS_THRESH
+    )
+    if is_non_topdown_held:
+        preserved = apply_keep_level_pose(
+            place_pose,
+            ref_pose,
+            delivery_yaw_offset_deg=float(constraints.delivery_yaw_offset_deg),
+        )
+        place_pose[3], place_pose[4], place_pose[5] = preserved[3], preserved[4], preserved[5]
+
+    R_place = Rotation.from_euler("ZYZ", place_pose[3:6], degrees=True).as_matrix()
+    place_appr = R_place[:, 2]  # 불변식: R_LINK6_TO_RG2[:, 2] == [0, 0, 1]
+    is_topdown_place = abs(float(place_appr[2])) >= TOPDOWN_COS_THRESH
+
+    above_z = min(place_pose[2] + float(constraints.approach_clearance_mm), float(bounds.max_z_mm))
+    above_pose = [place_pose[0], place_pose[1], above_z, place_pose[3], place_pose[4], place_pose[5]]
+
+    if is_topdown_place:
+        pull_out_pose: Optional[List[float]] = None
+        retreat_pose = list(above_pose)
+    else:
+        po_dist = (
+            float(retreat_pull_out_mm)
+            if retreat_pull_out_mm is not None and float(retreat_pull_out_mm) > 0.0
+            else float(constraints.approach_clearance_mm)
+        )
+        po_xyz = _clamp_ray_to_bounds(
+            np.asarray(place_pose[:3], dtype=np.float64),
+            -place_appr,
+            po_dist,
+            bounds,
+            pad_mm=5.0,
+        )
+        pull_out_pose = [float(po_xyz[0]), float(po_xyz[1]), float(po_xyz[2]), place_pose[3], place_pose[4], place_pose[5]]
+        retreat_z = min(max(float(po_xyz[2]), above_z), float(bounds.max_z_mm))
+        retreat_pose = [float(po_xyz[0]), float(po_xyz[1]), retreat_z, place_pose[3], place_pose[4], place_pose[5]]
+
+    return {
+        "is_topdown": bool(is_topdown_place),
+        "approach_axis": [float(v) for v in place_appr],
+        "above": above_pose,
+        "place": place_pose,
+        "pull_out": pull_out_pose,
+        "retreat": retreat_pose,
+    }
+
+
 def compute_place_on_object_pose(
     held_target: GraspTarget,
     secondary_target: GraspTarget,
@@ -389,11 +478,9 @@ def compute_place_on_object_pose(
             "OUT_OF_WORKSPACE",
             f"2차 물체 상면 배치 좌표가 작업 영역 밖입니다: X={spot[0]:.1f}, Y={spot[1]:.1f}, Z={z_place:.1f}",
         )
-    return [
-        float(spot[0]),
-        float(spot[1]),
-        z_place,
-        float(cur_pose[3]),
-        180.0,
-        float(cur_pose[5]) + float(constraints.delivery_yaw_offset_deg),
-    ]
+    base_pose = [float(spot[0]), float(spot[1]), z_place, 0.0, 180.0, 0.0]
+    return apply_keep_level_pose(
+        base_pose,
+        cur_pose,
+        delivery_yaw_offset_deg=float(constraints.delivery_yaw_offset_deg),
+    )
