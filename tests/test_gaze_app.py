@@ -292,6 +292,44 @@ def test_widened_map_becomes_a_fine_map_by_itself(app):
     assert w.scene.words.endswith("(정밀 맵)") and not world["moves"], w.scene.words
 
 
+def test_fine_map_stays_on_the_map_screen_and_any_key_stops(app, monkeypatch):
+    """누르면 맵 화면에 그대로 있고, 진행과 정지 버튼이 보인다. 로봇이 찍는 동안에는 아무 키나 멈춘다."""
+    w, _, wait, _, *_ = app
+    c, sent, stopped = w.calib, [], []
+    c.kind, c.programs = None, []
+    w.scene.set_live(False)
+    monkeypatch.setattr(c, "blocked", lambda: False)
+    monkeypatch.setattr(w.link, "scan_ready", lambda: True)
+    monkeypatch.setattr(w.link, "camera_on", lambda: True)
+    monkeypatch.setattr(w.link, "send", lambda job, **k: sent.append(job))
+    monkeypatch.setattr(w.link, "cancel", lambda: stopped.append(1))
+    w.fill_gaps()
+    assert sent == [cw.GOAL.CHECK_GAPS] and w.pages.currentWidget() is w.scene and "안전 검사" in w.scene.job[0] and not w.scene.job[3]
+    QtTest.QTest.keyClick(w, Qt.Key_A)
+    assert not stopped                                    # 계산만 할 때는 키가 뜻이 없다
+    c.kind = "robot"
+    w.tick()
+    w.scene.repaint()
+    assert w.scene.job[2:] == ("로봇 정지", True) and "off" in w.scene.hot
+    QtTest.QTest.keyClick(w, Qt.Key_A)
+    assert stopped == [1]
+    c.on_result(SimpleNamespace(success=False, away=True, error_code="CANCELED", message="정지했습니다", session="", face_failed=False))
+    w.tick()
+    w.scene.repaint()
+    assert w.scene.job is None and w.pages.currentWidget() is w.scene and "home" in w.scene.hot      # 되돌리는 버튼이 보인다
+    w.switch_reach("far")                                 # 닿는 범위의 두 선을 따로 켜고 끈다
+    assert w.scene.show_reach == json.loads(w.saved.read_text())["reach"] == dict(far=False, down=True)
+    asked = []
+    monkeypatch.setattr(c, "ask_motion", lambda gaze=False: asked.append(1) or len(asked) > 1)
+    w.scene.home.emit()
+    assert asked == [1] and len(sent) == 1                # 확인하지 않으면 움직이지 않는다
+    w.scene.home.emit()
+    assert sent[-1] == cw.GOAL.HOME and "시작 자세로" in w.scene.job[0] and w.scene.job[3]
+    c.on_result(SimpleNamespace(success=True, away=False, error_code="", message="", session="", face_failed=False))
+    w.tick()
+    assert w.scene.job is None
+
+
 def test_launching_the_gaze_node_for_the_app(qt, robot, monkeypatch):  # noqa: F811
     """'시작'이 켜는 명령. 끝나면 시선 화면이 꺼진다."""
     _, _, world, _, _ = robot

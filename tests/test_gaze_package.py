@@ -27,7 +27,7 @@ SRC = Path(__file__).resolve().parents[1] / "src/cobot2_gaze/cobot2_gaze"
 PURE = ("accuracy", "arm_model", "beep", "calibration_words", "collect", "daily_report", "dot_pictures", "dots", "face_frame", "mosaic", "scan_files", "scan_plan",
         "json_files", "table_learning", "tuning", "webcam_pose", "calibration", "data_store", "gaze_geometry", "gaze_model", "korean_text", "lens_looks", "live_view", "voice_words", "look_flow", "look_plan",
         "question", "table_map", "thing_finder", "wrist_photo")
-ONLY = {"import json": ("json_files",), "imshow": (), "namedWindow": (), "waitKey": (), "PyQt5": ("app_link", "calibration_window", "camera_views", "gaze_app", "scan_link", "scene_view", "voice_bar", "voice_guide")} | dict(subprocess=("beep", "calibration_window"), ManualMove=("arm_mover",), emergency_stop=("arm_mover", "app_link"))      # 이 말은 이 파일에만 있어야 한다: JSON 파일, 창, 소리 재생, 로봇 이동과 정지
+ONLY = {"import json": ("json_files",), "imshow": (), "namedWindow": (), "waitKey": (), "PyQt5": ("app_link", "calibration_window", "camera_views", "gaze_app", "scan_link", "scene_view", "solid_view", "voice_bar", "voice_guide")} | dict(subprocess=("beep", "calibration_window"), ManualMove=("arm_mover",), emergency_stop=("arm_mover", "app_link"))      # 이 말은 이 파일에만 있어야 한다: JSON 파일, 창, 소리 재생, 로봇 이동과 정지
 W, H, F = 640, 480, 400.0
 K = np.array([[F, 0, W / 2], [0, F, H / 2], [0, 0, 1]])
 CAMERA = np.array([[1, 0, 0, 500.0], [0, -1, 0, 0.0], [0, 0, -1, 500.0], [0, 0, 0, 1]])      # 테이블 위 500 mm에서 아래를 본다

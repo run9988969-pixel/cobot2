@@ -12,7 +12,7 @@ import numpy as np
 
 from . import arm_model as arm
 from .arm_mover import Stopped
-from .look_plan import Blocked, near, Refused, to_middle, to_side, to_whole
+from .look_plan import Blocked, LINE_SPEED, near, Refused, Straight, to_middle, to_side, to_whole
 from .wrist_camera import in_words, NoPicture
 
 WAITING = "기다리는 자리"
@@ -20,6 +20,15 @@ PHOTO_S = 6.0
 FROZEN_S = 1.0                  # 화면이 이만큼 멈춰 있으면 로봇을 세운다
 TOUCHED_DEG = 0.5               # 계획한 자리에서 이만큼 달라졌으면 다른 사람이 움직인 것
 MODEL_MM, MODEL_DEG = 5.0, 1.0  # 관절 각도로 계산한 손목과 TF의 손목이 이보다 다르면 움직이지 않는다
+
+
+def go(mover, plan, q, stop):
+    """LookPlan이 고른 한 구간을 간다. 직선 구간이면 MoveL, 아니면 MoveJ"""
+    if isinstance(q, Straight):
+        mover.slide(q.move, q, LINE_SPEED, stop)
+    else:
+        plan.check_arm(mover.joints(), q)               # 직선 이동 뒤에는 계산한 자리와 조금 다르므로 한 번 더 본다
+        mover.move(q, plan.look["speed_deg_s"], stop)
 
 
 class RobotLook:
@@ -123,13 +132,14 @@ class RobotLook:
         for q in legs:
             if np.abs(np.subtract(self.mover.joints(), at)).max() > (TOUCHED_DEG if at is start else TOUCHED_DEG + 1):
                 raise Refused("다른 곳(HMI, 펜던트)에서 로봇을 움직였습니다")
-            self.log(f"로봇: 이동 {np.round(q, 1).tolist()} ({view or self.status['cmd']})")
+            line = isinstance(q, Straight)
+            self.log(f"로봇: {'직선으로 ' if line else ''}이동 {np.round(q, 1).tolist()} ({view or self.status['cmd']})")
             if self._why():
                 raise Stopped(self._why())
             self.moved = True
             self._say("moving", view=view)
-            self.mover.move(q, self.plan.look["speed_deg_s"], self._why)
-            at = q
+            go(self.mover, self.plan, q, self._why)
+            at = self.mover.joints() if line else q
         self._say("settling", view=view)
 
     def _take(self):

@@ -26,6 +26,10 @@ KNOWN = MOST_TURN + 5           # 아는 자세에서 이보다 멀면 움직이
 LIFTS = [(-15, 0), (-15, -15), (-20, -20), (-30, -15), (-15, -30), (0, -30)]         # 중간에 J2, J3을 더 드는 각도
 CUT_ROOM, HAND_ROOM = 60, 110   # 잘린 물건을 다시 찍을 때 사진 끝에서 띄울 화소. 아래쪽에는 그리퍼가 보인다
 ARM_R, HAND_R, WEBCAM_R = 75.0, 95.0, 60.0      # 팔, 카메라를 단 그리퍼, 웹캠의 반 두께
+BACKS = (150.0, 100.0, 50.0)    # 바로 못 갈 때 직선으로 먼저 물러날 거리
+BACK_WAYS = ((-1, 0, 0), (-0.7, 0, 0.7), (0, 0, 1))        # 물러날 쪽: 받침 쪽, 비스듬히 위, 위
+LINE_SPEED = 50.0               # 직선으로 갈 때의 빠르기 (mm/s)
+LINE_STEP, LINE_TURN = 10.0, 3.0        # 직선 길을 검사하는 간격 (mm), 그 사이에 관절이 돌아도 되는 각도
 PATH_STEP = 4.0                 # 길을 검사하는 간격 (도)
 CLOSEST, ALIKE = 20, 1.0        # 시선에 가장 가까운 점 몇 개를 볼지, 비슷하다고 볼 각도 차이
 GRID, GONE = 10.0, 40.0         # 본 표면을 모으는 간격, 이보다 뒤가 보이면 치워진 것
@@ -69,6 +73,26 @@ def still_there(cloud, photo):
     seen = np.zeros(len(cloud))
     seen[inside] = photo.depth[v[inside], u[inside]]
     return seen <= z + GONE
+
+
+class Straight(list):
+    """직선(MoveL)으로 move(mm)만큼 옮겨 도착할 관절 각도. 손의 방향은 그대로다. way: 지나는 관절 각도들"""
+
+    def __init__(self, way, move):
+        super().__init__(float(v) for v in way[-1])
+        self.way, self.move = way, [float(v) for v in move]
+
+
+def straight(now, move):
+    """now에서 move만큼 직선으로 가는 길. 닿지 않거나 관절이 갑자기 크게 도는 곳을 지나면 None"""
+    count = int(np.ceil(np.linalg.norm(move) / LINE_STEP))
+    way = [np.array(now, float)]
+    for k in range(count):
+        q = arm.shifted(way[-1], np.divide(move, count))
+        if q is None or np.abs(q - way[-1]).max() > LINE_TURN:
+            return None
+        way.append(q)
+    return Straight(way, move)
 
 
 class LookPlan:
@@ -141,12 +165,18 @@ class LookPlan:
             need[close] = np.minimum(need[close], gaps[end] - 5)
         return bool((gaps >= need).all())
 
+    def _tree(self):
+        """전에 본 물건들. 세 쪽을 다 본 적이 없으면 검사할 수 없어 None"""
+        if not all(len(self.clouds.get(n, ())) for n in self.views):
+            return None
+        return cKDTree(np.concatenate([c[::3] for c in self.clouds.values()]))
+
     def _stops(self, here, goal):
         """들를 자세들. 한 번에 가도 되면 [], 길 가까이에 물건이 보이면 None"""
-        if not all(len(self.clouds.get(n, ())) for n in self.views):            # 세 쪽을 다 본 적이 없으면 검사할 수 없다
-            return []
         here, goal = np.array(here, float), np.array(goal, float)
-        tree = cKDTree(np.concatenate([c[::3] for c in self.clouds.values()]))
+        tree = self._tree()
+        if tree is None:
+            return []
         if self._clear(arm.path_points(here, goal), tree):
             return []
         for lift in LIFTS:
@@ -161,27 +191,54 @@ class LookPlan:
             raise Refused("로봇이 모르는 자세에 있습니다. HMI나 펜던트로 준비자세에 보낸 뒤 다시 하세요")
 
     def legs(self, now, goal, force=False, shifted=False):
-        """goal까지 차례로 갈 관절 각도들. 전부 검사한 뒤에만 돌려준다. shifted: 기본 자세에서 우리가 옮겨 둔 자리에서 출발"""
+        """goal까지 차례로 갈 관절 각도들. 전부 검사한 뒤에만 돌려준다. shifted: 기본 자세에서 우리가 옮겨 둔 자리에서 출발
+
+        관절 이동(MoveJ)으로 바로, 막히면 직선(MoveL)으로 조금 물러난 뒤에, 그것도 막히면 다른 렌즈 자세를 거쳐 간다.
+        """
         if not shifted:
             self.known(now)
         if near(now, goal, 1.0):
             return []
-        stops = self._stops(now, goal)
-        if stops is None:
-            if not force:
+        try:
+            stops = self._stops(now, goal)
+            if stops is None and not force:
                 raise Blocked("가는 길 가까이에 물건이 보입니다")
-            stops = []
-        return self._checked(now, [*stops, list(goal)])
+            return self._checked(now, [*(stops or []), list(goal)])
+        except Refused:
+            for way in self._around(now, goal):
+                try:
+                    return self._checked(now, way, None if force else self._tree())
+                except Refused:
+                    continue
+            raise
+
+    def _around(self, now, goal):
+        """바로 갈 수 없을 때 해 볼 길들"""
+        for far in BACKS:
+            for side in BACK_WAYS:
+                back = straight(now, np.multiply(side, far))
+                if back is not None:
+                    yield [back, list(goal)]
+        if (near(goal, self.home) or near(goal, self.wait)) and any(near(now, q) for q in self.lens.values()):
+            last = [] if near(goal, self.wait) else [list(goal)]
+            others = [q for q in self.lens.values() if not near(now, q)]
+            for q in sorted(others, key=lambda q: np.abs(np.subtract(q, self.wait)).max()):        # 많이 돌지 않는 것부터
+                yield [list(q), list(self.wait), *last]
 
     def lens_legs(self, now, name):
         """렌즈를 보여 줄 자세까지. 준비자세에서는 먼저 위로 올라간다."""
         self.known(now)
         return self._checked(now, ([list(self.wait)] if near(now, self.home) else []) + [list(self.lens[name])])
 
-    def _checked(self, now, legs):
+    def _checked(self, now, legs, tree=None):
+        """legs를 차례로 검사한다. tree: 본 물건들. 주면 그리퍼와의 간격도 본다."""
         at = now
         for q in legs:
-            self.check_arm(at, q)
+            way = q.way if isinstance(q, Straight) else [at, q]
+            for a, b in zip(way, way[1:]):
+                self.check_arm(a, b)
+            if tree is not None and not self._clear(np.concatenate([arm.path_points(a, b, 25 if len(way) == 2 else 2) for a, b in zip(way, way[1:])]), tree):
+                raise Refused("가는 길 가까이에 물건이 보입니다")
             at = q
         return legs
 

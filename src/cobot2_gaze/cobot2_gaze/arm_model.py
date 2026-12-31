@@ -58,6 +58,13 @@ def tcp(q):
     return T[:3, 3] + TCP * T[:3, 2]
 
 
+def reach(z, down=False):
+    """높이 z에서 그리퍼 끝(TCP)이 닿는 가장 먼 수평 거리 (mm). down: 그리퍼를 수직으로 내렸을 때. 벽, 물건, 안전 간격은 생각하지 않는다."""
+    shoulder, hand = 135.0, 121.0 + TCP
+    far, up = (411.0 + 368.0, z + hand - shoulder) if down else (411.0 + 368.0 + hand, z - shoulder)
+    return float(np.sqrt(max(0.0, far ** 2 - up ** 2)))
+
+
 def between(start, goal, count):
     """관절 이동(movej)이 지나는 관절 각도들"""
     start, goal = np.asarray(start, float), np.asarray(goal, float)

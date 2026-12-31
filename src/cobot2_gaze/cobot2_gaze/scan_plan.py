@@ -31,8 +31,9 @@ def load_scan(path) -> dict:
 
 
 class ScanPlan:
-    def __init__(self, scan, webcam=None):
-        """webcam: 전에 구한 웹캠 위치. 처음이면 None"""
+    def __init__(self, scan, webcam=None, look=None):
+        """webcam: 전에 구한 웹캠 위치. 처음이면 None. look: LookPlan. 있으면 시선 보정 자세에서도 시작 자세로 돌아갈 수 있다"""
+        self.look = look
         self.scan, self.webcam = scan, None if webcam is None else np.asarray(webcam, float)
         self.home, self.speed = [float(v) for v in scan["home"]], float(scan["speed_deg_s"])
 
@@ -62,7 +63,17 @@ class ScanPlan:
             if gap.min() < min(lim["webcam"], gap[0].min() - 1):
                 raise Refused("웹캠에 너무 가까워집니다")
 
-    def check_home(self, now):
+    def home_legs(self, now):
+        """시작 자세까지 차례로 갈 관절 각도들. 갈 수 없으면 Refused"""
+        if self.look is not None and any(near(now, q) for q in self.look.lens.values()):
+            try:
+                return self.look.legs(now, self.home)
+            except Refused as e:
+                raise Refused(f"시작 자세로 가는 길: {e}. 펜던트로 팔을 안전한 곳에 옮긴 뒤 다시 하세요") from e
+        self._check_home(now)
+        return [self.home]
+
+    def _check_home(self, now):
         turn = float(np.abs(np.subtract(self.home, now)).max())
         if turn > MOST_TURN:
             raise Refused(f"시작 자세까지 관절이 {turn:.0f}도나 돌아야 합니다. 펜던트로 팔을 안전한 곳에 옮긴 뒤 다시 하세요")
@@ -74,7 +85,7 @@ class ScanPlan:
     def check(self, now, parts):
         """지금 자리에서 시작 자세로 가서 다 찍고 돌아올 때까지. 문제가 없으면 rows()"""
         rows = self.rows(parts)
-        self.check_home(now)
+        self.home_legs(now)
         at = self.home
         for name, q in [*rows, ("시작 자세", self.home)]:
             try:

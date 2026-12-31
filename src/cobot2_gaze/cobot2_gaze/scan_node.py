@@ -27,7 +27,7 @@ from .beep import beep
 from .data_store import DataStore
 from .gap_run import GapRun
 from .json_files import read_json
-from .look_plan import Refused
+from .look_plan import load_look, LookPlan, Refused
 from .scan_plan import load_scan, ScanPlan
 from .scan_run import Failed, ScanRun
 from .wrist_camera import WristCamera
@@ -44,6 +44,7 @@ class ScanNode(Node):
         self.device = self.declare_parameter("webcam", "auto").value
         self.config = self.declare_parameter("scan_config", "").value or os.path.join(get_package_share_directory("cobot2_gaze"), "config", "scan.yaml")
         load_scan(self.config)
+        self.look = load_look(self.declare_parameter("look_config", "").value or os.path.join(get_package_share_directory("cobot2_gaze"), "config", "look.yaml"))
         self.open_webcam, self.make_finder, self.sound, self.find = webcam or self._webcam, finder or self._finder, sound, None
         self.camera, self.mover = WristCamera(self, self.store.table_setup()["T_tool0_camera"]), ArmMover(self)
         self.pub = self.create_publisher(CompressedImage, FACE_VIEW, 1)
@@ -110,7 +111,8 @@ class ScanNode(Node):
         webcam = None
         places = self.store.webcam_places()
         make = GapRun if g.job in (g.CHECK_GAPS, g.GAPS) else ScanRun
-        scan = make(ScanPlan(load_scan(self.config), places[0] if places else None), self.mover, self.camera, self.store, tell, stop, self.sound, self._show)
+        look = LookPlan(self.look, self.camera.mount, places[0], self.store.seen("around")) if places else None
+        scan = make(ScanPlan(load_scan(self.config), places[0] if places else None, look), self.mover, self.camera, self.store, tell, stop, self.sound, self._show)
         try:
             parts = list(g.parts)
             if g.job in (g.CHECK, g.SCAN):
@@ -126,8 +128,8 @@ class ScanNode(Node):
                 scan.home()
             elif g.job == g.CHECK_GAPS:
                 tell("CHECK")
-                scan.check()
-                done.message = f"지금 아는 곳 {scan.known[0]:.0%}. 더 찍을 곳이 있습니다" + ("" if scan.base else ". 방금 한 스캔이 없어 시작 자세부터 조금씩 넓혀 갑니다")
+                first = scan.check()
+                done.message = "먼저 시작 자세로 간 뒤에 찍습니다" if first is None else f"지금 아는 곳 {scan.known[0]:.0%}. 더 찍을 곳이 있습니다" + (". 앞서 넓힌 맵에서 이어 합니다" if scan.grown else "" if scan.base else ". 방금 한 스캔이 없어 시작 자세부터 조금씩 넓혀 갑니다")
             elif g.job == g.GAPS:
                 tell("CHECK")
                 session, done.message = scan.run()

@@ -26,6 +26,7 @@ from .scene_picture import EYE, H, keep, make_scene, P, photo_cloud, project, W
 
 CELL, LEAST = 5.0, 3            # 칸의 크기(mm), 이만큼 잰 칸만 쓴다. 멈춰서 찍은 사진은 한 장으로 충분하다
 CALM = 12.0                     # 도/초. 이보다 빨리 돌 때의 사진은 흐려서 색으로 쓰지 않는다
+MOST = 300                      # 이동 중 사진을 이보다 많이 쓰지 않는다. 고르게 골라 쓴다
 COLOURS = 60                    # 색으로 쓸 이동 중 사진의 수
 FEWEST = 20                     # 이동 중 사진이 이보다 적으면 만들지 않는다
 
@@ -177,6 +178,7 @@ def make_fine(folder, tell=lambda percent: None) -> dict:
         raise ValueError("이 스캔에는 사진이 너무 적습니다")
     photos = old + (with_body(load_snaps(folder)) if folder != base else [])
     frames, mask = films(folder, base), gripper_mask(old, 280.0)
+    frames = frames[::-(-len(frames) // MOST)]
     tell(10)
     pts, col = stacked(photos, frames, mask, wall_x, tell)
     pic = coloured(photos, frames[::max(1, len(frames) // COLOURS)], mask, *surface(pts, wall_x), tell)

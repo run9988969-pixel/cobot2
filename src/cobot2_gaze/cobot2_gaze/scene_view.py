@@ -8,6 +8,8 @@ import numpy as np
 from PyQt5 import QtCore, QtGui, QtWidgets
 from PyQt5.QtCore import QPointF, QRectF, Qt
 
+from . import arm_model as arm
+
 W, H = 1600, 900                # 이 크기로 그리고 창에 맞춰 늘린다
 HALF = 3.0                      # 도: 그리는 시선 원뿔의 반폭. 쓸 만한 보정의 큰 오차쯤이다
 SIGMA = HALF / 2                # 도: 시선 가운데에서 멀어질 때 점수가 줄어드는 정도
@@ -44,24 +46,34 @@ def scores(eye, way, objs, table_z):
 
 class Scene(QtWidgets.QWidget):
     """작업 공간 그림과 시선"""
-    start, stop, off, look, menu, table = (QtCore.pyqtSignal() for _ in range(6))
+    start, stop, off, look, menu, table, home = (QtCore.pyqtSignal() for _ in range(7))
 
     def __init__(self):
         super().__init__()
         self.d, self.live, self.said, self.show_scores = None, False, "", False      # d: 시선 노드가 알린 것
         self.objects, self.table_z, self.voice = [], 0.0, None                          # voice: (VoiceStatus.state, 받은 시각)
         self.P, self.back, self.quad, self.words, self.over, self.seen = None, None, None, "", None, None
+        self.rings, self.show_reach = {}, dict(far=True, down=True)       # 로봇이 닿는 범위: 이름 → (그림 위의 점들, 설명)
+        self.job = None                                   # 정밀 맵을 만드는 동안: (제목, 지금 하는 일, 버튼 글, 로봇이 움직이는지)
         self.moved = 0.0                                  # 로봇이 마지막으로 움직인 때
         self.hot = {}                                     # 이름 → 누를 수 있는 네모
         self.setMouseTracking(True)
         self.setMinimumSize(960, 540)
 
     # ------------------------------------------------------------ 그림 ---
-    def load(self, picture, d, table_box, words):
-        """배경 그림. d: scene.json, table_box: 테이블 x0, x1, y0, y1, words: 언제 찍은 것인지"""
+    def load(self, picture, d, table_box, words, wall_x=927.0):
+        """배경 그림. d: scene.json, table_box: 테이블 x0, x1, y0, y1, words: 언제 찍은 것인지, wall_x: 벽의 자리"""
         self.P, self.back, self.words = np.array(d["P"]), picture, words
         x0, x1, y0, y1 = table_box
         self.quad = QtGui.QPolygonF([QPointF(*self.px(p)) for p in ((x0, y1, 0), (x1, y1, 0), (x1, y0, 0), (x0, y0, 0))])
+        turn = np.radians(np.arange(0, 361, 2))
+        self.rings = {}
+        for key, down, name in (("far", False, "로봇 손끝(TCP)이 닿는 끝"), ("down", True, "수직으로 내려서 닿는 끝")):
+            r = arm.reach(0.0, down)
+            P = np.column_stack([np.minimum(r * np.cos(turn), wall_x), r * np.sin(turn), np.zeros(len(turn)), np.ones(len(turn))])      # 벽에서 끊는다
+            q = P @ self.P.T
+            seen = q[:, 2] > 1e-6 * np.abs(q[:, 2]).max()
+            self.rings[key] = [QPointF(*(a[:2] / a[2])) if ok else None for a, ok in zip(q, seen)], name
         self.update()
 
     def px(self, p):
@@ -101,7 +113,7 @@ class Scene(QtWidgets.QWidget):
     def mousePressEvent(self, e):  # noqa: N802
         name = self.under(e) if e.button() == Qt.LeftButton else None
         if name:
-            dict(start=self.start, stop=self.stop, off=self.off, look=self.look, menu=self.menu, table=self.table)[name].emit()
+            dict(start=self.start, stop=self.stop, off=self.off, look=self.look, menu=self.menu, table=self.table, home=self.home)[name].emit()
 
     # ---------------------------------------------------------- 그리기 ---
     def paintEvent(self, _):  # noqa: N802
@@ -127,6 +139,8 @@ class Scene(QtWidgets.QWidget):
         for at, alpha in ((0, 235), (0.21, 0), (0.62, 0), (0.85, 245), (1, 250)):
             shade.setColorAt(at, QtGui.QColor(11, 15, 23, alpha))
         g.fillRect(QRectF(0, 0, W, H), shade)
+        if self.back:
+            self.draw_reach(g)
         if self.back and d:
             self.draw_gaze(g, d)
         self.draw_top(g, d)
@@ -221,6 +235,29 @@ class Scene(QtWidgets.QWidget):
             return out[:-1]
         return QtGui.QPolygonF([QPointF(*p) for p in half(P) + half(P[::-1])])
 
+    def draw_reach(self, g):
+        """로봇이 닿는 범위의 경계를 테이블 높이에 점선으로 긋는다."""
+        for key, (points, name) in self.rings.items():
+            if not self.show_reach[key]:
+                continue
+            colour, wide, dash = ("#ff3b30", 5, [3, 2.4]) if key == "far" else ("#e8453c", 3.5, [2, 2])       # 바깥은 굵고 길게, 안쪽은 가늘고 짧게
+            pen = QtGui.QPen(QtGui.QColor(colour), wide, Qt.CustomDashLine, Qt.FlatCap, Qt.RoundJoin)
+            pen.setDashPattern(dash)
+            g.setPen(pen)
+            g.setBrush(Qt.NoBrush)
+            path, drawing = QtGui.QPainterPath(), False
+            for p in points:
+                if p is not None:
+                    path.lineTo(p) if drawing else path.moveTo(p)
+                drawing = p is not None
+            g.drawPath(path)
+            inside = [p for p in points if p is not None and 40 < p.x() < W - 330 and 250 < p.y() < 700]
+            if inside:
+                p = max(inside, key=lambda p: p.y())
+                r = QRectF(p.x() + 10, p.y() + 8, 26 + QtGui.QFontMetrics(font(16)).horizontalAdvance(name), 30)
+                self.panel(g, r, edge=None, radius=8, alpha=200)
+                self.text(g, r.x() + 13, r.y(), r.width(), 30, name, 16, colour)
+
     def draw_top(self, g, d):
         self.text(g, 40, 30, 700, 60, "원하는 물건을 바라보세요", 42, bold=True)
         self.text(g, 42, 92, 700, 30, self.words or "아직 배경 그림이 없습니다. 테이블을 스캔하면 생깁니다", 18, SOFT)
@@ -228,6 +265,8 @@ class Scene(QtWidgets.QWidget):
         words, col = ROBOT.get(robot, ("로봇 대기", GREEN))
         if d.get("away") and robot not in (*BUSY, "starting"):
             words, col = "로봇이 대기 자세가 아님", YELLOW
+        if self.job and self.job[3]:
+            words, col = "로봇 이동 중", YELLOW
         voice = VOICE.get(self.voice[0]) if self.voice and time.monotonic() - self.voice[1] < FEED_S else None
         eyes = ("시선", GREEN) if d.get("face") else ("얼굴 안 보임" if d else "여는 중", YELLOW) if self.live else ("시선 꺼짐", GREY)
         x = W - 40
@@ -255,6 +294,16 @@ class Scene(QtWidgets.QWidget):
         card, stop = QRectF(40, 752, 1230, 112), QRectF(1290, 752, 270, 112)
         moving = self.live and d.get("robot") in BUSY
         self.panel(g, card)
+        if self.job:
+            head, now, button, robot = self.job
+            self.text(g, 70, 762, 1170, 44, head, 27, bold=True)
+            self.text(g, 70, 808, 1170, 44, now, 22, YELLOW if robot else "#c3ccdb")
+            self.panel(g, stop, "#dc2626" if robot else "#2a3140", EDGE if button and not robot else None, 18, 255)
+            self.text(g, stop.x() + 10, stop.y() + 20, 250, 44, button or "그리는 중", 31, "white" if robot else INK if button else SOFT, True, Qt.AlignCenter)
+            self.text(g, stop.x() + 10, stop.y() + 66, 250, 26, "아무 키나 눌러도 멈춤" if robot else "로봇은 멈춰 있음", 17, "white" if robot else SOFT, False, Qt.AlignCenter)
+            if button:
+                self.hot["off"] = stop
+            return
         if not self.live:
             b = QRectF(card.right() - 250, card.y() + 18, 230, 76)
             self.text(g, 70, 768, 900, 28, "시선 보기가 꺼져 있습니다", 18, SOFT)
@@ -278,6 +327,12 @@ class Scene(QtWidgets.QWidget):
                 self.text(g, b.x(), b.y() + 8, b.width(), 34, "대기 자세로" if d.get("away") else "여기 확인하기", 23, "#07202a", True, Qt.AlignCenter)
                 self.text(g, b.x(), b.y() + 41, b.width(), 24, "스페이스", 17, "#07202a", False, Qt.AlignCenter)
                 self.hot["look"] = b
+        if not self.live:
+            self.panel(g, stop, "#2a3140", EDGE, 18, 255)
+            self.text(g, stop.x() + 10, stop.y() + 20, 250, 44, "시작 자세로", 31, INK, True, Qt.AlignCenter)
+            self.text(g, stop.x() + 10, stop.y() + 66, 250, 26, "확인한 뒤 로봇이 움직임", 17, SOFT, False, Qt.AlignCenter)
+            self.hot["home"] = stop
+            return
         # 한자리를 둘로 쓴다: 움직이면 로봇 정지, 서 있으면 시선 보기 끄기. 멈춘 직후 1초는 늦게 누른 정지가 화면을 끄지 않게 둘 다 받지 않는다
         if moving:
             self.moved = time.monotonic()
