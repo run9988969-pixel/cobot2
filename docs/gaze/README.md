@@ -19,6 +19,7 @@
 | 예전 파일 | 지금 (`src/cobot2_gaze`) |
 | :--- | :--- |
 | `scan_sweep.py`, `scan_record.py`(사진) | `scan_node` (이동은 `/cobot2/manual_move`) |
+| `fine_map.py` | `fine_picture.py` (정밀 맵). 녹화 대신 스캔 이동 중에 남긴 사진을 쓴다 |
 | `auto_map.py`, `fill_photos.py` | `free_space.py`, `gap_run.py` (빈 곳 더 찍기) |
 | `photo_mosaic.py`, `webcam_calib.py`, `scene_map.py` | `mosaic.py`, `webcam_pose.py`, `scene_picture.py` |
 | `calib_ui.py`, `gaze_app.py`, `app_link.py` | `gaze_app` (아이트래킹 앱) |
@@ -27,7 +28,7 @@
 | `gaze_sam.py` | `cobot2_perception`의 `segment_action_server_node` |
 | `gaze_collect.py`, `evaluate.py`(로봇 스캔) | `collect_node`, `accuracy.py`, `daily_report.py` |
 
-옮기지 않은 것: 정밀 지도(`fine_map.py`), 3D 지도와 rosbag 녹화(`build_map.py`, `view_map.py`, `scan_record.py`), 사람 찾기와 얼굴 가리기(`people.py`, `face_mask.py`).
+옮기지 않은 것: 3D 지도와 rosbag 녹화(`build_map.py`, `view_map.py`, `scan_record.py`), 사람 찾기와 얼굴 가리기(`people.py`, `face_mask.py`).
 
 손목 RealSense로 작업대를 스캔해 로봇 베이스 좌표의 3D 지도를 만든다. 나중에 시선 벡터를 이 지도에 쏘아 물체를 고르기 위한 준비.
 
