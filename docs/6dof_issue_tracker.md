@@ -44,7 +44,8 @@ flowchart TD
 | **I-04** | 해결 | 비수직 6-DoF `PICK`의 `+Z` 수직 상승 충돌(`287.5 N`) → `MoveJ` 사전 정렬 + `-approach_axis` pull-out | `97b096e`, `runs/phase2_6dof_pick_verify/{before_plan,after_plan,summary}.json` |
 | **I-05** | 부분 해결 | `fruits` 씬 `apple`/`pineapple` 스폰 겹침(`4.8 mm`) 및 구형 접촉 미세 진동 | `97b096e` (`cobot2_scene_fruits.sdf`) |
 | **I-06** | 미해결 | 단일 시점 RGB-D 천장 가림으로 인한 `rg2_base_link` 충돌 사각지대 | `runs/debug_cyl/v2_{13s_world,71s_exec}.png` |
-| **I-07** | 진행 중 (외부화 완료) | 임시 IK/자가충돌 가드 코드 하드코딩 및 `verify_ik_tcp_consistency` 중복 제거 | `zones*.yaml`, `task_types.py`, `m0609_arm.py`, `skills.py`, `executor.py` |
+| **I-07** | 진행 중 (외부화 완료) | 임시 IK/자가충돌 가드 코드 하드코딩 및 `verify_ik_tcp_consistency` 중복 제거 | `64b08bd` (`zones*.yaml`, `m0609_arm.py`, `skills.py`, `executor.py`) |
+| **I-08** | 미해결 (신규 실증) | `overhang_shelf` 측면 6-DoF 정적 파지/사전접근은 무충돌이나 **`MoveJ` 스윕 경로 충돌(`416.8 N`)** | `runs/phase2_overhang_pullout_verify/{02_cylinder_6dof_overlay.png,summary.json}` |
 
 ---
 
@@ -127,3 +128,16 @@ flowchart TD
   - **1차 MoveIt (읽기 전용 `compute_ik` + `check_state_validity`)**: `cobot2_control` → `dsr_controller2` 단일 제어권에 영향 없음. 연결 완료 시 `ik_j3_limit_deg=138.0` 및 `press_clearance_fallbacks_mm` 제거, `ik_other_joint_limit_deg`는 URDF `<limit>` 직접 파싱으로 대체.
   - **2차 MoveIt (`move_group` 자유 공간 궤적 계획)**: `cobot2_control` 내부/하위 어댑터(`plan_only` 또는 상호 배타 전환)로 격리해 `dsr_moveit_controller`(`follow_joint_trajectory`)와의 이중 제어권 충돌을 방지.
   - `ikin_tcp_consistency_tol_mm=35.0`은 DRCF 버전 변경 시, `min_grip_width_mm=4.0`은 그리퍼/패드 교체 시 재검증.
+
+---
+
+## I-08 — `overhang_shelf` `MoveJ` 사전 정렬 스윕 경로 충돌 *(미해결 · MoveIt 2 도입 근거 실증)*
+- **문제 정의**: `wall_press` 씬에서 서 있는 `shelf_cylinder`를 측면에서 정면 관측해 6-DoF 파지를 추정(`tilt=76.1°`, `Zg=141.5 mm`, `W=45.4 mm`)한 뒤 `PLACE_AT`을 실행하면, `APPROACH/pick_pre_align_movej` 도중 `416.8 N > 20.0 N` `FORCE_EXCEEDED` 발생.
+- **발견 근거**:
+  - `runs/phase2_overhang_pullout_verify/02_cylinder_6dof_overlay.png`, `summary.json`, `gz_launch.log` (`bias_F=(0.00, 0.00, -11.31) N`, `GripperDA_v2 Z=222.0 mm` 정상 확인).
+  - 정적 URDF 7-링크 바운딩 박스 검증 결과:
+    - `pre_grasp` (`[416.9, -117.7, 170.4] mm`): `RG2 Y=[-123.1, +105.9] mm`, `Z=[162.0, 257.6] mm` → 선반 전면(`Y=-130.0 mm`) 대비 `6.9 mm` 여유.
+    - `grasp` (`[429.8, -233.5, 141.5] mm`): `RG2 Y=[-238.9, -9.9] mm`, `Z=[133.1, 228.7] mm` → 선반 천장(`Z=235.0 mm`) 대비 `6.3 mm` 여유.
+- **원인**: `local_antipodal_6dof`가 찾은 최종 파지·사전 접근 포즈는 모두 정적으로 무충돌이고 `solve_ik_deg(sol_space=2)`도 통과(`J3=109.5°`)했으나, 시작 시점(`[360, +50, 240] mm`)에서 `pre_grasp`로 넘어가는 **`MoveJ` 관절 보간 중간 궤적의 장애물 충돌 검사(swept-path check)가 없음**.
+- **정석 해결 방향 (`A-03`)**: `MoveIt 2 PlanningScene` + OMPL(자유 공간 경로 계획)로 시작→`pre_grasp` 충돌 회피 경로를 생성한 뒤, 정밀 직선 구간(`descend`/`pull-out`)만 기존 `ArmStep`으로 수행.
+
