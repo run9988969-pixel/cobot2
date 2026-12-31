@@ -12,6 +12,7 @@ import numpy as np
 
 from .backends import ArmBackend, EpisodeRecorderProtocol, GripperBackend
 from .m0609_arm import (
+    ROBOT_STATE_NAMES,
     ArmCanceled,
     ArmError,
     ArmForceExceeded,
@@ -255,10 +256,11 @@ class TaskExecutor:
                     raw_goal, start_pose, delivery_yaw_offset_deg=0.0
                 )
             if ref == 0 and not bounds.contains_xyz(raw_goal[0], raw_goal[1], raw_goal[2]):
+                viol = bounds.describe_violation(raw_goal[0], raw_goal[1], raw_goal[2])
                 raise TaskExecutionError(
                     "OUT_OF_WORKSPACE",
                     f"ArmStep({step.label}) 목표가 작업 영역 밖입니다: "
-                    f"({raw_goal[0]:.1f}, {raw_goal[1]:.1f}, {raw_goal[2]:.1f})",
+                    f"({raw_goal[0]:.1f}, {raw_goal[1]:.1f}, {raw_goal[2]:.1f}) mm ({viol})",
                 )
             goal_pose = raw_goal
             vel = step.generator.vel_mm_s or constraints.travel_speed_mm_s
@@ -416,15 +418,48 @@ class TaskExecutor:
                     and (now - begin >= short_begin_s)
                 ):
                     flags |= StopFlags.SHORT_STOP
+                    state_name = ROBOT_STATE_NAMES.get(int(state), str(state))
                     if goal_pose is not None and here_pose is not None:
                         left_mm, left_deg = pose_gap(here_pose, goal_pose)
+                        diag_parts = [
+                            f"state={state}/{state_name}",
+                            f"motion_started={motion_started}",
+                            f"elapsed={now - begin:.2f}s",
+                            f"max_dF={max_delta_seen:.1f}N",
+                            f"cur={[round(float(v), 1) for v in here_pose]}",
+                            f"goal={[round(float(v), 1) for v in goal_pose]}",
+                        ]
+                        if ref == 0:
+                            viol = bounds.describe_violation(goal_pose[0], goal_pose[1], goal_pose[2])
+                            diag_parts.append(f"bounds={viol or 'ok'}")
+                        solve_ik = getattr(self.arm, "solve_ik_deg", None)
+                        if callable(solve_ik):
+                            try:
+                                cur_j_diag = self.arm.get_joints()
+                            except Exception:
+                                cur_j_diag = None
+                            try:
+                                _, ik_diag = solve_ik(
+                                    goal_pose,
+                                    ref=ref,
+                                    ref_joints_deg=cur_j_diag,
+                                    sol_space_candidates=tuple(range(8)),
+                                )
+                                diag_parts.append(f"ik={ik_diag}")
+                            except Exception as ik_exc:
+                                diag_parts.append(f"ik_diag_err={type(ik_exc).__name__}")
                         short_stop_detail = (
-                            f"ArmStep({step.label})이 목표까지 {left_mm:.1f} mm, {left_deg:.1f}도 남기고 멈췄습니다."
+                            f"ArmStep({step.label})이 목표까지 {left_mm:.1f} mm, {left_deg:.1f}도 남기고 멈췄습니다. "
+                            f"[{' | '.join(diag_parts)}]"
                         )
                     elif goal_joints is not None and here_joints is not None:
                         left_deg = joint_gap(here_joints, goal_joints)
                         short_stop_detail = (
-                            f"ArmStep({step.label})이 목표 관절각까지 {left_deg:.1f}도 남기고 멈췄습니다."
+                            f"ArmStep({step.label})이 목표 관절각까지 {left_deg:.1f}도 남기고 멈췄습니다. "
+                            f"[state={state}/{state_name} | motion_started={motion_started} | "
+                            f"elapsed={now - begin:.2f}s | max_dF={max_delta_seen:.1f}N | "
+                            f"cur_j={[round(float(v), 1) for v in here_joints]} | "
+                            f"goal_j={[round(float(v), 1) for v in goal_joints]}]"
                         )
 
                 if now > deadline:

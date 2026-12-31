@@ -944,7 +944,10 @@ class TaskExecutorNode(Node):
                     frame_id=req.frame_id or "base_link",
                 )
                 if not bool(req.ignore_bounds) and not b.contains_xyz(target[0], target[1], target[2]):
-                    raise ValueError(f"작업 영역 이탈: ({target[0]:.1f}, {target[1]:.1f}, {target[2]:.1f}) mm")
+                    viol = b.describe_violation(target[0], target[1], target[2])
+                    raise ValueError(
+                        f"작업 영역 이탈: ({target[0]:.1f}, {target[1]:.1f}, {target[2]:.1f}) mm ({viol})"
+                    )
                 self.executor_engine.execute_arm_step(
                     ArmStep(
                         generator=TargetPose(target, vel_mm_s=vel_mm_s),
@@ -981,7 +984,10 @@ class TaskExecutorNode(Node):
                         float(cur[5]),
                     ]
                 if not bool(req.ignore_bounds) and not b.contains_xyz(target[0], target[1], target[2]):
-                    raise ValueError(f"작업 영역 이탈: ({target[0]:.1f}, {target[1]:.1f}, {target[2]:.1f}) mm")
+                    viol = b.describe_violation(target[0], target[1], target[2])
+                    raise ValueError(
+                        f"작업 영역 이탈: ({target[0]:.1f}, {target[1]:.1f}, {target[2]:.1f}) mm ({viol})"
+                    )
                 self.executor_engine.execute_arm_step(
                     ArmStep(
                         generator=TargetPose(target, vel_mm_s=vel_mm_s),

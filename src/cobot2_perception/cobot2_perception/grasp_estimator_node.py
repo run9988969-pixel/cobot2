@@ -759,7 +759,8 @@ class GraspEstimatorNode(Node):
             return est
 
         cfg_6d = self._build_cfg_6d()
-        est = estimate_grasp_from_rgbd_click(
+        want_6d_dbg = cfg_6d is not None
+        res_est = estimate_grasp_from_rgbd_click(
             dm, u, v, intr, T_base_cam,
             floor_z_m=self.floor_z_m,
             label=label or "object",
@@ -772,7 +773,35 @@ class GraspEstimatorNode(Node):
             depth_edge_jump_m=self.depth_edge_jump_m,
             grasp_algorithm=self.grasp_algorithm,
             config_6d=cfg_6d,
+            return_debug=want_6d_dbg,
         )
+        if want_6d_dbg:
+            est, dbg = res_est
+            sel6d = dbg.get("selection_6d")
+            if sel6d is not None:
+                best = sel6d.best
+                best_cam = next((c for c in sel6d.top_candidates if c.sampling_source == "camera_cone"), None)
+                cam_note = ""
+                if best is not None and best_cam is not None and best_cam is not best:
+                    cam_note = (
+                        f" | best_cam_cone={best_cam.score:.1f}(tilt={best_cam.tilt_deg:.1f}°,"
+                        f"cam={best_cam.cam_angle_deg:.1f}°,d={best_cam.grip_dist_m*1000:.0f}mm)"
+                    )
+                if best is not None:
+                    self.get_logger().info(
+                        f"[6DoF:{sel6d.sampling_mode}] eval={sel6d.total_evaluated} pass={sel6d.passed_count} "
+                        f"chosen={best.sampling_source} score={best.score:.1f} tilt={best.tilt_deg:.1f}° "
+                        f"cam={best.cam_angle_deg:.1f}° W={best.width_m*1000:.1f}mm "
+                        f"grip_dist={best.grip_dist_m*1000:.1f}mm parts={best.parts}{cam_note} "
+                        f"rej={sel6d.rejected_reasons}"
+                    )
+                else:
+                    self.get_logger().warning(
+                        f"[6DoF:{sel6d.sampling_mode}] NO_CAND eval={sel6d.total_evaluated} "
+                        f"rej={sel6d.rejected_reasons} reason={sel6d.nbv_reason}"
+                    )
+        else:
+            est = res_est
         self._publish_target(est, role=role)
         return est
 

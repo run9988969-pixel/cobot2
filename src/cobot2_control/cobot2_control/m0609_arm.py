@@ -678,6 +678,9 @@ class M0609Arm:
             best_j: Optional[List[float]] = None
             best_ss = -1
             best_cost = float("inf")
+            drcf_fail_ss: List[int] = []
+            j3_rej: List[str] = []
+            joint_rej: List[str] = []
             for ss in sol_space_candidates:
                 res = self._call_service(
                     "ikin",
@@ -687,12 +690,22 @@ class M0609Arm:
                     ref=int(ref),
                 )
                 if not bool(res.success):
+                    drcf_fail_ss.append(int(ss))
                     continue
                 cand = [float(v) for v in list(res.conv_posj)[:6]]
                 # MoveIt/FCL 자가충돌 검사 전환 전 임시 관절 한계 필터 (zones*.yaml robot_guards 참조)
-                if abs(cand[2]) > self._ik_j3_limit_deg or any(
-                    abs(cand[i]) > self._ik_other_joint_limit_deg for i in (0, 1, 3, 4, 5)
-                ):
+                if abs(cand[2]) > self._ik_j3_limit_deg:
+                    j3_rej.append(f"ss{int(ss)}:J3={cand[2]:.1f}°(>{self._ik_j3_limit_deg:.0f}°)")
+                    continue
+                bad_other = [
+                    f"J{i + 1}={cand[i]:.1f}°"
+                    for i in (0, 1, 3, 4, 5)
+                    if abs(cand[i]) > self._ik_other_joint_limit_deg
+                ]
+                if bad_other:
+                    joint_rej.append(
+                        f"ss{int(ss)}:{'/'.join(bad_other)}(>{self._ik_other_joint_limit_deg:.0f}°)"
+                    )
                     continue
                 if cur_j is None or len(cur_j) < 6:
                     return cand, f"reachable(sol_space={int(ss)})"
@@ -705,7 +718,16 @@ class M0609Arm:
                     best_ss = int(ss)
             if best_j is not None:
                 return best_j, f"reachable(sol_space={best_ss})"
-            return None, f"ikin_failed(sol_spaces={list(sol_space_candidates)})"
+            r_xy = math.hypot(pos[0], pos[1])
+            r_3d = math.sqrt(pos[0] * pos[0] + pos[1] * pos[1] + pos[2] * pos[2])
+            details: List[str] = [f"r_xy={r_xy:.0f}mm", f"r_3d={r_3d:.0f}mm"]
+            if drcf_fail_ss:
+                details.append(f"drcf_ikin_false={drcf_fail_ss}")
+            if j3_rej:
+                details.append(f"j3_limit={j3_rej[:3]}")
+            if joint_rej:
+                details.append(f"joint_limit={joint_rej[:3]}")
+            return None, f"ikin_failed({'; '.join(details)})"
         except Exception as exc:
             return None, f"ikin_error:{type(exc).__name__}"
 

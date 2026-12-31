@@ -266,9 +266,10 @@ def compute_pick_plan(
     travel_z = min(max(float(cur_pose[2]), above_z), bounds.max_z_mm)
 
     if not bounds.contains_xyz(x, y, grip_z):
+        viol = bounds.describe_violation(x, y, grip_z)
         raise TaskExecutionError(
             "OUT_OF_WORKSPACE",
-            f"파지 목표 좌표가 작업 영역 밖입니다: X={x:.1f}, Y={y:.1f}, Z={grip_z:.1f}",
+            f"파지 목표 좌표가 작업 영역 밖입니다: X={x:.1f}, Y={y:.1f}, Z={grip_z:.1f} ({viol})",
         )
 
     # 6-DoF 파지 회전 행렬 (+Z = approach, +Y = closing) -> 절대 Doosan ZYZ 변환

@@ -19,7 +19,7 @@ import math
 from typing import Callable, Dict, List, Optional, Sequence, Tuple
 
 import numpy as np
-from scipy.ndimage import binary_closing, distance_transform_edt
+from scipy.ndimage import binary_closing, binary_fill_holes, distance_transform_edt
 from scipy.spatial import cKDTree
 from scipy.spatial.transform import Rotation
 
@@ -67,7 +67,7 @@ class Grasp6DConfig:
     max_width_m: float = 0.094
     depth_slice_half_m: float = 0.022
     max_grip_dist_m: float = 0.045
-    default_grip_depth_m: float = 0.022
+    default_grip_depth_m: float = 0.032
     min_floor_gap_m: float = 0.010
     # URDF 7-링크 STL 충돌 검사
     support_clearance_m: float = 0.004
@@ -217,6 +217,123 @@ def _compute_anchor_interior_scores(
     return ratios
 
 
+def _build_view_plane_basis(cam_ray: np.ndarray) -> Tuple[np.ndarray, np.ndarray, np.ndarray]:
+    """카메라 시선 단위 벡터(`cam_ray`)에 직교하는 관측 평면 기저 `(u_v, v_v, z_v)`를 반환한다."""
+    z_v = _normalize(np.asarray(cam_ray, dtype=np.float64))
+    if z_v is None:
+        z_v = np.array([0.0, 0.0, -1.0], dtype=np.float64)
+    up_ref = np.array([0.0, 0.0, 1.0], dtype=np.float64)
+    if abs(float(np.dot(z_v, up_ref))) > 0.98:
+        up_ref = np.array([1.0, 0.0, 0.0], dtype=np.float64)
+    u_v = _normalize(np.cross(up_ref, z_v))
+    assert u_v is not None
+    v_v = _normalize(np.cross(z_v, u_v))
+    assert v_v is not None
+    return u_v, v_v, z_v
+
+
+def _extract_view_frame_anchors(
+    pts: np.ndarray,
+    obj_center: np.ndarray,
+    cam_ray: np.ndarray,
+    cfg: Grasp6DConfig,
+    *,
+    click_xyz_m: Optional[Tuple[float, float, float]] = None,
+    pin_click_center: bool = False,
+) -> Tuple[List[Tuple[str, np.ndarray]], List[float]]:
+    """카메라 시선 평면(`(u_v, v_v)`)에서 EDT 내부 앵커를 뽑아 실제 3D 표면 점으로 역투영한다.
+
+    단일 시점 점군의 비균일 밀도(병 뚜껑 밀집·곡면 몸통 성김)로 인해 고정 2 mm 격자에서
+    몸통 내부에 구멍이 뚫리는 편향을 막기 위해, 국소 2D 최근접 점 간격에 맞춰 격자 해상도를
+    적응 조정하고 `binary_closing + binary_fill_holes`로 실루엣을 복원한 뒤 EDT를 계산한다.
+    """
+    u_v, v_v, z_v = _build_view_plane_basis(cam_ray)
+    rel = pts - obj_center[None, :]
+    pts_2d = np.column_stack([rel @ u_v, rel @ v_v])
+    click_2d: Optional[Tuple[float, float]] = None
+    if click_xyz_m is not None:
+        cr = np.asarray(click_xyz_m, dtype=np.float64).reshape(3) - obj_center
+        click_2d = (float(np.dot(cr, u_v)), float(np.dot(cr, v_v)))
+
+    # 점군 밀도(75분위 최근접 거리)에 적응한 격자 해상도 (2 mm ~ 8 mm)
+    eff_res = float(cfg.grid_res_m)
+    if pts_2d.shape[0] >= 12:
+        sample = pts_2d[:: max(1, pts_2d.shape[0] // 400)]
+        dists, _ = cKDTree(sample).query(sample, k=2)
+        if dists.ndim == 2 and dists.shape[1] >= 2:
+            nn_q75 = float(np.percentile(dists[:, 1], 75.0))
+            if np.isfinite(nn_q75) and nn_q75 > 0.0:
+                eff_res = float(np.clip(max(cfg.grid_res_m, nn_q75 * 1.15), cfg.grid_res_m, 0.008))
+
+    if pin_click_center and click_2d is not None:
+        anchors_2d: List[Tuple[str, np.ndarray]] = [("click_pin", np.array(click_2d, dtype=np.float64))]
+        dt_norms = [1.0]
+    else:
+        heart = np.mean(pts_2d, axis=0)
+        min_uv = np.min(pts_2d, axis=0) - 0.008
+        max_uv = np.max(pts_2d, axis=0) + 0.008
+        gw = max(8, int(math.ceil((max_uv[0] - min_uv[0]) / eff_res)) + 3)
+        gh = max(8, int(math.ceil((max_uv[1] - min_uv[1]) / eff_res)) + 3)
+        occ = np.zeros((gh, gw), dtype=bool)
+        ix = np.clip(np.round((pts_2d[:, 0] - min_uv[0]) / eff_res).astype(np.int32), 0, gw - 1)
+        iy = np.clip(np.round((pts_2d[:, 1] - min_uv[1]) / eff_res).astype(np.int32), 0, gh - 1)
+        occ[iy, ix] = True
+        occ = binary_fill_holes(binary_closing(occ, structure=np.ones((3, 3), dtype=bool), iterations=2))
+        dt_map = distance_transform_edt(occ) * eff_res
+        ys, xs = np.nonzero(occ)
+        anchors_2d = []
+        dt_norms = []
+        if ys.size > 0:
+            wu = min_uv[0] + xs * eff_res
+            wv = min_uv[1] + ys * eff_res
+            d_vals = dt_map[ys, xs]
+            d_max = float(d_vals.max())
+            d_heart = np.hypot(wu - heart[0], wv - heart[1])
+            best_i = int(np.argmax(d_vals - 0.15 * d_heart))
+            anchors_2d.append(("dt_center", np.array([wu[best_i], wv[best_i]], dtype=np.float64)))
+            if click_2d is not None:
+                c_uv = np.array(click_2d, dtype=np.float64)
+                if float(np.min(np.linalg.norm(pts_2d - c_uv[None, :], axis=1))) <= 0.015:
+                    anchors_2d.append(("click", c_uv))
+            ridge_idx = np.nonzero(d_vals >= max(0.004, 0.50 * d_max))[0]
+            if ridge_idx.size > 0:
+                order = ridge_idx[np.argsort(-(d_vals[ridge_idx] - 0.05 * d_heart[ridge_idx]))]
+                chosen_pts = [p for _, p in anchors_2d]
+                for idx in order:
+                    if len(anchors_2d) >= max(1, int(cfg.max_anchors)):
+                        break
+                    cand = np.array([wu[idx], wv[idx]], dtype=np.float64)
+                    if all(float(np.linalg.norm(cand - q)) >= cfg.anchor_spacing_m for q in chosen_pts):
+                        anchors_2d.append((f"ridge_{len(anchors_2d)}", cand))
+                        chosen_pts.append(cand)
+            if not anchors_2d:
+                anchors_2d = [("median", np.median(pts_2d, axis=0))]
+            anchors_2d = anchors_2d[: max(1, int(cfg.max_anchors))]
+            if d_max > 1e-6:
+                for _, a_uv in anchors_2d:
+                    aix = int(np.clip(round((float(a_uv[0]) - min_uv[0]) / eff_res), 0, gw - 1))
+                    aiy = int(np.clip(round((float(a_uv[1]) - min_uv[1]) / eff_res), 0, gh - 1))
+                    dt_norms.append(float(np.clip(dt_map[aiy, aix] / d_max, 0.25, 1.0)))
+            else:
+                dt_norms = [0.8 for _ in anchors_2d]
+        else:
+            anchors_2d = [("median", np.median(pts_2d, axis=0))]
+            dt_norms = [0.8]
+
+    depths = rel @ z_v
+    anchors_3d: List[Tuple[str, np.ndarray]] = []
+    for a_kind, a_uv in anchors_2d:
+        d_uv = np.linalg.norm(pts_2d - a_uv[None, :], axis=1)
+        near_m = d_uv <= 0.022
+        if int(np.count_nonzero(near_m)) >= 4:
+            d_surf = float(np.percentile(depths[near_m], 25.0))
+            p_3d = obj_center + float(a_uv[0]) * u_v + float(a_uv[1]) * v_v + d_surf * z_v
+        else:
+            p_3d = pts[int(np.argmin(d_uv))].copy()
+        anchors_3d.append((a_kind, p_3d))
+    return anchors_3d, dt_norms
+
+
 def generate_approach_directions(
     obj_center_base: np.ndarray,
     camera_pos_base: Optional[Sequence[float]],
@@ -348,23 +465,36 @@ def _compute_anchor_grasp_center(
     approach_axis: np.ndarray,
     support_z_m: float,
     cfg: Grasp6DConfig,
+    *,
+    anchor_3d: Optional[np.ndarray] = None,
 ) -> Optional[Tuple[np.ndarray, np.ndarray]]:
-    """앵커 주변 점군과 접근축 교점으로부터 물리적 파지 중심(`p_grasp`) 및 국소 지지 앵커를 계산한다."""
-    d_xy = np.hypot(pts_obj[:, 0] - anchor_xy[0], pts_obj[:, 1] - anchor_xy[1])
-    near = pts_obj[d_xy <= 0.025]
-    if near.shape[0] < 5:
-        near = pts_obj
-    z_local_top = float(np.percentile(near[:, 2], 90.0))
-    z_obs_lo = float(np.percentile(near[:, 2], 15.0))
-    h_local = max(0.005, z_local_top - float(support_z_m))
-    # 측면 접근일수록 상면 밀집 편향을 피하고 기하학적 높이 중앙(CoM)을 기준으로 ray를 쏜다.
-    if float(-approach_axis[2]) >= 0.70:
-        z_ref = max(float(support_z_m) + 0.5 * h_local, z_local_top - 0.006)
+    """3D 앵커(또는 월드 XY 앵커)와 접근축 교점으로부터 물리적 파지 중심(`p_grasp`)을 계산한다.
+
+    `anchor_3d`가 주어지면(카메라 시선 평면 기반 6-DoF) 상면 고정 분기를 쓰지 않고,
+    단일 시점 후면 가림을 보정하기 위해 접근축 직교 단면 폭(`0.5 * est_span`)과 관측 깊이(`obs_depth`)를
+    결합해 물체 중심선에 가깝게 삽입 깊이를 산출한다.
+    """
+    if anchor_3d is not None:
+        p_anchor_3d = np.asarray(anchor_3d, dtype=np.float64).reshape(3)
+        near = pts_obj[np.linalg.norm(pts_obj - p_anchor_3d[None, :], axis=1) <= 0.030]
+        if near.shape[0] < 5:
+            near = pts_obj
+        h_local = max(0.005, float(np.percentile(near[:, 2], 90.0)) - float(support_z_m))
     else:
-        z_mid_geo = float(support_z_m) + 0.5 * h_local
-        z_floor_clamp = max(float(support_z_m) + min(0.014, 0.5 * h_local), z_obs_lo)
-        z_ref = float(np.clip(z_mid_geo, z_floor_clamp, max(z_floor_clamp, z_local_top - 0.006)))
-    p_anchor_3d = np.array([float(anchor_xy[0]), float(anchor_xy[1]), z_ref], dtype=np.float64)
+        d_xy = np.hypot(pts_obj[:, 0] - anchor_xy[0], pts_obj[:, 1] - anchor_xy[1])
+        near = pts_obj[d_xy <= 0.025]
+        if near.shape[0] < 5:
+            near = pts_obj
+        z_local_top = float(np.percentile(near[:, 2], 90.0))
+        z_obs_lo = float(np.percentile(near[:, 2], 15.0))
+        h_local = max(0.005, z_local_top - float(support_z_m))
+        if float(-approach_axis[2]) >= 0.70:
+            z_ref = max(float(support_z_m) + 0.5 * h_local, z_local_top - 0.006)
+        else:
+            z_mid_geo = float(support_z_m) + 0.5 * h_local
+            z_floor_clamp = max(float(support_z_m) + min(0.014, 0.5 * h_local), z_obs_lo)
+            z_ref = float(np.clip(z_mid_geo, z_floor_clamp, max(z_floor_clamp, z_local_top - 0.006)))
+        p_anchor_3d = np.array([float(anchor_xy[0]), float(anchor_xy[1]), z_ref], dtype=np.float64)
 
     rel = pts_obj - p_anchor_3d[None, :]
     d_appr_all = rel @ approach_axis
@@ -381,14 +511,34 @@ def _compute_anchor_grasp_center(
     p_entry = p_anchor_3d + d_entry * approach_axis
     obs_depth = max(0.006, d_far - d_entry)
 
-    # 수직 성분이 있는 경우 바닥 지지면 위로 최소 이격(min_floor_gap_m)을 확보한다.
-    target_insert = min(float(cfg.default_grip_depth_m), max(0.010, 0.65 * max(obs_depth, 0.5 * h_local)))
+    # 단일 시점 후면 가림 보정: 시선 직교 단면 폭이 얇은 앞면 깊이보다 크면 원통 반지름 근사(0.5 * span) 반영
+    est_depth = obs_depth
+    if anchor_3d is not None:
+        u_d, v_d, _ = _build_view_plane_basis(approach_axis)
+        band_mask = (d_appr_all >= d_entry - 0.005) & (d_appr_all <= d_entry + float(cfg.max_grip_dist_m))
+        band_rel = rel[band_mask]
+        if band_rel.shape[0] >= 8:
+            pu = band_rel @ u_d
+            pv = band_rel @ v_d
+            span_u = float(np.percentile(pu, 95.0) - np.percentile(pu, 5.0))
+            span_v = float(np.percentile(pv, 95.0) - np.percentile(pv, 5.0))
+            min_span = min(span_u, span_v)
+            if 0.012 <= min_span <= float(cfg.max_width_m):
+                est_depth = max(est_depth, min_span)
+
+    target_insert = min(
+        float(cfg.default_grip_depth_m),
+        float(cfg.max_grip_dist_m),
+        max(0.010, 0.55 * est_depth if anchor_3d is not None else 0.65 * max(obs_depth, 0.5 * h_local)),
+    )
     if float(approach_axis[2]) < -0.05:
         floor_safe_z = float(support_z_m) + min(float(cfg.min_floor_gap_m), 0.45 * h_local)
         max_down = (float(p_entry[2]) - floor_safe_z) / max(1e-4, float(-approach_axis[2]))
         if max_down < 0.004:
-            # 얇은 바닥 물체: 최소 바닥 여유 위에서 접근축 중심 맞춤
-            max_down = max(0.004, (float(p_entry[2]) - (float(support_z_m) + 0.005)) / max(1e-4, float(-approach_axis[2])))
+            max_down = max(
+                0.004,
+                (float(p_entry[2]) - (float(support_z_m) + 0.005)) / max(1e-4, float(-approach_axis[2])),
+            )
         insert = min(target_insert, max(0.004, max_down))
     else:
         insert = target_insert
@@ -570,6 +720,7 @@ def _evaluate_candidate_pose(
     ik_checker_fn: Optional[Callable[[np.ndarray, Tuple[float, float, float, float]], bool]],
     ai_quality_fn: Optional[Callable[[Grasp6DCandidate], float]],
     click_xy_m: Optional[Tuple[float, float]],
+    click_xyz_m: Optional[Tuple[float, float, float]],
     mode: str,
     cfg: Grasp6DConfig,
 ) -> Tuple[Optional[Grasp6DCandidate], Optional[str]]:
@@ -670,16 +821,29 @@ def _evaluate_candidate_pose(
         else float(np.clip((min_obs_dist - cfg.obstacle_padding_m) / 0.025, 0.0, 1.0))
     )
     s_clearance = cfg.w_clearance * (0.5 * floor_factor + 0.5 * obs_factor)
-    s_compact = cfg.w_compact * max(0.0, 1.0 - max(0.0, width_m - 0.015) / 0.075)
-    upright_factor = (
-        max(0.0, math.cos(math.radians(tilt_deg)))
-        if mode == "world_z_cone"
-        else 0.6 * max(0.0, math.cos(math.radians(cam_angle_deg))) + 0.4 * max(0.0, math.cos(math.radians(tilt_deg)))
-    )
+    # RG2 안정 파지 구간(18~52 mm)은 동일 만점으로 두고, 한계 개방 및 대각선 과대 단면(63 mm 등)만 완만히 감점한다.
+    if 0.018 <= width_m <= 0.052:
+        compact_factor = 1.0
+    elif width_m < 0.018:
+        compact_factor = max(0.5, 1.0 - (0.018 - width_m) / 0.030)
+    else:
+        compact_factor = max(0.0, 1.0 - (width_m - 0.052) / 0.055)
+    s_compact = cfg.w_compact * compact_factor
+    if mode == "world_z_cone":
+        upright_factor = max(0.0, math.cos(math.radians(tilt_deg)))
+    elif mode == "camera_cone":
+        upright_factor = max(0.0, math.cos(math.radians(cam_angle_deg)))
+    else:
+        upright_factor = 0.80 * max(0.0, math.cos(math.radians(cam_angle_deg))) + 0.20 * max(
+            0.0, math.cos(math.radians(tilt_deg))
+        )
     s_upright = cfg.w_upright * upright_factor
 
     s_click = 0.0
-    if click_xy_m is not None:
+    if click_xyz_m is not None:
+        d_click = float(np.linalg.norm(p_grasp - np.asarray(click_xyz_m, dtype=np.float64)))
+        s_click = cfg.click_affinity_bonus * math.exp(-((d_click / 0.035) ** 2))
+    elif click_xy_m is not None:
         d_click = math.hypot(float(p_grasp[0]) - float(click_xy_m[0]), float(p_grasp[1]) - float(click_xy_m[1]))
         s_click = cfg.click_affinity_bonus * math.exp(-((d_click / 0.030) ** 2))
 
@@ -776,6 +940,7 @@ def select_best_grasp_6dof(
     camera_pos_base: Optional[Sequence[float]] = None,
     neighbor_roi_base: Optional[np.ndarray] = None,
     click_xy_m: Optional[Tuple[float, float]] = None,
+    click_xyz_m: Optional[Tuple[float, float, float]] = None,
     pin_click_center: bool = False,
     self_filter: Optional[UrdfMeshSelfFilter] = None,
     open_width_fn: Optional[Callable[..., Tuple[float, bool]]] = None,
@@ -802,30 +967,44 @@ def select_best_grasp_6dof(
 
     sf = _get_self_filter(self_filter)
     obj_center = np.median(pts, axis=0)
-    antipodal_cfg = AntipodalConfig(
-        grid_res_m=cfg.grid_res_m,
-        edge_margin_m=cfg.edge_margin_m,
-        max_interior_anchors=cfg.max_anchors,
-        anchor_spacing_m=cfg.anchor_spacing_m,
-    )
-    anchors, _, _ = _extract_interior_anchors(
-        pts[:, :2], cfg=antipodal_cfg, click_xy_m=click_xy_m, pin_click_center=pin_click_center
-    )
-    if not anchors:
-        anchors = [("median", obj_center[:2].copy())]
-    anchors = anchors[: max(1, int(cfg.max_anchors))]
-    anchor_dt_ratios = _compute_anchor_interior_scores(pts[:, :2], anchors, cfg.grid_res_m)
-
     directions, cam_ray = generate_approach_directions(obj_center, camera_pos_base, cfg)
     has_cam = camera_pos_base is not None and np.all(np.isfinite(np.asarray(camera_pos_base, dtype=np.float64)))
+    use_view_frame = (mode in ("camera_cone", "hybrid")) and has_cam
+
+    anchor_entries: List[Tuple[str, np.ndarray, Optional[np.ndarray]]] = []
+    if use_view_frame:
+        eff_click_3d = click_xyz_m
+        if eff_click_3d is None and click_xy_m is not None:
+            d_cxy = np.hypot(pts[:, 0] - float(click_xy_m[0]), pts[:, 1] - float(click_xy_m[1]))
+            nearest = pts[int(np.argmin(d_cxy))]
+            eff_click_3d = (float(nearest[0]), float(nearest[1]), float(nearest[2]))
+        a3d_list, anchor_dt_ratios = _extract_view_frame_anchors(
+            pts, obj_center, cam_ray, cfg, click_xyz_m=eff_click_3d, pin_click_center=pin_click_center
+        )
+        anchor_entries = [(k, p3[:2], p3) for k, p3 in a3d_list]
+    else:
+        antipodal_cfg = AntipodalConfig(
+            grid_res_m=cfg.grid_res_m,
+            edge_margin_m=cfg.edge_margin_m,
+            max_interior_anchors=cfg.max_anchors,
+            anchor_spacing_m=cfg.anchor_spacing_m,
+        )
+        anchors, _, _ = _extract_interior_anchors(
+            pts[:, :2], cfg=antipodal_cfg, click_xy_m=click_xy_m, pin_click_center=pin_click_center
+        )
+        if not anchors:
+            anchors = [("median", obj_center[:2].copy())]
+        anchors = anchors[: max(1, int(cfg.max_anchors))]
+        anchor_dt_ratios = _compute_anchor_interior_scores(pts[:, :2], anchors, cfg.grid_res_m)
+        anchor_entries = [(k, a_xy, None) for k, a_xy in anchors]
 
     rejected: Dict[str, int] = {}
     passed: List[Grasp6DCandidate] = []
     total_eval = 0
 
-    for (a_kind, a_xy), anchor_dt_norm in zip(anchors, anchor_dt_ratios):
+    for (a_kind, a_xy, a_3d), anchor_dt_norm in zip(anchor_entries, anchor_dt_ratios):
         for dir_src, z_appr in directions:
-            geom = _compute_anchor_grasp_center(pts, a_xy, z_appr, support_z_m, cfg)
+            geom = _compute_anchor_grasp_center(pts, a_xy, z_appr, support_z_m, cfg, anchor_3d=a_3d)
             if geom is None:
                 total_eval += 1
                 rejected["no_ray_surface"] = rejected.get("no_ray_surface", 0) + 1
@@ -866,6 +1045,7 @@ def select_best_grasp_6dof(
                     ik_checker_fn=ik_checker_fn,
                     ai_quality_fn=ai_quality_fn,
                     click_xy_m=click_xy_m,
+                    click_xyz_m=click_xyz_m if use_view_frame else None,
                     mode=mode,
                     cfg=cfg,
                 )

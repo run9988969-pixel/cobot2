@@ -272,6 +272,18 @@ class WorkspaceBounds:
             and self.area_y_mm[0] <= float(y_mm) <= self.area_y_mm[1]
         )
 
+    def describe_violation(self, x_mm: float, y_mm: float, z_mm: float) -> str:
+        """작업 영역 위반 축과 허용 범위를 문자열로 반환합니다(정상 시 빈 문자열)."""
+        parts: List[str] = []
+        fx, fy, fz = float(x_mm), float(y_mm), float(z_mm)
+        if not (self.area_x_mm[0] <= fx <= self.area_x_mm[1]):
+            parts.append(f"X={fx:.1f} not in [{self.area_x_mm[0]:.1f}, {self.area_x_mm[1]:.1f}]")
+        if not (self.area_y_mm[0] <= fy <= self.area_y_mm[1]):
+            parts.append(f"Y={fy:.1f} not in [{self.area_y_mm[0]:.1f}, {self.area_y_mm[1]:.1f}]")
+        if not (self.min_z_mm <= fz <= self.max_z_mm):
+            parts.append(f"Z={fz:.1f} not in [{self.min_z_mm:.1f}, {self.max_z_mm:.1f}]")
+        return ", ".join(parts)
+
     def to_dict(self) -> dict:
         return {
             "area_x_mm": list(self.area_x_mm),

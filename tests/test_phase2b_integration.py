@@ -506,5 +506,78 @@ def test_6dof_place_pose_contract_and_retreat_pull_out():
     assert "place_on_pull_out" in l3
 
 
+def test_motion_failure_diagnostics_logging():
+    """작업 영역 이탈, IK 관절한계/해없음, SHORT_STOP 실패 시 원인 진단 정보가 메시지에 포함되어야 한다."""
+    from types import SimpleNamespace
+
+    from cobot2_control.m0609_arm import ArmError, M0609Arm
+    from cobot2_control.primitives import ArmStep, ReachPose, TargetPose
+    from cobot2_control.task_types import TaskExecutionError, WorkspaceBounds
+
+    # 1) WorkspaceBounds 위반 축/범위 표기
+    wb = WorkspaceBounds(area_x_mm=(200.0, 650.0), area_y_mm=(-350.0, 350.0), min_z_mm=95.0, max_z_mm=700.0)
+    assert wb.describe_violation(400.0, 0.0, 300.0) == ""
+    viol = wb.describe_violation(150.0, 410.0, 50.0)
+    assert "X=150.0" in viol and "Y=410.0" in viol and "Z=50.0" in viol, viol
+
+    # 2) M0609Arm.solve_ik_deg: DRCF 실패 / J3 한계 / 타 관절 한계 상세 분리
+    arm_inst = M0609Arm.__new__(M0609Arm)
+    arm_inst._clients = {"ikin": SimpleNamespace(wait_for_service=lambda timeout_sec=0.5: True)}
+    arm_inst._ik_j3_limit_deg = 138.0
+    arm_inst._ik_other_joint_limit_deg = 358.0
+    arm_inst._ik_joint_weights = (1.0, 1.0, 1.2, 2.0, 1.5, 2.0)
+
+    def _fake_call(name, timeout=1.0, pos=None, sol_space=0, ref=0):
+        assert name == "ikin"
+        if sol_space == 0:
+            return SimpleNamespace(success=True, conv_posj=[0.0, 0.0, 150.2, 0.0, 45.0, 0.0])
+        if sol_space == 1:
+            return SimpleNamespace(success=True, conv_posj=[0.0, 0.0, 90.0, 0.0, 45.0, 361.5])
+        return SimpleNamespace(success=False, conv_posj=[0.0] * 6)
+
+    arm_inst._call_service = _fake_call
+    j_sol, reason = arm_inst.solve_ik_deg([600.0, 300.0, 200.0, 0.0, 180.0, 0.0], sol_space_candidates=(0, 1, 2, 3))
+    assert j_sol is None
+    assert "r_xy=671mm" in reason, reason
+    assert "drcf_ikin_false=[2, 3]" in reason, reason
+    assert "ss0:J3=150.2°(>138°)" in reason, reason
+    assert "ss1:J6=361.5°(>358°)" in reason, reason
+
+    # 3) TaskExecutor OUT_OF_WORKSPACE + SHORT_STOP 상세 진단
+    zc = load_zone_config(Path("src/cobot2_control/config/zones.yaml"))
+    c = resolve_constraints(zone_config=zc)
+    fake_arm = _FakeArmBackend()
+    fake_arm.pose = [350.0, 0.0, 300.0, 0.0, 180.0, 0.0]
+    ex = TaskExecutor(fake_arm, _FakeGripperBackend(), zone_config=zc)
+
+    with pytest.raises(TaskExecutionError) as exc_ws:
+        ex.execute_arm_step(
+            ArmStep(
+                generator=TargetPose([-950.0, 0.0, 300.0, 0.0, 180.0, 0.0]),
+                termination=ReachPose(),
+                constraints=c,
+                label="test_oob",
+            )
+        )
+    assert exc_ws.value.error_code == "OUT_OF_WORKSPACE"
+    assert "X=-950.0 not in" in str(exc_ws.value), str(exc_ws.value)
+
+    # SHORT_STOP: 명령 후 이동하지 않게 고정하고 solve_ik_deg 실패 사유가 메시지에 실리는지 검증
+    fake_arm.send_move_line = lambda *a, **kw: None
+    fake_arm.is_motion_busy = lambda: False
+    fake_arm.solve_ik_deg = lambda *a, **kw: (None, reason)
+    with pytest.raises(ArmError) as exc_ss:
+        ex.execute_arm_step(
+            ArmStep(
+                generator=TargetPose([550.0, 200.0, 250.0, 0.0, 180.0, 0.0]),
+                termination=ReachPose(),
+                constraints=c,
+                label="test_short_stop",
+            )
+        )
+    msg_ss = str(exc_ss.value)
+    assert "state=1/STANDBY" in msg_ss and "bounds=ok" in msg_ss and "j3_limit=" in msg_ss, msg_ss
+
+
 if __name__ == "__main__":
     raise SystemExit(pytest.main([__file__, "-v"]))

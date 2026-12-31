@@ -158,3 +158,23 @@ flowchart TD
   - Gazebo 실물리(`fruits`, `headless:=true`): `pick_pull_out`(`[+13.2, +51.2, +107.8] mm`) ↔ `place_at_transport`(`is_topdown=False`, `ry=153.87°`) ↔ `place_at_pull_out`(`[+13.2, +51.2, +107.8] mm`) → **`SUCCEEDED`**.
 - **별도 관찰(미수정)**: 회귀 실행 중 `tests/test_canonical_closed_loop.py::test_exp01_before_zslice_vs_after_urdf_mesh_scenarios_b_and_c` 1건(`cobot2_perception`, 미수정 패키지)에서 `center_error_xy_mm=21.89 mm < 6.0 mm` 실패 확인(별도 점검 필요).
 
+---
+
+## I-10 — View-Frame 6-DoF 앵커/깊이/점수 정석화 및 이동 실패 원인 상세 로깅
+- **문제 정의**: `local_antipodal_6dof`(`camera_cone`)에서 측면에서 본 서 있는 병의 파지점이 상단 뚜껑(`W≈20~26 mm`, 얕은 삽입 깊이 `17~22 mm`)으로 편향되고, 사선 시점 바나나도 수직 방향(`tilt=20°`)으로 끌려 올라가는 현상. 동시에 `OUT_OF_WORKSPACE`/`ikin_failed`/`SHORT_STOP` 실패 시 위반 축·관절 한계 여부를 확인할 수 없음.
+- **발견 근거**:
+  - `runs/motion_diag_logging/sample_outputs.json`: `include_topdown_bonus=False`에서도 상단 뚜껑(`Z=236.0 mm, W=25.8 mm, grip_dist=22.4 mm`)이 1등.
+  - `runs/phase2_6dof_viewframe_verify/before.json`: 월드 XY 투영 앵커 + `z_ref` 상면 고정 분기 + `w_compact` 좁은 폭 우대 + `upright` 수직 40% 가중이 4-DoF 편향을 유발.
+- **변경 내용**:
+  - `grasp_6dof_selector.py`: `camera_cone`/`hybrid` 전용 `_extract_view_frame_anchors()`(시선 수직 평면 적응형 격자 2~8 mm + `binary_closing` + `binary_fill_holes` + EDT → 3D 표면점 역투영), 상면 고정 분기 제거 및 직교 단면 폭 기반 가림 보정 삽입 깊이(`default_grip_depth_m=0.032 m`), `camera_cone` `cos(cam_angle)` 단독 정렬, `w_compact` `18~52 mm` 평탄 구간, 3D 클릭 친화도(`click_xyz_m`). (`world_z_cone`은 Mode A 대조군 유지.)
+  - `grasp_geometry.py`: `click_xyz_m` 전달(`local_antipodal` 4-DoF 비회귀 유지).
+  - `task_types.py`, `m0609_arm.py`, `planners.py`, `executor.py`, `task_executor_node.py`, `grasp_estimator_node.py`: 위반 축·범위(`describe_violation`), `solve_ik_deg` 해공간별 탈락 사유(`r_xy`, `r_3d`, `drcf_ikin_false`, `j3_limit`, `joint_limit`), `SHORT_STOP` 상태/IK 진단, `[6DoF:<mode>]` 점수 비교 로깅 추가.
+- **검증 및 레포트용 개별 시각화 산출물**:
+  - 정량: `runs/phase2_6dof_viewframe_verify/before.json` → `after.json` (병 측면 `Z=228→178 mm, W=26→60 mm, d=17→25 mm`; 바나나 사선 `tilt=20→61°, cam=44→22°, d=10→19 mm`; 블록 상방 `Z=133→113 mm, W=49→50 mm, d=12→28 mm, tilt=18→4°`).
+  - 개별 PNG(추후 레포트 삽입용):
+    - `runs/phase2_6dof_viewframe_verify/01_bottle_side_view_before_after.png`
+    - `runs/phase2_6dof_viewframe_verify/02_banana_diag_on_box_before_after.png`
+    - `runs/phase2_6dof_viewframe_verify/03_block_topdown_view_before_after.png`
+  - 테스트: `test_phase2_6dof.py` + `test_phase2b_integration.py` **`16 passed`**.
+- **잔여 과제**: `estimate_local_support_z_m()` AABB → 실루엣 링/평면 피팅 전환, 단일 시점 후면 가림 보정의 비대칭 물체 실기 검증.
+
