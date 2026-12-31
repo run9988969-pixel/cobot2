@@ -267,6 +267,71 @@ def test_missed_reopen_bounded_and_unreachable_pose_aborts_before_motion():
     assert empty_grip.sent[-1][1] == pytest.approx(MAX_WIDTH_MM, abs=0.5)
 
 
+@pytest.mark.parametrize("answer, ok", [("right", True), ("wrong", False), ("refused", False), ("silent", True)])
+def test_reachable_does_not_trust_ikin_alone(answer, ok):
+    """DRCF는 닿지 않는 포즈에도 success=True와 엉뚱한 관절값을 준다 (실기 Z=423.84 mm에서 J3=699도)."""
+    from types import SimpleNamespace
+    from cobot2_control.m0609_arm import ArmError, M0609Arm, ServiceRejected
+
+    goal = [532.25, -97.77, 423.84, 90.01, 180.0, 75.01]
+
+    def call(key, timeout=3.0, **values):
+        if answer == "refused":
+            raise ServiceRejected("ikin")
+        if answer == "silent":                           # 응답이 없으면 전처럼 막지 않는다
+            raise ArmError("timeout")
+        if key == "ikin":
+            return SimpleNamespace(conv_posj=[-11.1, -309.1, 699.4, 0.4, -210.3, -26.1])
+        return SimpleNamespace(conv_posx=goal if answer == "right" else [496.1, -91.2, 381.3, 78.5, -179.9, 63.5])
+
+    arm = M0609Arm.__new__(M0609Arm)
+    arm._clients = {"ikin": SimpleNamespace(wait_for_service=lambda timeout_sec: True)}
+    arm._call_service = call
+    assert arm.check_pose_reachable(goal)[0] is ok
+
+
+class _ReachArm(_RecordingArm):
+    """그리퍼를 수직으로 내린 M0609가 닿는 범위를 아는 팔. 닿지 않는 곳으로 보내면 실제 제어기처럼 거절합니다."""
+
+    def __init__(self, pose):
+        super().__init__()
+        self.pose, self.sent = list(pose), []
+
+    def check_pose_reachable(self, pose, *, ref=0, **kwargs):
+        wrist_z = pose[2] + 121.0 + 212.6 - 135.0
+        return float(np.linalg.norm([pose[0], pose[1], wrist_z])) < 411.0 + 368.0, "reach"
+
+    def send_move_line(self, target, *args, **kwargs):
+        assert self.check_pose_reachable(target)[0], f"NOT REACHABLE {target[:3]}"
+        self.sent.append([float(v) for v in target[:6]])
+        return super().send_move_line(target, *args, **kwargs)
+
+
+@pytest.mark.parametrize("spot, lowered", [([532.25, -97.77, 54.3], True), ([400.0, 0.0, 54.3], False)])
+def test_transit_goes_only_as_high_as_the_arm_reaches(spot, lowered):
+    """대기 자세(Z=424 mm) 높이로는 닿지 않는 물체 위로는 낮춰서 가고, 닿으면 전처럼 그 높이로 감 (실기 DRCF 1206)."""
+    from cobot2_control.robot_tasks import load_zone_config
+    from pathlib import Path
+
+    events = []
+    arm = _ReachArm([367.0, 0.0, 423.84, 0.0, 180.0, 0.0])
+    ex = TaskExecutor(
+        arm,
+        _RecordingGripper(initial_width_mm=20.0, obj_mm=40.0),
+        zone_config=load_zone_config(Path("src/cobot2_control/config/zones_real.yaml")),
+        event_callback=lambda e: events.append(e.event),
+    )
+    target = GraspTarget(name="box", base_mm=spot, width_mm=40.0, height_mm=50.0)
+    res = ex.run(TaskCommand(task_id="reach", action="PICK_HOLD", target=target))
+    assert res.status == TaskStatus.SUCCEEDED, res.message
+    over = next(p for p in arm.sent if np.allclose(p[:2], spot[:2]))
+    assert ("lower_transit" in events) is lowered
+    assert (over[2] < 400.0) is lowered
+    assert over[2] >= spot[2] + 100.0                    # 물체 위 안전 높이는 지킨다
+    if lowered:
+        assert arm.check_pose_reachable([*over[:2], over[2] + 20.0])[0]      # 팔을 끝까지 뻗지 않는다
+
+
 def test_seg_overlay_publisher_renders_mask_when_subscribed():
     """단발 SegmentAtPixel 마스크 응답이 구독자 존재 시 /seg/overlay에 녹색 오버레이로 발행됨."""
     from cobot2_perception.grasp_estimator_node import GraspEstimatorNode

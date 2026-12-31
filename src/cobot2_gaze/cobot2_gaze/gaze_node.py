@@ -160,11 +160,12 @@ class GazeNode(Node):
         if look is not None:
             self.look_at(look, now)
 
-    def look_at(self, look, now):
-        """본 곳을 사진에서 찾기 시작한다. 시작하지 못하면 이유가 hint에 있고 False"""
+    def look_at(self, look, now, stay=False):
+        """본 곳을 사진에서 찾기 시작한다. 시작하지 못하면 이유가 hint에 있고 False. stay: 테이블 물건을 확정하면 돌아오지 않는다"""
         eye, way, sample = look
         if self.robot is not None:
             self.flow = LookFlow(self.robot, lambda photo, before, whole: self.asked(photo, eye, way, sample, before, whole), now)
+            self.flow.stay = stay
             self.flow.send("go", now, cmd="look", eye=eye, way=way)
             return True
         try:
@@ -260,7 +261,7 @@ class GazeNode(Node):
             v.want = now, look
             self.go("back", now)
         else:
-            self.look_at(look, now)
+            self.look_at(look, now, stay=True)          # 말로 시켰으면 이어서 집을 수 있게 그 자리에서 기다린다
 
     def hear_place(self, m, now):
         """들고 있는 물건을 내려놓을 곳 묻기: 말하기 시작한 때 보던 테이블 위의 점. 로봇은 움직이지 않는다."""
@@ -296,7 +297,7 @@ class GazeNode(Node):
         (want, v.want), (homing, v.homing) = (v.want, None), (v.homing, False)
         good = self.robot.state == "back" and not f.refused
         if want is not None and f.answered is None and good and now - want[0] < AGAIN_S:
-            self.look_at(want[1], now)
+            self.look_at(want[1], now, stay=True)
         elif homing:
             v.finished("home" if good else "refused")
         elif f.answered is not None and f.sent:
@@ -322,6 +323,8 @@ class GazeNode(Node):
             self.hint = now + 6, f.refused
         if f.answered is not None:
             self.confirmed(f.answered, now, f.sent)
+            if self.robot.left is not None:
+                self.hint = now, "로봇이 이 자리에서 다음 말을 기다립니다. 돌려보내려면 '대기 자세로'라고 말하세요"
         if self.voice is not None:
             self.tell_voice(f, now)
 

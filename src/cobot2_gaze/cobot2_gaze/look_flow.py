@@ -18,6 +18,7 @@ class LookFlow:
         self.phase, self.note, self.over, self.refused = "go", "", False, ""
         self.question, self.answered, self.whole, self.sent = None, None, None, True
         self.last = {}
+        self.stay = False                                       # 확정한 뒤 돌아오지 않고, 다음 명령(집기)을 그 자리에서 기다린다
 
     def send(self, phase, now, **c):
         self.phase, self.last, self.t0 = phase, c, now
@@ -102,6 +103,10 @@ class LookFlow:
             self.send("go", now, **c)
         elif q.over:
             self.answered = q if q.answer is not None else None
+            if self.stay and self.answered is not None and q.surface == "table":
+                self.robot.leave()
+                self.over = True
+                return
             self.send("back", now, cmd="back")
 
     def banner(self):

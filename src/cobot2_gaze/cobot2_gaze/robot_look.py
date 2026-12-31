@@ -38,6 +38,7 @@ class RobotLook:
         self.plan, self.mover, self.camera, self.store, self.log = plan, mover, camera, store, log
         self.status = dict(state="ready")
         self.view, self.photo, self.moved = None, None, False      # view: 지금 서 있는 쪽, moved: 이번 일에서 움직였는지
+        self.left = None                                # 본 자리에 서 있기로 한 관절 각도. 그 뒤 다른 노드가 옮겼는지 안다
         self._stop, self._thread, self._beat = threading.Event(), None, 0.0
 
     @property
@@ -70,6 +71,10 @@ class RobotLook:
         self._thread = threading.Thread(target=self._run, args=(cmd, more), daemon=True)
         self._thread.start()
         return True
+
+    def leave(self):
+        """본 자리에 그대로 두고 끝낸다. 이제 작업 실행기의 다른 일(집기)이 로봇을 옮길 수 있다."""
+        self.left = self.mover.joints()
 
     def stop(self):
         self._stop.set()
@@ -158,6 +163,9 @@ class RobotLook:
 
     def _travel(self, goal, force, view=None):
         here = self._here()
+        if self.left is not None and not near(here, self.left, 1.0):
+            self.view = self.photo = None               # 그새 집기가 로봇을 옮겼다: 아는 자세인지부터 다시 본다
+        self.left = None
         self._go(self.plan.legs(here, goal, force, shifted=self.view is not None), here, view)
 
     def _arrived(self, photo, **d):

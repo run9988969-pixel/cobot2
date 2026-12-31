@@ -235,6 +235,20 @@ def test_flow_refused_and_not_sent_after_a_stop():
     assert f.over and not f.sent
 
 
+def test_flow_waits_over_the_table_for_the_next_spoken_command():
+    for surface, answer, stays in (("table", dict(point=1), True), ("table", None, False), ("wall", dict(point=1), False)):
+        r, f = flow()
+        f.stay, left = True, []
+        r.leave = lambda: left.append(1)
+        r.put("arrived", photo=None, shifted=True)
+        f.step(-1, 1.0)
+        f.question.over, f.question.answer, f.question.surface = True, answer, surface
+        f.step(-1, 2.0)
+        assert f.over is stays and len(left) == stays and (r.sent[-1][0] == "back") is not stays
+        if stays:
+            assert f.sent and f.answered is f.question
+
+
 @pytest.mark.parametrize("odd", [False, True])
 def test_lens_looks_make_a_calibration(tmp_path, odd):
     store, robot, logs = make_data(tmp_path), Robot(), []
@@ -296,18 +310,23 @@ def robot(tmp_path):
             if back._target_pose is None:
                 world["line"] = None
 
+    def tip_pose(ref=0, timeout=3.0):                                    # 관절로 움직인 뒤의 손끝 위치도 맞춘다
+        if world["line"] is None and back._target_pose is None:
+            back.pose[:3] = [float(v) for v in arm.tcp(back.joints)]
+        return list(back.pose)
+
     def send(q, vel=30.0, acc=None, *, mode=0):
         world["moves"].append((list(q), vel))
         real_send(q, vel, acc, mode=mode)
 
     def line(target, vel, *a, **k):
-        way = straight(back.joints, np.subtract(target[:3], back.pose[:3]))
+        way = straight(back.joints, np.subtract(target[:3], tip_pose()[:3]))
         way.start = list(back.pose[:3])
         world["lines"].append((way.move, vel))
         world["line"] = target, way
         real_line(target, vel, *a, **k)
     real_line, back.send_move_line = back.send_move_line, line
-    back.spin_once, back.send_move_joint = spin_once, send
+    back.spin_once, back.send_move_joint, back.get_pose = spin_once, send, tip_pose
     control = create_executor_node(arm_override=back, gripper_override=_FakeGripperBackend(), param_overrides=dict(environment="mock", use_rt_topics=False))
     fake, gaze = Node("fake_robot_camera"), Node("gaze_test")
     tf = fake.create_publisher(TFMessage, "/tf", 50)
@@ -417,6 +436,22 @@ def finish(look, seconds=15.0):
 def toward(point):
     g = np.asarray(point, float) - EYE
     return g / np.linalg.norm(g)
+
+
+def test_robot_left_at_the_look_pose_knows_if_a_pick_moved_it(robot):
+    look, back, _, _, _ = robot
+    for moved, state in ((None, "back"), (list(look.plan.home), "back"), ([100.0, 10, 70, 0, 100, 0], "failed")):
+        back.joints = list(look.plan.wait)
+        time.sleep(0.5)
+        look.send("look", eye=EYE, way=toward((520.0, 60.0, 0.0)))
+        assert finish(look)["state"] == "arrived"
+        look.leave()
+        if moved is not None:                                          # 집기가 로봇을 옮겼다
+            back.joints = moved
+            time.sleep(0.5)
+        look.send("back")
+        assert finish(look)["state"] == state, (moved, look.status)    # 모르는 자세에서는 움직이지 않는다
+        assert look.left is None
 
 
 def test_robot_goes_looks_shifts_and_returns(robot):

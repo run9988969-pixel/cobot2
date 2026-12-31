@@ -110,6 +110,7 @@ class HeldObject:
     width_mm: Optional[float] = None
 
 
+TRANSIT_STEP_MM = 20.0                              # 물체 위로 가는 높이를 낮춰 볼 때의 간격
 HELD_ACTIONS = ("PLACE_HELD", "RETURN_LOOKOUT")     # 물체를 든 채로 시작해도 되는 태스크
 HELD_WIDTH_SLACK_MM = 5.0                           # 들고 있는 동안 폭이 이보다 달라지면 놓쳤거나 손으로 뺀 것
 
@@ -169,6 +170,25 @@ class TaskExecutor:
     def held(self) -> Optional[HeldObject]:
         """들고 있는 물체. 언제 어떻게 잡았는지 모르면 None"""
         return self._held if self._holding_object else None
+
+    @staticmethod
+    def _reachable_over(over: Sequence[float], above_z: float, reachable: Callable[..., Any]) -> List[float]:
+        """물체 위로 갈 때의 자세. 지금 높이(`over`)로는 팔이 닿지 않으면 닿는 가장 높은 높이로 낮춥니다.
+
+        팔을 끝까지 뻗지 않게 한 칸 더 낮은 높이를 쓰고, 이미 확인한 접근 높이(`above_z`)보다 낮추지 않습니다.
+        """
+        pose = [float(v) for v in over]
+        if reachable(pose, ref=0)[0]:
+            return pose
+        higher_ok = False
+        while pose[2] - TRANSIT_STEP_MM > above_z:
+            pose[2] -= TRANSIT_STEP_MM
+            ok = reachable(pose, ref=0)[0]
+            if ok and higher_ok:
+                return pose
+            higher_ok = ok
+        pose[2] = min(float(over[2]), above_z)
+        return pose
 
     def _forget_if_opened(self) -> None:
         """들고 있던 물체를 사람이 그리퍼를 열어 뺐으면 빈손으로 바꿉니다."""
@@ -587,7 +607,7 @@ class TaskExecutor:
         # 0) APPROACH 이동 전 IK 도달 가능성 사전 확인 (0 mm 이동 상태에서 UNREACHABLE_POSE 차단)
         ik_checker = getattr(self.arm, "check_pose_reachable", None)
         if callable(ik_checker):
-            for lbl, pose in (("pick_above", plan["above"]), ("pick_grip", plan["grip"])):
+            for lbl, pose in (("pick_above", plan["above"]), ("pick_grip", plan["grip"]), ("pick_lift", plan["lift"])):
                 ok_ik, ik_reason = ik_checker(pose, ref=0)
                 if not ok_ik:
                     raise TaskExecutionError(
@@ -595,6 +615,15 @@ class TaskExecutor:
                         f"{lbl} 목표 포즈에 도달할 수 없습니다 ({ik_reason}) | "
                         f"xyz={[round(float(v), 1) for v in pose[:3]]}",
                     )
+            travel_z = float(plan["over"][2])
+            plan["over"] = self._reachable_over(plan["over"], float(plan["above"][2]), ik_checker)
+            if plan["over"][2] < travel_z:
+                self._emit_event(
+                    ctx,
+                    TaskPhase.APPROACH,
+                    "lower_transit",
+                    {"from_z_mm": round(travel_z, 1), "to_z_mm": round(plan["over"][2], 1)},
+                )
 
         # 1) 좁은 그리퍼 폭으로 Transit 준비 (넓게 벌린 채 이동 금지 -> 스윕 볼륨 최소화)
         transit_w = float(plan["transit_width_mm"])

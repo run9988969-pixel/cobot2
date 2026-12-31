@@ -160,6 +160,9 @@ def pos_quat_to_doosan_pose(
     return [float(pos_m[0]) * 1000.0, float(pos_m[1]) * 1000.0, float(pos_m[2]) * 1000.0] + zyz
 
 
+IKIN_MATCH_MM, IKIN_MATCH_DEG = 2.0, 1.0      # 역기구학 답을 되짚었을 때 목표와 이만큼은 달라도 된다
+
+
 def pose_gap(a: Sequence[float], b: Sequence[float]) -> Tuple[float, float]:
     """두 6D 포즈의 차이 `(위치 거리 mm, 회전 각도 deg)`를 반환합니다."""
     ra = pose_matrix(a)[:3, :3]
@@ -200,6 +203,10 @@ def check_workspace(
 
 class ArmError(RuntimeError):
     """로봇 서비스 미기동, 상태 이상, 타임아웃, 목표 미도달 등 일반 오류."""
+
+
+class ServiceRejected(ArmError):
+    """로봇 서비스가 응답했지만 `success=False`인 경우"""
 
 
 class ArmCanceled(ArmError):
@@ -323,9 +330,9 @@ class M0609Arm:
                 "브링업 워크스페이스(예: source ~/cobot2_ws/install/setup.bash)를 먼저 source하세요."
             ) from exc
         try:
-            from dsr_msgs2.srv import Ikin
+            from dsr_msgs2.srv import Fkin, Ikin
         except ImportError:
-            Ikin = None
+            Fkin = Ikin = None
 
         self._rclpy = rclpy
         self.node = node
@@ -352,6 +359,7 @@ class M0609Arm:
         }
         if Ikin is not None:
             self._srv_types["ikin"] = (Ikin, "motion/ikin")
+            self._srv_types["fkin"] = (Fkin, "motion/fkin")
         client_kwargs = {}
         if callback_group is not None:
             client_kwargs["callback_group"] = callback_group
@@ -460,7 +468,7 @@ class M0609Arm:
                 raise ArmError(f"로봇 서비스 응답 시간 초과: {client.srv_name}")
         result = future.result()
         if result is None or not result.success:
-            raise ArmError(f"로봇 서비스가 요청을 거절했습니다: {client.srv_name}")
+            raise ServiceRejected(f"로봇 서비스가 요청을 거절했습니다: {client.srv_name}")
         return result
 
     def _record_event(self, event: str) -> None:
@@ -625,7 +633,9 @@ class M0609Arm:
         """`/dsr01/dsr_controller2/motion/ikin`으로 목표 포즈의 IK 도달 가능성을 사전 확인합니다.
 
         서비스/메시지가 없는 환경에서는 동작을 막지 않고 `(True, "ikin_unavailable")`로 반환하며,
-        DRCF가 후보 해공간에서 모두 `success=False`를 반환할 때만 `(False, "ikin_failed")`로 차단합니다.
+        후보 해공간에 맞는 답이 하나도 없을 때만 `(False, "ikin_failed")`로 차단합니다.
+        DRCF는 닿지 않는 포즈에도 `success=True`와 엉뚱한 관절값을 주므로(실기 `2026-12-31`),
+        받은 관절값을 `/motion/fkin`으로 되짚어 목표 포즈와 같은지까지 확인합니다.
         """
         client = self._clients.get("ikin")
         if client is None:
@@ -635,14 +645,14 @@ class M0609Arm:
                 return True, "ikin_unavailable"
             pos = [float(v) for v in pose_mm_deg[:6]]
             for ss in sol_space_candidates:
-                res = self._call_service(
-                    "ikin",
-                    timeout=float(timeout),
-                    pos=pos,
-                    sol_space=int(ss),
-                    ref=int(ref),
-                )
-                if bool(res.success):
+                try:
+                    res = self._call_service("ikin", timeout=float(timeout), pos=pos, sol_space=int(ss), ref=int(ref))
+                    joints = [float(v) for v in res.conv_posj]
+                    back = self._call_service("fkin", timeout=float(timeout), pos=joints, ref=int(ref))
+                except ServiceRejected:
+                    continue
+                off_mm, off_deg = pose_gap(back.conv_posx, pos)
+                if off_mm <= IKIN_MATCH_MM and off_deg <= IKIN_MATCH_DEG:
                     return True, f"reachable(sol_space={int(ss)})"
             return False, f"ikin_failed(sol_spaces={list(sol_space_candidates)})"
         except Exception as exc:

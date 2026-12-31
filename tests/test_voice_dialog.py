@@ -953,8 +953,10 @@ def test_talk_command_goes_out_only_after_yes_and_return(talk):
     t.say("맞아")
     t.wait(lambda: "END" in t.log)
     assert t.log == ["selection", "THIS", "PLACE_AT", "END"]           # 고른 물건이 먼저, 명령이 나중
-    assert np.allclose(t.back.joints, t.gaze.robot.plan.wait, atol=0.5)
+    assert t.gaze.robot.away and t.gaze.flow is None                   # 이어서 집을 수 있게 본 자리에서 기다린다
     t.wait(lambda: SAY["sent"] in t.said)                              # 명령을 보낸 다음에 말한다
+    t.say("대기 자세로")
+    t.wait(lambda: np.allclose(t.back.joints, t.gaze.robot.plan.wait, atol=0.5))
 
 
 @pytest.mark.parametrize("together", [True, False])
