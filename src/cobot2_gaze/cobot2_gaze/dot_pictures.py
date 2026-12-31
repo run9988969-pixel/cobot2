@@ -61,18 +61,24 @@ def _dots(img, at, places):
         cv2.circle(img, at(p), 9, (70, 70, 70), -1, cv2.LINE_AA)
 
 
-def draw_guide(dots, box):
-    """정확도 검사에서 점을 보는 순서"""
+def draw_note(title, lines):
+    """글만 있는 그림"""
+    img = np.full((520, 1100, 3), 255, np.uint8)
+    return _write(img, [(MARGIN, 40, title, 40, RED)] + [(MARGIN, 130 + 48 * i, t, 27, (60, 60, 60)) for i, t in enumerate(lines)])
+
+
+def draw_guide(dots, box, words, now, taking):
+    """정확도 검사에서 점을 보는 순서. now: 지금 볼 점, taking: 기록하는 중"""
     img, at = table_sheet(box)
     _dots(img, at, [d["pos"] for d in dots])
-    text = [(MARGIN, 14, f"정확도 검사: 1번부터 {len(dots)}번 점까지 차례로 보기", 32, (0, 0, 0)),
+    text = [(MARGIN, 14, words, 36, ORANGE if taking else (0, 0, 0)),
             (MARGIN, 60, "1번을 보며 기다리기 → 첫 삑에 2번으로   삑 2번 = 다음 줄 첫 점   삑 3번 = 끝", 24, GREY)]
     for i, d in enumerate(dots):
         x, y = at(d["pos"])
         if i and d["row"] == dots[i - 1]["row"]:
             a = at(dots[i - 1]["pos"])
             cv2.arrowedLine(img, (a[0] + 30, a[1]), (x - 30, y), (255, 0, 200), 3, tipLength=0.12)
-        cv2.circle(img, (x, y), 24, (0, 160, 0), 4)
+        cv2.circle(img, (x, y), 34 if i == now else 24, (ORANGE if taking else RED) if i == now else (0, 160, 0), 9 if i == now else 4, cv2.LINE_AA)
         text.append((x - (18 if i > 8 else 9), y - 66, str(i + 1), 32, (0, 0, 220)))
     return _write(img, text)
 

@@ -116,31 +116,6 @@ def hit(o, g, table_z, table_box, wall_x, wall_box, beside=None):
     return best
 
 
-class LastLook:
-    """The last steady look at the wall and the last chosen object, kept on the picture for a while: whoever looks at the
-    screen to see the result no longer looks at the wall, so the live circle is gone by then."""
-    KEEP = 15.0
-
-    def __init__(self):
-        self.run, self.wall, self.obj = [], None, None      # wall: (t, point), obj: (t, object)
-
-    def add(self, now, kind, point, target):
-        if target is not None:
-            self.obj = (now, dict(target))
-        if kind != "wall":
-            self.run = []
-            return
-        self.run = [r for r in self.run if now - r[0] < 1.0] + [(now, np.asarray(point, float))]
-        P = np.array([p for _, p in self.run])
-        mid = np.median(P, 0)
-        if len(P) >= 8 and now - self.run[0][0] > 0.7 and np.median(np.linalg.norm(P - mid, axis=1)) < 50:
-            self.wall = (now, mid)
-
-    def get(self, now):
-        """(wall look, object) that are over but still worth showing"""
-        return [x if x and 0.5 < now - x[0] < self.KEEP else None for x in (self.wall, self.obj)]
-
-
 def to_objects(msg):
     """SceneState(SI) → 화면과 계산에 쓰는 mm, 도"""
     return [dict(id=o.id, x=1000 * o.position_m.x, y=1000 * o.position_m.y, height=1000 * o.height_m, size=(1000 * o.length_m, 1000 * o.width_m),

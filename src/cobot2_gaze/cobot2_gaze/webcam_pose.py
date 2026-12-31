@@ -6,7 +6,6 @@
 
 from __future__ import annotations
 
-import json
 from pathlib import Path
 
 import cv2
@@ -14,6 +13,7 @@ import numpy as np
 from scipy.optimize import least_squares
 from scipy.spatial.transform import Rotation
 
+from .json_files import save_json
 from .scan_files import upright
 
 EYES = [468, 473]               # 두 눈동자
@@ -100,8 +100,8 @@ def save_where(out, p, body):
         cv2.circle(up, c, 45, (0, 255, 0), 3)
         cv2.drawMarker(up, c, (0, 255, 0), cv2.MARKER_CROSS, 24, 2)
     cv2.imwrite(str(out / "where.png"), up)
-    (out / "where.json").write_text(json.dumps(dict(photo=p.name, found=body is not None, size=list(up.shape[1::-1]), origin=o.tolist(),
-                                                    dx=(a - o).tolist(), dy=(b - o).tolist())))
+    save_json(out / "where.json", dict(photo=p.name, found=body is not None, size=list(up.shape[1::-1]), origin=o.tolist(),
+                                       dx=(a - o).tolist(), dy=(b - o).tolist()))
 
 
 def depth_at(depth, pts):
@@ -222,7 +222,7 @@ def find_webcam_pose(session, snaps, find, guesses=(), pixel=None, log=print) ->
                 eyes_mm=look.tolist() if eyes else None, note="camera frame: x right, y down, z forward (OpenCV). Distortion not modelled.")
     good = bool(np.median(err) < WORST_PX)
     # 나쁜 결과가 가장 새 보정으로 쓰이면 안 된다
-    (out / ("webcam_calib.json" if good else "webcam_calib_unreliable.json")).write_text(json.dumps(info, indent=1))
+    save_json(out / ("webcam_calib.json" if good else "webcam_calib_unreliable.json"), info, indent=1)
     (out / ("webcam_calib_unreliable.json" if good else "webcam_calib.json")).unlink(missing_ok=True)
     log(f"웹캠 위치 {np.round(at).astype(int).tolist()} mm, 얼굴 점 오차 {np.median(err):.1f}px")
     if not good:

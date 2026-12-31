@@ -86,8 +86,8 @@ flowchart LR
 | `GazeRequest.msg` | `/cobot2/gaze_request` | `voice_gateway_node`(`gaze_dialog`) → `gaze_node`(`voice`) | `action`(`LOOK`, `YES`, `NUMBER`, `DIRECTION`, `CANCEL`, `STOP`, `KEEP`, `HOME`, `OPEN`), `heard`(말하기 시작한 시각), `number`, `direction` |
 | `GazeStatus.msg` | `/cobot2/gaze_status` | `gaze_node`(`voice`) → `voice_gateway_node`(`gaze_dialog`) | `stage`(`idle` / `moving` / `masking` / `ask` / `cut` / `stopped` / `keyboard` 등), `number`, `count`, `problem`, `result_id`, `result` |
 | `GazeView.msg` | `/cobot2/gaze_view` | `gaze_node` → `gaze_app` | 앱이 그릴 지금 시선, 보는 물건, 로봇 상태, 안내 글. **보여 주기 전용** (행동은 `/cobot2/gaze_selection`으로만) |
-| `GazeInput.msg` | `/cobot2/gaze_input` | `gaze_app` → `gaze_node` | 앱의 키, 클릭, 로봇 정지. `move_robot`이면 로봇이 움직일 수 있음. 0.2초마다 오는 `ALIVE`가 끊기면 로봇을 멈추고 끝냄 |
-| `sensor_msgs/CompressedImage` | `/cobot2/gaze_picture/compressed` | `gaze_node` → `gaze_app` | 앱에 보여 줄 질문·렌즈 보정 그림 (`frame_id` = 그림 이름) |
+| `GazeInput.msg` | `/cobot2/gaze_input` | `gaze_app` → `gaze_node`, `collect_node` | 앱의 키, 클릭, 로봇 정지. `move_robot`이면 로봇이 움직일 수 있음. 0.2초마다 오는 `ALIVE`가 끊기면 로봇을 멈추고 끝냄 |
+| `sensor_msgs/CompressedImage` | `/cobot2/gaze_picture/compressed` | `gaze_node`, `collect_node` → `gaze_app` | 앱에 보여 줄 질문·렌즈 보정·정확도 검사·학습 안내 그림 (`frame_id` = 그림 이름). 웹캠 사진(얼굴)은 보내지 않음 |
 | `VoiceStatus.msg` | `/cobot2/voice_status` | `voice_gateway_node` → `voice_window`(`cobot2_hmi`) | `state`, `speaking`, `bars[]`, `live_text`. 보는 창이 있을 때만 보냄 |
 | `VoiceSentence.msg` | `/cobot2/voice_sentence` | `voice_gateway_node` → `voice_window`(`cobot2_hmi`) | `id`, `text`, `source`, `status`, `receivers`, `events[]`, `error`. **표시 전용**이며 동작은 `/voice/events`로만 함 |
 | `OrchestratorState.msg` | `/cobot2/orchestrator_state` | `task_orchestrator_node` → HMI/모니터 | `state`(`WATCHING_IDLE` / `PRE_CHECK` / `EXECUTING` / `RETRY` / `NEED_OPERATOR`), `active_task_id`, `active_utterance_id`, `last_action`, `last_error_code`, `retry_count`, `scene_object_count`, `has_gaze_selection`, `executor_busy`, `holding_object` |
@@ -100,9 +100,9 @@ flowchart LR
 - **`gaze_node`의 로봇 이동 (`move_robot:=true`)**: `/cobot2/manual_move`의 `move_joints`(`force_guard=true`)만 요청하고, 정지는 `/cobot2/emergency_stop`과 Goal 취소를 이동이 끝날 때까지 되풀이합니다. 실행기가 `busy`이거나 물건을 잡고 있으면 요청하지 않습니다. 확정 결과는 기다리는 자세로 돌아온 뒤에 발행하고, 사용자가 돌아오는 이동을 멈췄으면 발행하지 않습니다.
 - **시선 대화 (`gaze_dialog:=true` + `voice:=true`, 둘 다 기본 꺼짐)**: 사람의 말은 음성 노드가 해석하고, `gaze_node`에는 키보드와 같은 일을 하는 요청만 보냅니다. 물건에 시킨 명령은 `GazeStatus.result="confirmed"`를 받은 뒤에만 `/voice/events`로 나가므로 항상 `GazeSelection`이 먼저 나옵니다. 취소, 정지, 실패면 명령을 버립니다.
 - **`GazeRequest.STOP`은 비상 정지가 아닙니다**: `gaze_node`가 시킨 카메라 이동만 멈춥니다(`gaze_node`가 `/cobot2/emergency_stop` 호출). `ExecuteTask` 작업에는 영향이 없습니다. `2 s` 넘은 요청은 버리지만 `STOP`은 늦어도 처리합니다. 두 노드를 다른 PC에서 켜면 시계를 맞춰야 합니다.
-- **`GazeRequest.OPEN` ("헬로 로키")**: 시선 화면이 꺼져 있을 때 `calibration_window`가 받아 '실시간 보기'를 켭니다. 로봇을 움직일지는 창이 화면에서 사람에게 묻습니다.
-- **표준 메시지 토픽 `/cobot2/table_view/compressed`** (`sensor_msgs/CompressedImage`, `table_scene_node` → `gaze_node`): 위에서 본 테이블 사진. PNG `bgra8`이며 네 번째 채널은 최신 정도(`0` 본 적 없음, `128` 예전 모습, `255` 지금 모습)입니다. 화면 표시용이라 구독자가 있을 때만 보냅니다.
-- **표준 메시지 토픽 `/cobot2/scan_view/compressed`** (`sensor_msgs/CompressedImage`, `scan_node` → `calibration_window`): 웹캠 위치를 맞추는 동안의 두 카메라 화면. **얼굴이 나오므로 저장하거나 녹화하지 않습니다.**
+- **`GazeRequest.OPEN` ("헬로 로키")**: 시선 화면이 꺼져 있을 때 `gaze_app`이 받아 시선 화면을 켭니다. 로봇을 움직일지는 창이 화면에서 사람에게 묻습니다.
+- **표준 메시지 토픽 `/cobot2/table_view/compressed`** (`sensor_msgs/CompressedImage`, `table_scene_node` → `gaze_app`): 위에서 본 테이블 사진. PNG `bgra8`이며 네 번째 채널은 최신 정도(`0` 본 적 없음, `128` 예전 모습, `255` 지금 모습)입니다. 화면 표시용이라 구독자가 있을 때만 보냅니다.
+- **표준 메시지 토픽 `/cobot2/scan_view/compressed`** (`sensor_msgs/CompressedImage`, `scan_node` → `gaze_app`): 웹캠 위치를 맞추는 동안의 두 카메라 화면. **얼굴이 나오므로 저장하거나 녹화하지 않습니다.**
 - **동시 실행 금지**: 정식 노드와 기존 외부 시선 프로그램(+`gaze_scene_adapter_node`)을 함께 켜면 같은 토픽에 둘이 발행하므로 하나만 켭니다.
 
 - **`SubmitUtterance`와 시선 대화**: `gaze_dialog`가 켜져 있으면 CLI 문장도 시선 대화가 먼저 받습니다. 대화가 받은 문장은 `accepted=true`, `event_count=0`입니다.

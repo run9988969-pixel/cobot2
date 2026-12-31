@@ -8,13 +8,13 @@
 
 from __future__ import annotations
 
-import json
 from pathlib import Path
 import sys
 
 import cv2
 import numpy as np
 
+from .json_files import load_json, save_json
 from .mosaic import gripper_mask
 from .scan_files import load_snaps
 from .scan_plan import USER
@@ -232,13 +232,13 @@ def make_scene(session, snaps, info) -> dict:
     cv2.imwrite(str(out / "scene.png"), canvas.finish())
     info = dict(size=[W, H], P=P.tolist(), covered=float(canvas.have.mean()), photos=len(snaps),
                 box=dict(top_mm=found[0], corners_mm=found[1].tolist(), photo=p.name) if found else None)
-    (out / "scene.json").write_text(json.dumps(info, indent=1, default=float))
+    save_json(out / "scene.json", info, indent=1)
     return info
 
 
 def main():
     folder = Path(sys.argv[1])
-    d = make_scene(folder, load_snaps(folder), json.loads((folder / "mosaic" / "mosaic.json").read_text()))
+    d = make_scene(folder, load_snaps(folder), load_json(folder / "mosaic" / "mosaic.json"))
     print(f"{folder / 'mosaic' / 'scene.png'}: 화면의 {d['covered']:.0%}를 로봇이 봤습니다")
 
 

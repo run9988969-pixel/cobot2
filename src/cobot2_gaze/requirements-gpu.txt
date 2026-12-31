@@ -1,5 +1,9 @@
-# GPU 모델(L2CS-Net, PureGaze, GazeTR, UniGaze)용. requirements.txt를 먼저 설치한 뒤 설치.
+# 시선 모델이 있는 파이썬 환경. 앱은 UniGaze만 쓴다. 나머지 모델은 비교 실험(docs/gaze)에만 썼다.
 # 2026-12-23 GPU 컴퓨터(RTX 4060, CUDA 13.2)에서 동작 확인한 버전.
+mediapipe==1.5.0
+opencv-python==5.1.0.95
+numpy==2.5.5
+pillow==13.0.0
 torch==2.16.0
 torchvision==0.29.2
 timm==1.0.32
@@ -7,6 +11,6 @@ safetensors==0.8.0
 scipy==1.18.1
 huggingface_hub==2.8.0
 face-detection @ git+https://github.com/elliottzheng/face-detection@786fbab7095623c348e251f1f0a8b323721c6a84
-# 아래 두 개는 third_party/에 클론한 뒤 편집 가능 모드로 설치 (docs/환경설정_및_인수인계.md 참고)
+# 아래 두 개는 third_party/에 클론한 뒤 편집 가능 모드로 설치 (docs/gaze/환경설정_및_인수인계.md 참고)
 #   pip install -e third_party/L2CS-Net                  # 커밋 a4d8f7fa
 #   pip install -e third_party/UniGaze/unigaze_easy      # 커밋 9c240fbe

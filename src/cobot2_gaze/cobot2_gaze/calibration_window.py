@@ -1,6 +1,6 @@
-"""캘리브레이션 창: 할 것을 고르고, 시작하고, 멈춘다. 계산도 로봇 이동도 하지 않는다.
+"""앱(`gaze_app`) 안의 캘리브레이션 화면: 할 것을 고르고, 시작하고, 멈춘다. 계산도 로봇 이동도 하지 않는다.
 
-테이블·벽·웹캠 위치는 `scan_node`에 시키고(scan_link), 시선 보정·실시간 보기·학습 자료는 그 프로그램의 창을 켠다.
+테이블·벽·웹캠 위치는 `scan_node`에 시키고(scan_link), 시선 보정·실시간 보기·정확도 검사·학습 자료는 화면 없는 노드를 켠다(그림은 앱이 보여 준다).
 정지 버튼은 비상정지를 대신하지 않는다. 로봇이 움직이는 동안에는 창을 닫을 수 없다.
 """
 
@@ -18,20 +18,18 @@ from ament_index_python.packages import get_package_share_directory
 from cobot2_msgs.action import RunScan
 from PyQt5 import QtCore, QtGui, QtWidgets
 from PyQt5.QtCore import Qt
-import rclpy
-from rclpy.signals import SignalHandlerOptions
 
-from .calibration_words import FACE, HELP, ITEMS, STYLE
-from .data_store import DataStore, GOOD, in_korean, read_json
-from .scan_link import ScanLink
+from .calibration_words import FACE, HELP, ITEMS
+from .data_store import GOOD, in_korean
+from .json_files import read_json
 from .scan_plan import load_scan, ScanPlan
 from .webcam_frames import webcam_problem
 
 CHECK_VALID_S = 600             # 안전 검사는 10분 동안만 믿는다
 GAZE_S = 120
 GOAL = RunScan.Goal
-# 로봇이나 웹캠을 함께 쓸 수 없는 프로그램 {노드: 이름}. gaze_live부터는 이 패키지로 옮기기 전의 프로그램
-OTHERS = dict(gaze_node="시선 화면", gaze_app="아이트래킹 앱", calibration_window="캘리브레이션 창", gaze_live="예전 시선 화면", scan_sweep="예전 스캔", live_table="예전 실시간 테이블")
+# 로봇이나 웹캠을 함께 쓸 수 없는 프로그램 {노드: 이름}. calibration_window부터는 예전 프로그램
+OTHERS = dict(gaze_node="시선 화면", gaze_collect="학습 자료 모으기", gaze_app="아이트래킹 앱", calibration_window="예전 캘리브레이션 창", gaze_live="예전 시선 화면", scan_sweep="예전 스캔", live_table="예전 실시간 테이블")
 LOST_S = 3
 HOME, GAPS = "home", "gaps"
 COLORS = dict(info=("#e8f0fe", "#174ea6"), good=("#e3f5e8", "#17663a"), bad=("#fde7e9", "#9c1c26"), look=("#ffd43b", "#1d2330"))
@@ -203,7 +201,7 @@ class MotionDialog(QtWidgets.QDialog):
 
 
 class Window(QtWidgets.QMainWindow):
-    """kind: 지금 하는 일. check, robot, webcam, cables는 scan_node가, gaze, live, collect는 다른 프로그램이 한다."""
+    """kind: 지금 하는 일. check, robot, webcam, cables는 scan_node가, gaze, live, test, collect는 이 창이 켠 노드가 한다."""
 
     def __init__(self, link, store, python):
         super().__init__()
@@ -502,7 +500,7 @@ class Window(QtWidgets.QMainWindow):
         self.link.send(job, **more)
 
     def run(self, kind, *cmds):
-        """다른 프로그램의 창을 켠다."""
+        """화면 없는 노드를 켠다."""
         self.begin(kind)
         for c in cmds:
             self.write("\n$ " + " ".join(c))
@@ -522,8 +520,9 @@ class Window(QtWidgets.QMainWindow):
                 self.kind = None
                 self.buttons()
 
-    def gaze_cmd(self, *params):
-        out = [self.python, "-m", "cobot2_gaze.gaze_node", "--ros-args"]
+    def node_cmd(self, module, *params):
+        """시선 모델이 있는 파이썬으로 켜는 노드"""
+        out = [self.python, "-m", "cobot2_gaze." + module, "--ros-args"]
         for p in (f"data_dir:='{self.store.root}'", *params):
             out += ["-p", p]
         return out
@@ -549,7 +548,7 @@ class Window(QtWidgets.QMainWindow):
             return
         self.keys = [HOME]
         if not self.link.scan_ready():
-            self.say("스캔 노드(scan_node)가 꺼져 있습니다. 이 창을 launch로 다시 켜세요.", "bad")
+            self.say("스캔 노드(scan_node)가 꺼져 있습니다. 앱을 껐다가 다시 켜세요.", "bad")
         elif self.ask_motion():
             self.say("곧 로봇이 움직입니다. 비상정지를 잡으세요.", "look")
             self.ask("robot", GOAL.HOME)
@@ -566,7 +565,7 @@ class Window(QtWidgets.QMainWindow):
             return
         problem = webcam_problem() if "webcam" in self.keys else ""
         if not problem and not self.link.scan_ready():
-            problem = "스캔 노드(scan_node)가 꺼져 있습니다. 이 창을 launch로 다시 켜세요."
+            problem = "스캔 노드(scan_node)가 꺼져 있습니다. 앱을 껐다가 다시 켜세요."
         if not problem and not self.link.camera_on():
             problem = "로봇 손목 카메라(RealSense) 프로그램이 꺼져 있습니다.\n카메라를 켠 뒤 다시 시작하세요."
         if problem:
@@ -629,15 +628,22 @@ class Window(QtWidgets.QMainWindow):
         if not self.ask_motion(gaze=True):
             self.say("취소했습니다. 로봇은 움직이지 않았습니다.")
             return
-        self.say("시선 보정 창을 여는 중입니다. 할 일은 그 창에 나옵니다.\n비상정지를 손에 드세요.", "look")
+        self.say("시선 보정을 여는 중입니다. 할 일은 화면에 나옵니다.\n비상정지를 손에 드세요.", "look")
         self.before = self.now["gaze"]
-        self.run("gaze", self.gaze_cmd("move_robot:=true", "start:=calibrate"))
+        self.run("gaze", self.node_cmd("gaze_node", "move_robot:=true", "start:=calibrate"))
 
     def collect(self):
         if self.busy() or not self.who_ready() or not self.ready_to_look():
             return
-        self.say("창을 여는 중입니다. 서는 자리와 할 일은 그 창에 나옵니다. 로봇은 움직이지 않습니다.")
-        self.run("collect", [self.python, "-m", "cobot2_gaze.collect", "--data-dir", str(self.store.root)])
+        self.say("학습 자료 모으기를 여는 중입니다. 서는 자리와 할 일은 화면에 나옵니다. 로봇은 움직이지 않습니다.")
+        self.run("collect", self.node_cmd("collect_node"))
+
+    def test(self):
+        """테이블에 그린 점을 차례로 보며 시선이 얼마나 맞는지 잰다."""
+        if self.busy() or not self.who_ready() or not self.ready_to_look():
+            return
+        self.say("정확도 검사를 여는 중입니다. 볼 점은 화면에 나옵니다. 로봇은 움직이지 않습니다.")
+        self.run("test", self.node_cmd("gaze_node", "start:=test"))
 
     def live(self):
         if self.busy() or not self.who_ready() or not self.ready_to_look():
@@ -650,10 +656,10 @@ class Window(QtWidgets.QMainWindow):
             return
         self.live_robot = moves
         self.log.clear()
-        self.say("창을 여는 중입니다. 할 일은 그 창의 맨 위에 나옵니다.\n끝내려면 '정지'를 누르세요." if not moves else
-                 "창을 여는 중입니다. 스페이스 키나 '로키'라는 말에 로봇이 움직입니다.\n비상정지를 손에 들고 로봇 주변을 비우세요. 끝내려면 '정지'를 누르세요.")
+        self.say("시선 화면을 여는 중입니다.\n끝내려면 '정지'를 누르세요." if not moves else
+                 "시선 화면을 여는 중입니다. 스페이스 키나 '로키'라는 말에 로봇이 움직입니다.\n비상정지를 손에 들고 로봇 주변을 비우세요. 끝내려면 '정지'를 누르세요.")
         self.run("live", [sys.executable, "-m", "cobot2_gaze.table_scene_node", "--ros-args", "-p", f"data_dir:='{self.store.root}'"],
-                 self.gaze_cmd(f"move_robot:={str(moves).lower()}", "voice:=true"))
+                 self.node_cmd("gaze_node", f"move_robot:={str(moves).lower()}", "voice:=true"))
 
     def live_by_voice(self):
         """"헬로 로키"라고 했다: '실시간 보기'를 누른 것과 같다. 로봇을 움직일지는 화면에서 고른다."""
@@ -734,7 +740,7 @@ class Window(QtWidgets.QMainWindow):
             self.end_face()
             self.bar.hide()
             self.refresh()
-            self.say("스캔 노드가 꺼졌습니다. 로봇이 아직 움직이면 비상정지를 누르세요!\n이 창을 닫고 launch로 다시 켜세요.", "bad")
+            self.say("스캔 노드가 꺼졌습니다. 로봇이 아직 움직이면 비상정지를 누르세요!\n앱을 껐다가 다시 켜세요.", "bad")
 
     def on_result(self, r):
         """scan_node의 일이 끝났다. r: RunScan.Result 또는 None (받지 않음)"""
@@ -865,6 +871,7 @@ class Window(QtWidgets.QMainWindow):
             return
         self.stop()
         self.cam.stop()
+        self.guard.stop()
         e.accept()
 
 
@@ -873,41 +880,3 @@ def use_own_qt():
     for name in ("QT_QPA_PLATFORM_PLUGIN_PATH", "QT_QPA_FONTDIR"):
         if "cv2" in os.environ.get(name, ""):
             del os.environ[name]
-
-
-def main(args=None):
-    use_own_qt()
-    rclpy.init(args=args, signal_handler_options=SignalHandlerOptions.NO)
-    app = QtWidgets.QApplication(sys.argv[:1])
-    app.setStyleSheet(STYLE)
-    link = ScanLink()
-    try:
-        store = DataStore(link.node.declare_parameter("data_dir", "").value)
-        w = Window(link, store, link.node.declare_parameter("python", "python3").value)
-
-        def leave(*_):
-            """Ctrl+C나 launch의 종료: 하던 일을 멈추고, 끝나면 닫는다."""
-            w.stop()
-            timer = QtCore.QTimer(w, interval=100, timeout=lambda: None if w.busy() else app.quit())
-            timer.start()
-        for s in (signal.SIGINT, signal.SIGTERM, signal.SIGHUP):
-            signal.signal(s, leave)
-        awake = QtCore.QTimer(interval=200, timeout=lambda: None)      # 파이썬이 신호를 처리할 틈
-        awake.start()
-        room = app.primaryScreen().availableGeometry()
-        w.resize(min(760, room.width()), 10)
-        w.show()
-        if room.width() >= 760 + CameraPanel.WIDTH + 40:
-            w.show_cam(True)
-        code = app.exec_()
-        w.cam.stop()
-    except FileNotFoundError as e:
-        raise SystemExit(str(e)) from e
-    finally:
-        link.close()
-        rclpy.try_shutdown()
-    return code
-
-
-if __name__ == "__main__":
-    sys.exit(main())

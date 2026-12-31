@@ -8,16 +8,16 @@ results/eval_<날짜>_<사람>.md와 .json을 쓴다. 예전 프로그램의 gaz
 from __future__ import annotations
 
 import argparse
-import json
 import math
 import time
 
 import cv2
 import numpy as np
 
-from .data_store import DataStore, fits, read_json
+from .data_store import DataStore, fits
 from .dots import find_stickers
 from .gaze_geometry import angle
+from .json_files import read_json, read_lines, save_json
 
 # 목표 (제안이며 팀에서 정한 값이 아니다), 좋은 쪽
 GOALS = dict(table_median_mm=(30, "low"), table_p90_mm=(75, "low"), wall_median_mm=(50, "low"), wall_p90_mm=(70, "low"), first_guess=(0.9, "high"),
@@ -40,17 +40,13 @@ def spread(e):
     return [float(v) for v in np.percentile(m, [2.5, 97.5])]
 
 
-def lines_of(f):
-    return [json.loads(x) for x in f.read_text().splitlines() if x.strip()] if f.exists() else []
-
-
 def on(day, t):
     return time.strftime("%Y%m%d", time.localtime(t)) == day
 
 
 def looks(store, day, user):
     out = []
-    for d in lines_of(store.results / "gaze_confirmed.jsonl"):
+    for d in read_lines(store.results / "gaze_confirmed.jsonl"):
         if not on(day, d["t"]) or not fits(d.get("user"), user) or d.get("cut"):
             continue
         eye, point = np.array(d["eye"], float), np.array(d["point"], float)
@@ -103,7 +99,7 @@ def measure(store, day, user):
         asked = [bool(d[field]) for d in test if d.get(field) is not None]
         if asked:
             add(key, name, sum(asked) / len(asked), len(asked), wilson(sum(asked), len(asked)), "rate")
-    trips = [d for d in lines_of(store.results / "robot_looks.jsonl") if on(day, d["t"]) and d["moved"]]
+    trips = [d for d in read_lines(store.results / "robot_looks.jsonl") if on(day, d["t"]) and d["moved"]]
     meant, stopped = [d for d in trips if not d["by_hand"]], [d for d in trips if d["by_hand"] and d["state"] == "failed"]
     if meant:
         fine = sum(d["state"] != "failed" for d in meant)
@@ -153,7 +149,7 @@ def main():
     store.results.mkdir(exist_ok=True)
     f = store.results / f"eval_{args.day}_{user}.md"
     f.write_text(text)
-    f.with_suffix(".json").write_text(json.dumps(dict(day=args.day, user=user, calibration=calibration, metrics=table), ensure_ascii=False, indent=1, default=float))
+    save_json(f.with_suffix(".json"), dict(day=args.day, user=user, calibration=calibration, metrics=table), indent=1)
     print(text + f"\n저장: {f}")
 
 

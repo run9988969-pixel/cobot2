@@ -53,13 +53,13 @@ def app(qt, robot, monkeypatch):  # noqa: F811
     w = gaze_app.App(link, DataStore(str(world["folder"])), "python3")
     w.resize(1280, 720)
     w.show()
-    params = [Parameter(k, value=v) for k, v in dict(data_dir=str(world["folder"]), move_robot=True, app_screen=True, look_config=str(LOOK)).items()]
+    params = [Parameter(k, value=v) for k, v in dict(data_dir=str(world["folder"]), move_robot=True, look_config=str(LOOK)).items()]
     gaze, ended = gaze_node.GazeNode(Tracker(), parameter_overrides=params), []
     world["executor"].add_node(gaze)
 
     def run():
         try:
-            gaze_node.run_window(gaze)
+            gaze_node.run_screen(gaze)
         except KeyboardInterrupt:
             ended.append("lost")
         ended.append("end")
@@ -201,7 +201,7 @@ def test_background_picture_from_a_scan(tmp_path):
 
 
 def test_launching_the_gaze_node_for_the_app(qt, robot, monkeypatch):  # noqa: F811
-    """'시작'이 켜는 명령: 창을 띄우지 않고 앱으로 보내게 한다. 끝나면 시선 화면이 꺼진다."""
+    """'시작'이 켜는 명령. 끝나면 시선 화면이 꺼진다."""
     _, _, world, _, _ = robot
     monkeypatch.setattr(cw, "get_package_share_directory", lambda _: str(PACKAGE))
     monkeypatch.setattr(cw, "webcam_problem", lambda: "")
@@ -228,7 +228,7 @@ def test_launching_the_gaze_node_for_the_app(qt, robot, monkeypatch):  # noqa: F
         c.gaze_ok = True
         w.begin()
         gaze = " ".join(run[1][0])
-        assert "app_screen:=true" in gaze and "move_robot:=true" in gaze and w.scene.live
+        assert "move_robot:=true" in gaze and w.scene.live
         c.stop()
         end = time.monotonic() + 5
         while c.busy() and time.monotonic() < end:
@@ -236,6 +236,46 @@ def test_launching_the_gaze_node_for_the_app(qt, robot, monkeypatch):  # noqa: F
         assert not c.busy() and not w.scene.live
     finally:
         w.calib.kind = None
+        w.close()
+        qt.removeEventFilter(w)
+        link.close()
+
+
+def test_pictures_without_the_robot(qt, robot, monkeypatch):  # noqa: F811
+    """학습 자료와 정확도 검사의 그림: 로봇 정지 버튼을 감추고, 키를 그대로 보낸다. 첫 그림은 앱이 들을 때까지 기다려 보낸다."""
+    from cobot2_gaze.screen import AppScreen
+    _, _, world, _, _ = robot
+    monkeypatch.setattr(cw, "get_package_share_directory", lambda _: str(PACKAGE))
+    link = gaze_app.AppLink()
+    w = gaze_app.App(link, DataStore(str(world["folder"])), "python3")
+    w.resize(1280, 720)
+    w.show()
+    try:
+        w.calib.kind, w.calib.programs = "collect", [SimpleNamespace(interrupt=lambda: None)]
+        w.started("collect")
+        screen, keys = AppScreen(world["node"]), []
+
+        def wait(what):
+            end = time.monotonic() + 10
+            while not what():
+                assert time.monotonic() < end
+                qt.processEvents()
+                got = screen.key(1)
+                if got != (-1, None):
+                    keys.append(got)
+        screen.open("collect", lambda x, y: keys.append("click"))
+        for name, yes in (("collect", True), ("test", False), ("result", False)):
+            screen.show(name, np.zeros((90, 160, 3), np.uint8))
+            wait(lambda: w.shown == name and w.pages.currentWidget() is w.ask)
+            assert w.halt.isHidden() and w.yes.isHidden() is not yes and not w.no.isHidden()
+        press(w, Qt.Key_Space), press(w, Qt.Key_B), press(w, Qt.Key_Backspace), press(w, Qt.Key_Escape)
+        wait(lambda: len(keys) == 4)
+        assert [k for k, _ in keys] == [32, ord("b"), 8, 27] and not screen.lost
+        w.alive.stop()
+        with pytest.raises(KeyboardInterrupt):                              # 앱이 사라지면 끝난다
+            wait(lambda: False)
+    finally:
+        w.calib.kind, w.calib.programs = None, []
         w.close()
         qt.removeEventFilter(w)
         link.close()

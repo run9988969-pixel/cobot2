@@ -24,8 +24,9 @@ from sensor_msgs.msg import CompressedImage
 
 from .arm_mover import ArmMover, Stopped
 from .beep import beep
-from .data_store import DataStore, read_json
+from .data_store import DataStore
 from .gap_run import GapRun
+from .json_files import read_json
 from .look_plan import Refused
 from .scan_plan import load_scan, ScanPlan
 from .scan_run import Failed, ScanRun

@@ -30,7 +30,7 @@ from rclpy.signals import SignalHandlerOptions
 from std_srvs.srv import SetBool, Trigger
 
 VOICE_NODE = "voice_gateway_node"
-LOGS_OF = (VOICE_NODE, "gaze_node", "scan_node", "calibration_window")
+LOGS_OF = (VOICE_NODE, "gaze_node", "scan_node", "gaze_collect", "gaze_app")
 LOST_S = 3.0                    # 상태가 이만큼 안 오면 음성 노드가 꺼진 것으로 본다
 KEEP = 100                      # 켤 때 보여 줄 지난 기록
 GRAY, GREEN, ORANGE, RED, BLUE = "#8b95b2", "#2fd6a3", "#ffb454", "#ff6b7a", "#5b9dff"

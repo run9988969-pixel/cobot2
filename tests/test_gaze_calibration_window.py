@@ -16,6 +16,7 @@ os.environ["QT_QPA_PLATFORM"] = "offscreen"
 QtWidgets = pytest.importorskip("PyQt5.QtWidgets")
 
 from cobot2_gaze import calibration_window as cw  # noqa: E402
+from cobot2_gaze.scan_link import ScanLink  # noqa: E402
 from test_gaze_robot import robot  # noqa: E402, F401
 from test_gaze_scan import plan, scan  # noqa: E402, F401
 
@@ -53,7 +54,7 @@ def window(app, scan, monkeypatch):  # noqa: F811
                 self.click(*do)
             return int(do is not None)
     monkeypatch.setattr(cw, "WebcamDialog", Where)
-    link = cw.ScanLink()
+    link = ScanLink()
     w = cw.Window(link, node.store, sys.executable)
     w.show()
     texts, real = [], w.say
@@ -180,7 +181,11 @@ def test_people_confirm_and_programs(window, monkeypatch):
     w.stop()
     wait(lambda: not w.busy(), 10)
     w.collect()
-    assert calls[-1][2] == "cobot2_gaze.collect" and w.busy()
+    assert calls[-1][2] == "cobot2_gaze.collect_node" and w.busy() and not w.robot_running()
+    w.stop()
+    wait(lambda: not w.busy(), 10)
+    w.test()
+    assert calls[-1][2] == "cobot2_gaze.gaze_node" and "start:=test" in calls[-1] and not w.robot_running()
     w.stop()
     wait(lambda: not w.busy(), 10)
 

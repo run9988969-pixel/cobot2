@@ -1,4 +1,4 @@
-# 시선 추적에 필요한 스캔 (캘리브레이션 창 → scan_node, /cobot2/run_scan)
+# 시선 추적에 필요한 스캔 (gaze_app → scan_node, /cobot2/run_scan)
 # SCAN, HOME, GAPS는 실제 로봇을 움직인다 (이동은 cobot2_control의 ManualMove로만). 취소하면 로봇을 세우고 그 자리에 둔다.
 # 이 액션을 부른 쪽이 사라져도 로봇을 세운다. 비상정지를 대신하지 않는다.
 uint8 CHECK=0                     # 움직이지 않고 SCAN과 같은 길을 검사한다

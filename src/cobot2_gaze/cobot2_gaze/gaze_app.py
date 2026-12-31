@@ -1,12 +1,11 @@
 """아이트래킹 앱: 작업 공간 그림 위의 시선 화면과, 설정 안의 캘리브레이션 창.
 
-그리고 키를 전할 뿐이다. 시선 계산과 질문은 `gaze_node`, 스캔은 `scan_node`가 하고 로봇은 작업 실행기만 움직인다.
+그리고 키를 전할 뿐이다. 시선 계산과 질문은 `gaze_node`, 학습 자료는 `collect_node`, 스캔은 `scan_node`가 하고 로봇은 작업 실행기만 움직인다.
 "로봇 정지"는 비상정지를 대신하지 않는다. 앱이 사라지면 두 노드가 스스로 로봇을 멈춘다.
 """
 
 from __future__ import annotations
 
-import json
 import signal
 import sys
 import time
@@ -22,8 +21,9 @@ from rclpy.signals import SignalHandlerOptions
 from .app_link import AppLink
 from .calibration_window import use_own_qt, when, Window
 from .calibration_words import ITEMS, STYLE
-from .data_store import DataStore, in_korean, read_json
+from .data_store import DataStore, in_korean
 from .gaze_geometry import to_objects
+from .json_files import read_json, save_json
 from .scene_view import CARD, CYAN, EDGE, H, INK, Picture, Scene, SOFT, W
 
 NAME = "아이트래킹"
@@ -31,7 +31,11 @@ TABLE_BOX = (-40, 930, -320, 330)       # workspace.json이 없을 때의 테이
 KEYS = {Qt.Key_Space: 32, Qt.Key_Return: 13, Qt.Key_Enter: 13, Qt.Key_Escape: 27}
 ARROWS = {Qt.Key_Left: "left", Qt.Key_Up: "up", Qt.Key_Right: "right", Qt.Key_Down: "down"}
 ONLY_MOD = {Qt.Key_Shift, Qt.Key_Control, Qt.Key_Alt, Qt.Key_AltGr, Qt.Key_Meta, Qt.Key_Hangul, Qt.Key_CapsLock, Qt.Key_NumLock}
-TITLES = dict(question=("여기가 맞나요?", "네, 맞아요  (스페이스)", "아니요  (Esc)"), lens=("시선 보정", "계속  (스페이스)", "그만하기  (Esc)"))
+# 노드가 보낸 그림의 이름: (제목, 스페이스 버튼, Esc 버튼, 로봇을 쓰는지)
+TITLES = dict(question=("여기가 맞나요?", "네, 맞아요  (스페이스)", "아니요  (Esc)", True), lens=("시선 보정", "계속  (스페이스)", "그만하기  (Esc)", True),
+              test=("정확도 검사", "", "그만하기  (Esc)", False), result=("정확도 검사 결과", "", "닫기  (Esc)", False),
+              collect=("학습 자료 모으기", "보고 있어요  (스페이스)", "그만하기  (Esc)", False))
+SHOWN = ("live", "gaze", "test", "collect")     # 앱에 그림을 보내는 일
 DARK = f"""
 QWidget#dark {{ background: #0f131b; }}
 QWidget#dark QLabel#big {{ color: {INK}; font-size: 30px; font-weight: 700; }}
@@ -49,16 +53,13 @@ QMenu::separator {{ height: 1px; background: {EDGE}; margin: 7px 12px; }}
 
 
 class Calibration(Window):
-    """앱 안의 캘리브레이션 창. 시선 노드에게 창을 띄우지 말고 앱으로 보내라고 시키고, 하는 일을 앱에 알린다."""
+    """앱 안의 캘리브레이션 창. 하는 일을 앱에 알린다."""
 
     def __init__(self, link, store, python, app):
         self.app = app
         super().__init__(link, store, python)
         self.setWindowFlags(Qt.Widget)
         self.setStyleSheet(STYLE + "QMainWindow { border-radius: 10px; }")
-
-    def gaze_cmd(self, *params):
-        return super().gaze_cmd("app_screen:=true", *params)
 
     def run(self, kind, *cmds):
         super().run(kind, *cmds)
@@ -129,7 +130,7 @@ class App(QtWidgets.QMainWindow):
         return w
 
     def build_ask(self):
-        """시선 노드가 보낸 그림(질문, 렌즈 보정)과 대답"""
+        """노드가 보낸 그림(질문, 렌즈 보정, 정확도 검사, 학습 자료)과 대답"""
         self.ask = self.dark()
         lay = QtWidgets.QVBoxLayout(self.ask)
         lay.setContentsMargins(30, 22, 30, 26)
@@ -139,7 +140,8 @@ class App(QtWidgets.QMainWindow):
         self.pic.clicked.connect(lambda x, y: self.link.tell(GazeInput.CLICK, picture=self.shown or "", x=x, y=y))
         row = QtWidgets.QHBoxLayout()
         self.yes, self.no = self.button("", "yes", lambda: self.key(32)), self.button("", "b", lambda: self.key(27))
-        for b, wide in ((self.yes, 3), (self.no, 2), (self.button("로봇 정지", "red", self.stop_robot), 2)):
+        self.halt = self.button("로봇 정지", "red", self.stop_robot)
+        for b, wide in ((self.yes, 3), (self.no, 2), (self.halt, 2)):
             row.addWidget(b, wide)
         lay.addWidget(self.title)
         lay.addWidget(self.pic, 1)
@@ -178,7 +180,7 @@ class App(QtWidgets.QMainWindow):
         self.scene.update()
         try:
             self.saved.parent.mkdir(exist_ok=True)
-            self.saved.write_text(json.dumps(dict(scores=self.scene.show_scores)) + "\n")
+            save_json(self.saved, dict(scores=self.scene.show_scores))
         except OSError:
             pass
 
@@ -207,6 +209,7 @@ class App(QtWidgets.QMainWindow):
         for code in self.store.person()["codes"]:
             for glasses, words in ((False, "안경 안 씀"), (True, "안경 씀")):
                 who.addAction(f"{code}, {words}", lambda a=code, b=glasses: self.choose(a, b))
+        m.addAction("정확도 검사 (테이블에 점을 그려 두었을 때)", c.test).setEnabled(idle)
         m.addAction("점수표 끄기" if self.scene.show_scores else "점수표 켜기", self.switch_scores)
         m.addAction("사용 방법 (캘리브레이션)", c.show_help)
         m.addSeparator()
@@ -227,8 +230,8 @@ class App(QtWidgets.QMainWindow):
 
     # ------------------------------------------------------------ 하는 일 ---
     def gaze_on(self):
-        """시선 노드를 켜 둔 동안"""
-        return self.calib.kind in ("live", "gaze")
+        """그림을 보내는 노드를 켜 둔 동안"""
+        return self.calib.kind in SHOWN
 
     def begin(self):
         """검사와 로봇을 쓸지 묻는 것은 캘리브레이션 창의 것이다."""
@@ -239,17 +242,17 @@ class App(QtWidgets.QMainWindow):
             self.open_calibration()
 
     def started(self, kind):
-        if kind in ("live", "gaze"):
+        if kind in SHOWN:
             self.state = self.shown = None
             self.scene.set_live(True)
             self.scene.said = "여는 중입니다. 처음에는 조금 걸립니다"
             self.show_scene()
 
     def ended(self, kind, code):
-        if kind in ("live", "gaze"):
+        if kind in SHOWN:
             self.state = self.shown = None
             self.scene.set_live(False)
-            self.open_calibration() if kind == "gaze" or code != 0 else self.show_scene()
+            self.open_calibration() if kind in ("gaze", "collect") or code != 0 else self.show_scene()
 
     def said(self, text, kind):
         """시선 화면의 아래 칸: 잘못된 것이나 지금 하는 일, 아니면 여기서 다음에 할 일"""
@@ -295,6 +298,8 @@ class App(QtWidgets.QMainWindow):
             self.shown = name
             for w, text in zip((self.title, self.yes, self.no), TITLES[name]):
                 w.setText(text)
+                w.setVisible(bool(text))
+            self.halt.setVisible(TITLES[name][3])
         self.pic.put(data)
         if self.pages.currentWidget() is self.scene:
             self.pages.setCurrentWidget(self.ask)
@@ -339,6 +344,8 @@ class App(QtWidgets.QMainWindow):
             return
         c.stop()
         c.cam.stop()
+        self.alive.stop()
+        c.guard.stop()
         e.accept()
 
 

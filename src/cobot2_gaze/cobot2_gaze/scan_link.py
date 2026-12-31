@@ -26,7 +26,7 @@ class ScanLink(QtCore.QObject):
     camera, face, said = QtCore.pyqtSignal(bytes), QtCore.pyqtSignal(bytes), QtCore.pyqtSignal(str)
     asked_live = QtCore.pyqtSignal()
 
-    def __init__(self, name="calibration_window", **kwargs):
+    def __init__(self, name="gaze_app", **kwargs):
         super().__init__()
         self.node = Node(name, **kwargs)
         self.client = ActionClient(self.node, RunScan, ACTION)

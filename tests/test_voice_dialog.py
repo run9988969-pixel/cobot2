@@ -620,14 +620,14 @@ class Talk:
 
 
 @pytest.fixture
-def talk(robot, monkeypatch):  # noqa: F811
+def talk(robot):  # noqa: F811
     import cv2
     from cobot2_gaze import gaze_node
     from cobot2_msgs.action import SegmentAll
     from rclpy.action import ActionServer
     from rclpy.parameter import Parameter
     from sensor_msgs.msg import CompressedImage
-    from test_gaze_robot import H, LOOK, no_windows, Tracker, W
+    from test_gaze_robot import FakeScreen, H, LOOK, Tracker, W
     _, back, world, _, _ = robot
 
     def segment(handle):
@@ -640,11 +640,11 @@ def talk(robot, monkeypatch):  # noqa: F811
         return SegmentAll.Result(success=True, masks=masks)
     server = ActionServer(world["node"], SegmentAll, "/cobot2/segment_all", segment)
     params = [Parameter(k, value=v) for k, v in dict(data_dir=str(world["folder"]), move_robot=True, voice=True, look_config=str(LOOK)).items()]
-    gaze, node, keys = gaze_node.GazeNode(Tracker(), parameter_overrides=params), gateway(gaze_dialog=True), []
+    keys = []
+    gaze, node = gaze_node.GazeNode(Tracker(), FakeScreen(lambda: keys.pop() if keys else -1), parameter_overrides=params), gateway(gaze_dialog=True)
     for n in (gaze, node):
         world["executor"].add_node(n)
-    no_windows(monkeypatch, lambda _ms: keys.pop() if keys else -1)
-    window = threading.Thread(target=gaze_node.run_window, args=(gaze,), daemon=True)
+    window = threading.Thread(target=gaze_node.run_screen, args=(gaze,), daemon=True)
     window.start()
     t = Talk(world, back, gaze, node)
     t.keys = keys

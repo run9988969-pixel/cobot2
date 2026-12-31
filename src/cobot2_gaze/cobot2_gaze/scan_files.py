@@ -7,7 +7,6 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
-import json
 from pathlib import Path
 import time
 from typing import Optional
@@ -15,6 +14,8 @@ from typing import Optional
 import cv2
 import numpy as np
 from scipy.spatial.transform import Rotation
+
+from .json_files import load_json, save_json
 
 
 @dataclass
@@ -32,7 +33,7 @@ class Snap:
     def webcam(self):
         """(사진, 웹캠 정보) 또는 None"""
         f = self.folder / "webcam.png"
-        return (cv2.imread(str(f)), json.loads((self.folder / "webcam.json").read_text())) if f.exists() else None
+        return (cv2.imread(str(f)), load_json(self.folder / "webcam.json")) if f.exists() else None
 
 
 def new_session(scans, kind="sweep") -> Path:
@@ -49,14 +50,14 @@ def save_snap(session, k, label, photo, webcam=None, joints=None):
     cv2.imwrite(str(d / "depth_aligned.png"), np.clip(np.round(photo.depth), 0, 65535).astype(np.uint16))
     h, w = photo.depth.shape
     info = dict(stamp_ns=int(1e9 * photo.t), size=[w, h], camera_info=dict(width=w, height=h, k=np.ravel(photo.K).tolist()))
-    (d / "frames.json").write_text(json.dumps(dict(color=info, depth_aligned=info, missing=[])))
+    save_json(d / "frames.json", dict(color=info, depth_aligned=info, missing=[]))
     pose = dict(k=k, label=label, still=True, T_base_camera=np.asarray(photo.T).tolist())
     if joints is not None:
         pose["joints_deg"] = [float(v) for v in joints]
-    (d / "pose.json").write_text(json.dumps(pose))
+    save_json(d / "pose.json", pose)
     if webcam is not None:
         cv2.imwrite(str(d / "webcam.png"), webcam[0])
-        (d / "webcam.json").write_text(json.dumps(webcam[1]))
+        save_json(d / "webcam.json", webcam[1])
     return d
 
 
@@ -80,7 +81,7 @@ def load_snaps(session):
     for d in sorted((Path(session) / "snaps").glob("*")):
         if not (d / "pose.json").exists() or not (d / "frames.json").exists():
             continue
-        pose, frames = (json.loads((d / f).read_text()) for f in ("pose.json", "frames.json"))
+        pose, frames = (load_json(d / f) for f in ("pose.json", "frames.json"))
         if frames.get("missing"):
             continue
         if "T_base_camera" in pose:

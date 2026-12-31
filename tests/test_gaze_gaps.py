@@ -252,6 +252,7 @@ def test_window_button_checks_asks_then_fills(gaps, monkeypatch):
     os.environ["QT_QPA_PLATFORM"] = "offscreen"
     QtWidgets = pytest.importorskip("PyQt5.QtWidgets")
     from cobot2_gaze import calibration_window as cw
+    from cobot2_gaze.scan_link import ScanLink
     _, node, back, world, _, _, _ = gaps
     app = QtWidgets.QApplication.instance() or QtWidgets.QApplication(["test"])
     asked, said = [], dict(go=False)
@@ -264,7 +265,7 @@ def test_window_button_checks_asks_then_fills(gaps, monkeypatch):
             return int(said["go"])
     monkeypatch.setattr(cw, "MotionDialog", Motion)
     monkeypatch.setattr(cw, "get_package_share_directory", lambda _: str(SOURCE.parent))
-    link = cw.ScanLink()
+    link = ScanLink()
     w = cw.Window(link, node.store, "python3")
 
     def wait(what, seconds):

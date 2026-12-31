@@ -25,14 +25,39 @@ from cobot2_gaze.wrist_photo import UprightView, WristPhoto
 
 SRC = Path(__file__).resolve().parents[1] / "src/cobot2_gaze/cobot2_gaze"
 PURE = ("accuracy", "arm_model", "beep", "calibration_words", "collect", "daily_report", "dot_pictures", "dots", "face_frame", "mosaic", "scan_files", "scan_plan",
-        "table_learning", "tuning", "webcam_pose", "calibration", "data_store", "gaze_geometry", "gaze_model", "korean_text", "lens_looks", "live_view", "look_flow", "look_plan",
+        "json_files", "table_learning", "tuning", "webcam_pose", "calibration", "data_store", "gaze_geometry", "gaze_model", "korean_text", "lens_looks", "live_view", "look_flow", "look_plan",
         "question", "table_map", "thing_finder", "wrist_photo")
-ONLY = dict(subprocess=("beep", "calibration_window"), ManualMove=("arm_mover",), emergency_stop=("arm_mover",))      # 이 말은 이 파일에만 있어야 한다: 소리 재생, 로봇 이동과 정지
+ONLY = {"import json": ("json_files",), "imshow": (), "namedWindow": (), "waitKey": (), "PyQt5": ("app_link", "calibration_window", "gaze_app", "scan_link", "scene_view")} | dict(subprocess=("beep", "calibration_window"), ManualMove=("arm_mover",), emergency_stop=("arm_mover",))      # 이 말은 이 파일에만 있어야 한다: JSON 파일, 창, 소리 재생, 로봇 이동과 정지
 W, H, F = 640, 480, 400.0
 K = np.array([[F, 0, W / 2], [0, F, H / 2], [0, 0, 1]])
 CAMERA = np.array([[1, 0, 0, 500.0], [0, -1, 0, 0.0], [0, 0, -1, 500.0], [0, 0, 0, 1]])      # 테이블 위 500 mm에서 아래를 본다
 BLOCKS = [(420.0, 60.0, 40.0), (600.0, -50.0, 40.0)]                                         # x, y, 높이. 한 변 60 mm
 EYE = np.array([500.0, -700.0, 450.0])
+
+
+class FakeScreen:
+    """앱 대신 쓰는 화면. press() → 누른 글자의 번호 (-1 = 없음) 또는 방향키 이름"""
+
+    def __init__(self, press=lambda: -1):
+        self.press, self.shown, self.told, self.clicks = press, [], [], {}
+
+    def open(self, name, click=None):
+        self.clicks[name] = click
+
+    def close(self, name):
+        self.clicks.pop(name, None)
+
+    def show(self, name, picture):
+        assert picture.ndim == 3
+        self.shown.append(name)
+
+    def tell(self, **d):
+        self.told.append(d)
+
+    def key(self, ms):
+        time.sleep(0.01)
+        k = self.press()
+        return (0, k) if isinstance(k, str) else (k, None)
 
 
 def scene():
@@ -324,7 +349,7 @@ def live(tmp_path):
     fake.create_timer(0.05, camera)
     fake.create_subscription(GazeSelection, "/cobot2/gaze_selection", lambda m: world["got"].append(m), 10)
     server = ActionServer(fake, SegmentAll, "/cobot2/segment_all", segment)
-    table, gaze = TableSceneNode(parameter_overrides=data), GazeNode(Tracker(), parameter_overrides=data)
+    table, gaze = TableSceneNode(parameter_overrides=data), GazeNode(Tracker(), FakeScreen(), parameter_overrides=data)
     executor = MultiThreadedExecutor(num_threads=4)
     for n in (fake, table, gaze):
         executor.add_node(n)
@@ -346,14 +371,15 @@ def test_live_look_confirm_publish(live):
 
     def watch(n=12):
         for _ in range(n):
-            picture = gaze.step(time.time())
+            gaze.step(time.time())
             time.sleep(0.03)
-        return picture
+        return gaze.screen.told[-1]
 
     until(lambda: gaze.scene is not None and len(gaze.scene.objects) == 2 and gaze.scene.seen_ratio > 0.3)
     o = min(gaze.scene.objects, key=lambda o: o.position_m.x)
     assert abs(o.position_m.x - 0.42) < 0.006 and abs(o.height_m - 0.04) < 0.003 and gaze.scene.header.frame_id == "base_link"
-    assert watch(30).shape[2] == 3 and gaze.view.live
+    told = watch(30)
+    assert told["target"] == o.id and told["spot"][0] == "table" and told["text"][1] == "warn"      # 시선 보정이 없다고 알린다
     assert gaze.dwell.add(time.time(), o.id) == o.id                       # 보고 있는 물체
 
     gaze.ask(time.time())
@@ -390,26 +416,22 @@ def test_live_look_confirm_publish(live):
     assert gaze.question is None and "카메라" in gaze.hint[1]
 
 
-def test_live_window_keys(live, monkeypatch):
+def test_live_keys(live):
     from cobot2_gaze import gaze_node
     gaze, world, _ = live
     until(lambda: gaze.scene is not None and gaze.scene.objects)
-    shown, start = [], time.time()
-    for name in ("namedWindow", "setWindowTitle", "resizeWindow", "setMouseCallback", "destroyWindow"):
-        monkeypatch.setattr(cv2, name, lambda *a: None)
-    monkeypatch.setattr(cv2, "imshow", lambda name, img: shown.append(name))
+    start = time.time()
 
-    def key(_ms):
-        time.sleep(0.02)
+    def key():
         assert time.time() - start < 10
         if gaze.sure:
             return ord("q")
         if gaze.question is None:
             return 32 if len(gaze.looks) > 10 else -1
         return ord("y") if gaze.question.phase == "ask" and time.time() - gaze.question.t0 > 0.8 else -1
-    monkeypatch.setattr(cv2, "waitKeyEx", key)
-    gaze_node.run_window(gaze)
-    assert set(shown) == {"gaze", "question"} and world["images"] == 1
+    gaze.screen.press = key
+    gaze_node.run_screen(gaze)
+    assert set(gaze.screen.shown) == {"question"} and gaze.screen.told and world["images"] == 1
     assert until(lambda: [m for m in world["got"] if m.source == "gaze_confirmed"])
 
 

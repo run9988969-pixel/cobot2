@@ -23,7 +23,7 @@ from cobot2_gaze.lens_looks import LensLooks, POSES
 from cobot2_gaze.look_flow import LookFlow
 from cobot2_gaze.look_plan import Blocked, load_look, LookPlan, Refused, to_side, to_whole
 from cobot2_gaze.wrist_photo import UprightView, WristPhoto
-from test_gaze_package import K, make_data, until
+from test_gaze_package import FakeScreen, K, make_data, until
 
 LOOK = Path(__file__).resolve().parents[1] / "src/cobot2_gaze/config/look.yaml"
 MOUNT = np.linalg.inv(arm.FLANGE_TOOL0) @ np.array([[-1, 0, 0, 31.0], [0, -1, 0, 82.0], [0, 0, 1, 29.0], [0, 0, 0, 1.0]])
@@ -461,13 +461,7 @@ class Tracker:
         pass
 
 
-def no_windows(monkeypatch, key):
-    for name in ("namedWindow", "setWindowTitle", "resizeWindow", "setMouseCallback", "destroyWindow", "destroyAllWindows", "imshow"):
-        monkeypatch.setattr(cv2, name, lambda *a: None)
-    monkeypatch.setattr(cv2, "waitKeyEx", key)
-
-
-def test_window_space_confirm_and_quit(robot, monkeypatch):
+def test_space_confirm_and_quit(robot):
     from cobot2_gaze import gaze_node
     from cobot2_msgs.action import SegmentAll
     from cobot2_msgs.msg import GazeSelection
@@ -486,11 +480,12 @@ def test_window_space_confirm_and_quit(robot, monkeypatch):
     server = ActionServer(world["node"], SegmentAll, "/cobot2/segment_all", segment)
     world["node"].create_subscription(GazeSelection, "/cobot2/gaze_selection", lambda m: got.append((m, list(back.joints))), 10)
     params = [Parameter(k, value=v) for k, v in dict(data_dir=str(world["folder"]), move_robot=True, look_config=str(LOOK)).items()]
-    gaze = gaze_node.GazeNode(Tracker(), parameter_overrides=params)
+    screen = FakeScreen()
+    gaze = gaze_node.GazeNode(Tracker(), screen, parameter_overrides=params)
     world["executor"].add_node(gaze)
     begin, jogged = time.time(), []
 
-    def key(_ms):
+    def key():
         assert time.time() - begin < 40, (gaze.flow and gaze.flow.phase, gaze.hint)
         q = gaze.question
         if gaze.flow is not None and q is None:
@@ -498,14 +493,14 @@ def test_window_space_confirm_and_quit(robot, monkeypatch):
         if q is not None and q.phase == "ask" and time.time() - q.t0 > 0.8:
             if not jogged:
                 jogged.append(1)
-                return 65361 | 0x100000                                # 방향키, NumLock이 켜진 채
-            return 0x100000 | ord("y")
+                return "left"
+            return ord("y")
         if gaze.flow is None and q is None and time.time() - begin > 1.5:
             return ord("q") if gaze.sure else 32
         return -1
-    no_windows(monkeypatch, key)
+    screen.press = key
     try:
-        gaze_node.run_window(gaze)
+        gaze_node.run_screen(gaze)
         assert np.allclose(back.joints, gaze.robot.plan.home, atol=0.1)      # Q: 준비자세로 보내고 닫는다
         assert len(asked) == 2 and any("움직" in t or "보러" in t for t in texts)
         m, q = next(x for x in got if x[0].source == "gaze_confirmed")
@@ -519,21 +514,18 @@ def test_window_space_confirm_and_quit(robot, monkeypatch):
 
 
 CHILD = """
-import sys, time, cv2
+import sys, time
 sys.path.insert(0, sys.argv.pop(1))
-from test_gaze_robot import Tracker
+from test_gaze_robot import FakeScreen, Tracker
 from cobot2_gaze import gaze_node
 real, t0, node = gaze_node.GazeNode, [time.time()], []
-gaze_node.GazeNode = lambda: node.append(real(Tracker())) or node[0]
-for n in ("namedWindow", "setWindowTitle", "resizeWindow", "setMouseCallback", "destroyWindow", "destroyAllWindows", "imshow"):
-    setattr(cv2, n, lambda *a: None)
-def key(ms):
+gaze_node.GazeNode = lambda: node.append(real(Tracker(), FakeScreen(key))) or node[0]
+def key():
     if (node[0].flow is None or node[0].flow.phase == "end") and time.time() - t0[0] > 1:
         t0[0] = time.time()
         print("space", node[0].hint, flush=True)
         return 32
     return -1
-cv2.waitKeyEx = key
 gaze_node.main(sys.argv)
 """
 
