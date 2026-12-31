@@ -116,7 +116,7 @@ class GapRun(ScanRun):
             if self.plan.webcam is None:
                 raise Refused("웹캠 위치를 먼저 보정하세요. 모르면 팔이 웹캠을 피할 수 없습니다")
             self.mover.check_free()
-            self.plan.check_home(self.mover.joints())
+            self.plan.home_legs(self.mover.joints())
             return None
         self.prepare()
         first = self.planner.next()
@@ -196,7 +196,7 @@ class GapRun(ScanRun):
             self.check()
             self.countdown(COUNTDOWN_S, "home")
             self.tell("HOMING")
-            self.move(self.plan.home)
+            self.go_home()
             self.tell("HOMED")
         self.tell("COMPUTING", message="다음에 찍을 자리를 고르는 중")
         self.prepare()

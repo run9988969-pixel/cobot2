@@ -307,6 +307,23 @@ def test_node_stops(scan, how):
         assert end(ask(job=2)[1]).success and np.allclose(back.joints, plan().home, atol=0.1)
 
 
+def test_node_goes_home_from_a_lens_pose(scan):
+    """12-31: 렌즈 자세에서 '시작 자세로'가 관절 186도라며 거절했다. 시선 보정과 같은 길로 돌아온다."""
+    ask, node, back, world = scan[:4]
+    f = next(world["folder"].glob("scans/*/webcam_calib/webcam_calib.json"))
+    d = json.loads(f.read_text())
+    for row, v in zip(d["T_base_webcam"], (422.65, -355.93, 419.97)):
+        row[3] = v
+    f.write_text(json.dumps(d))
+    world["pace"] = 6.0
+    for name in ("left_high", "left_bottom"):
+        back.joints = list(node.look["lens"][name])
+        time.sleep(0.5)
+        r = end(ask(job=2)[1])
+        assert r.success and np.allclose(back.joints, plan().home, atol=0.1), r
+    assert len(world["lines"]) == 1
+
+
 def test_node_refuses_before_moving(scan):
     ask, node, back, world, _, _, _, _, _, _ = scan
     (world["folder"] / "workspace.json").unlink()

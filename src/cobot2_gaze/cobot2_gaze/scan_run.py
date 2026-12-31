@@ -15,6 +15,7 @@ from .arm_mover import Stopped
 from .face_frame import look
 from .look_plan import near, Refused
 from .mosaic import make_mosaic
+from .robot_look import go
 from .scan_files import load_snaps, new_session, save_frame, save_snap, upright
 from .scan_plan import USER
 from .scene_picture import make_scene
@@ -92,10 +93,23 @@ class ScanRun:
     def home(self):
         self.mover.check_free()
         now = self.mover.joints()
-        self.plan.check_home(now)
+        self.plan.home_legs(now)
         if not self.plan.at_home(now):
             self.countdown(RETURN_S, "home")
             self.tell("HOMING")
+            self.go_home()
+
+    def go_home(self):
+        """다른 자세에서 시작 자세로. 시선 보정 자세에서는 LookPlan이 고른 길로 간다."""
+        legs = self.plan.home_legs(self.mover.joints())
+        for q in legs[:-1]:
+            if self.stop():
+                raise Stopped(self.stop())
+            go(self.mover, self.plan.look, q, self.stop)
+        if len(legs) > 1:
+            go(self.mover, self.plan.look, legs[-1], self.stop)
+            self.at = self.plan.home
+        else:
             self.move(self.plan.home)
 
     # ------------------------------------------------------------ 촬영 ---
@@ -116,7 +130,7 @@ class ScanRun:
         self.countdown(COUNTDOWN_S, "home" if away else "scan")
         if away:
             self.tell("HOMING")
-            self.move(self.plan.home)
+            self.go_home()
             self.tell("HOMED")
             self.countdown(RETURN_S, "scan")
         self.at = self.plan.home

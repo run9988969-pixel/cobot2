@@ -16,12 +16,12 @@ import numpy as np
 import pytest
 from scipy.spatial.transform import Rotation
 
-from cobot2_gaze import arm_model as arm
+from cobot2_gaze import arm_model as arm, look_plan
 from cobot2_gaze.calibration import Zero
 from cobot2_gaze.gaze_model import Look
 from cobot2_gaze.lens_looks import LensLooks, POSES
 from cobot2_gaze.look_flow import LookFlow
-from cobot2_gaze.look_plan import Blocked, load_look, LookPlan, Refused, to_side, to_whole
+from cobot2_gaze.look_plan import Blocked, load_look, LookPlan, Refused, straight, Straight, to_side, to_whole
 from cobot2_gaze.wrist_photo import UprightView, WristPhoto
 from test_gaze_package import FakeScreen, K, make_data, until
 
@@ -89,6 +89,34 @@ def test_dangerous_ways_are_refused():
     p.webcam = hand + [0, 0, 50.0]
     with pytest.raises(Refused, match="웹캠"):
         p.legs(p.wait, p.views["아래"])
+
+
+NEAR_WEBCAM = [422.65, -355.93, 419.97]                                # 12-31에 로봇이 못 돌아온 때의 웹캠 위치
+
+
+def test_comes_back_from_the_lens_when_the_straight_joint_way_is_blocked(monkeypatch):
+    """웹캠이 3 cm 가까워지면 '왼쪽 위' 렌즈 자세에서 MoveJ로 바로는 못 온다. MoveL로 물러난 뒤에, 안 되면 다른 렌즈 자세를 거쳐 온다."""
+    p = LookPlan(load_look(LOOK), MOUNT, NEAR_WEBCAM)
+    for name, here in p.lens.items():
+        for goal in (p.wait, p.home):
+            assert np.allclose(p.legs(here, goal)[-1], goal), name
+    here = p.lens["left_high"]
+    with pytest.raises(Refused, match="웹캠"):
+        p.check_arm(here, p.wait)
+    back, end = p.legs(here, p.wait)
+    assert isinstance(back, Straight) and end == p.wait
+    assert np.allclose(arm.tcp(back) - arm.tcp(here), back.move, atol=0.5) and np.allclose(arm.tool0(back)[:3, :3], arm.tool0(here)[:3, :3], atol=1e-3)
+    assert min(p.free(q)["webcam"] for q in [*back.way, *arm.between(back, end, 60)]) >= 60
+    p.clouds = {n: arm.path_points(back.way[7], back.way[8], 2).reshape(-1, 3) for n in p.views}     # 물러날 자리에 물건이 있으면 그쪽으로 가지 않는다
+    with pytest.raises(Refused):
+        p._checked(here, [back, end], p._tree())
+    p.clouds = {}
+    monkeypatch.setattr(look_plan, "BACKS", ())
+    for goal, end in ((p.wait, [p.wait]), (p.home, [p.wait, p.home])):
+        assert np.allclose(p.legs(here, goal), [p.lens["left_bottom"], *end])
+    p.webcam = p.webcam + [0, 100, 0]                                  # 어느 길도 안전하지 않으면 그대로 거절한다
+    with pytest.raises(Refused, match="웹캠"):
+        p.legs(here, p.wait)
 
 
 def test_things_near_the_way():
@@ -254,17 +282,31 @@ def robot(tmp_path):
     from tf2_msgs.msg import TFMessage
 
     rclpy.init()
-    back, p, world = _FakeArmBackend(), plan(), dict(pace=1.0, bent=0.0, tf=True, moves=[])
+    back, p, world = _FakeArmBackend(), plan(), dict(pace=1.0, bent=0.0, tf=True, moves=[], lines=[], line=None)
     back.joints, real_tick, real_send = list(p.wait), back.spin_once, back.send_move_joint
 
     def spin_once(timeout_sec=0.02):                                   # 가짜 팔은 아주 빠르다: 시험에 맞게 늦춘다
         time.sleep(0.02)
         back._speed = 40.0 * world["pace"]
         real_tick(0.02)
+        if world["line"]:                                              # 가짜 팔은 직선 이동 때 관절을 바꾸지 않는다: 여기서 맞춘다
+            goal, way = world["line"]
+            left = np.linalg.norm(np.subtract(goal[:3], back.pose[:3])) / np.linalg.norm(np.subtract(goal[:3], way.start))
+            back.joints = [float(v) for v in way.way[round((1 - left) * (len(way.way) - 1))]]
+            if back._target_pose is None:
+                world["line"] = None
 
     def send(q, vel=30.0, acc=None, *, mode=0):
         world["moves"].append((list(q), vel))
         real_send(q, vel, acc, mode=mode)
+
+    def line(target, vel, *a, **k):
+        way = straight(back.joints, np.subtract(target[:3], back.pose[:3]))
+        way.start = list(back.pose[:3])
+        world["lines"].append((way.move, vel))
+        world["line"] = target, way
+        real_line(target, vel, *a, **k)
+    real_line, back.send_move_line = back.send_move_line, line
     back.spin_once, back.send_move_joint = spin_once, send
     control = create_executor_node(arm_override=back, gripper_override=_FakeGripperBackend(), param_overrides=dict(environment="mock", use_rt_topics=False))
     fake, gaze = Node("fake_robot_camera"), Node("gaze_test")
@@ -339,6 +381,32 @@ def test_robot_passes_the_waiting_pose_on_a_long_way(robot):
     look.send("home")
     assert finish(look)["state"] == "home", look.status
     assert len(world["moves"]) == 6 and np.allclose(world["moves"][0][0], look.plan.wait)
+
+
+def test_robot_backs_away_in_a_line_then_goes_home(robot):
+    """12-31: 마지막 렌즈 자세에서 웹캠에 막혀 홈으로 못 왔다. 실제 작업 실행기로 직선 이동 뒤 관절 이동"""
+    look, back, world, _, _ = robot
+    look.plan.webcam = np.array(NEAR_WEBCAM)
+    back.joints = list(look.plan.lens["left_high"])
+    time.sleep(0.4)
+    look.send("home")
+    assert finish(look)["state"] == "home", look.status
+    assert np.allclose(world["lines"][0][0], [-150, 0, 0], atol=0.5) and world["lines"][0][1] == pytest.approx(50)
+    assert len(world["lines"]) == 1 and np.allclose(back.joints, look.plan.home, atol=0.1)
+
+
+def test_robot_stops_on_the_straight_way(robot):
+    look, back, world, control, _ = robot
+    look.plan.webcam, world["pace"] = np.array(NEAR_WEBCAM), 0.1
+    back.joints = list(look.plan.lens["left_high"])
+    time.sleep(0.4)
+    look.send("back")
+    until(lambda: world["lines"])
+    look.stop()
+    d = finish(look, 8.0)
+    assert d["state"] == "failed" and d["stopped"] and back._target_pose is None and not control._busy, d
+    time.sleep(0.4)
+    assert not world["moves"]
 
 
 def finish(look, seconds=15.0):
