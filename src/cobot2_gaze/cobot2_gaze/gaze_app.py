@@ -6,6 +6,8 @@
 
 from __future__ import annotations
 
+import faulthandler
+import os
 import signal
 import sys
 import time
@@ -21,6 +23,7 @@ from rclpy.signals import SignalHandlerOptions
 from .app_link import AppLink
 from .calibration_window import GAPS, use_own_qt, when, Window
 from .calibration_words import ITEMS, STYLE
+from .camera_views import CameraViews
 from .data_store import DataStore, in_korean
 from .fine_picture import source
 from .gaze_geometry import to_objects
@@ -96,10 +99,14 @@ class App(QtWidgets.QMainWindow):
         self.pages = QtWidgets.QStackedWidget()
         self.voice = VoiceBar(link.voice_dir, lambda: not link.running(("voice_window",)))
         whole = self.dark()
-        lay = QtWidgets.QVBoxLayout(whole)
-        lay.setContentsMargins(0, 0, 0, 0)
-        lay.setSpacing(0)
-        lay.addWidget(self.pages, 1)
+        self.cameras = CameraViews(dict(webcam=self.no_webcam, robot=lambda: "로봇 카메라 영상이 없습니다" if link.camera_on() else "로봇 카메라가 꺼져 있습니다"))
+        lay, row = QtWidgets.QVBoxLayout(whole), QtWidgets.QHBoxLayout()
+        for x in (lay, row):
+            x.setContentsMargins(0, 0, 0, 0)
+            x.setSpacing(0)
+        row.addWidget(self.pages, 1)
+        row.addWidget(self.cameras)
+        lay.addLayout(row, 1)
         lay.addWidget(self.voice)
         self.setCentralWidget(whole)
         self.scene = Scene()
@@ -115,12 +122,16 @@ class App(QtWidgets.QMainWindow):
         s.menu.connect(self.menu)
         s.table.connect(self.switch_scores)
         saved = read_json(self.saved) or {}
-        s.show_scores, self.want_fine = bool(saved.get("scores")), bool(saved.get("fine"))
+        s.show_scores, self.want_fine, self.want_cameras = bool(saved.get("scores")), bool(saved.get("fine")), bool(saved.get("cameras", True))
         self.maker, self.heard, self.at, self.words = None, "", None, ""       # maker: 정밀 맵을 만드는 프로그램, at: 지금 배경의 폴더
         link.view.connect(self.on_view)
         link.scene.connect(self.on_scene)
         link.table.connect(self.on_table)
         link.picture.connect(self.on_picture)
+        link.webcam.connect(lambda data: self.gaze_on() and self.cameras.put("webcam", data))
+        link.camera.connect(lambda data: self.cameras.put("robot", data))
+        self.pages.currentChanged.connect(self.show_cameras)
+        self.show_cameras()
         link.voice.connect(self.on_voice)
         link.sentence.connect(self.voice.on_sentence)
         link.voice_said.connect(self.voice.said)
@@ -193,6 +204,25 @@ class App(QtWidgets.QMainWindow):
             self.calib.tick(keys)
         self.pages.setCurrentWidget(self.calib_page)
 
+    def show_cameras(self, *_):
+        """두 카메라. 캘리브레이션 창에는 따로 있으므로 거기서는 접는다. 안 보일 때는 받지도 않는다."""
+        on = self.want_cameras and self.pages.currentWidget() is not self.calib_page
+        self.cameras.setVisible(on)
+        self.link.watch_webcam(on)
+        self.link.watch_camera(on, "app")
+
+    def switch_cameras(self):
+        self.want_cameras = not self.want_cameras
+        self.save()
+        self.show_cameras()
+
+    def no_webcam(self):
+        return "웹캠을 여는 중입니다" if self.calib is not None and self.gaze_on() else "'시작'을 누르면 보입니다"
+
+    def resizeEvent(self, e):  # noqa: N802  Qt가 부르는 이름
+        super().resizeEvent(e)
+        self.cameras.set_width(min(520, max(300, self.width() * 26 // 100)))
+
     def switch_scores(self):
         self.scene.show_scores = not self.scene.show_scores
         self.scene.update()
@@ -201,7 +231,7 @@ class App(QtWidgets.QMainWindow):
     def save(self):
         try:
             self.saved.parent.mkdir(exist_ok=True)
-            save_json(self.saved, dict(scores=self.scene.show_scores, fine=self.want_fine))
+            save_json(self.saved, dict(scores=self.scene.show_scores, fine=self.want_fine, cameras=self.want_cameras))
         except OSError:
             pass
 
@@ -282,6 +312,7 @@ class App(QtWidgets.QMainWindow):
                 who.addAction(f"{code}, {words}", lambda a=code, b=glasses: self.choose(a, b))
         m.addAction("정확도 검사 (테이블에 점을 그려 두었을 때)", c.test).setEnabled(idle)
         m.addAction("점수표 끄기" if self.scene.show_scores else "점수표 켜기", self.switch_scores)
+        m.addAction("카메라 화면 끄기" if self.want_cameras else "카메라 화면 켜기", self.switch_cameras)
         m.addAction("사용 방법 (캘리브레이션)", c.show_help)
         m.addSeparator()
         m.addAction("앱 끄기", self.close)
@@ -420,6 +451,8 @@ class App(QtWidgets.QMainWindow):
             p.waitForFinished(2000)
         c.stop()
         c.cam.stop()
+        self.link.watch_webcam(False)
+        self.link.watch_camera(False, "app")
         self.alive.stop()
         c.guard.stop()
         e.accept()
@@ -430,9 +463,15 @@ def main(args=None):
     rclpy.init(args=args, signal_handler_options=SignalHandlerOptions.NO)
     app = QtWidgets.QApplication(sys.argv[:1])
     app.setApplicationName(NAME)
-    link, code = AppLink(), 1
+    link, code, crash = AppLink(), 1, None
     try:
         store = DataStore(link.node.declare_parameter("data_dir", "").value)
+        try:
+            store.results.mkdir(exist_ok=True)
+            crash = open(store.results / "gaze_app_crash.txt", "a", encoding="utf-8")     # 갑자기 죽으면 어디였는지 남는다
+            faulthandler.enable(crash)
+        except OSError:
+            pass
         w = App(link, store, link.node.declare_parameter("python", "python3").value)
 
         def leave(*_):
@@ -444,12 +483,20 @@ def main(args=None):
         w.resize(1440, 860)
         w.showMaximized()
         code = app.exec_()
+        link.blockSignals(True)                         # 닫는 동안 ROS 스레드가 사라지는 창을 부르지 않게
+        w.hide()
     except FileNotFoundError as e:
         raise SystemExit(str(e)) from e
     finally:
         link.close()
         rclpy.try_shutdown()
-    return code
+        if crash is not None:
+            faulthandler.disable()
+            crash.close()
+    # 할 일은 모두 끝났다. 파이썬이 남은 Qt 부품을 아무 순서로 치우다 가끔 죽으므로(exit code -11) 여기서 바로 끝낸다
+    sys.stdout.flush()
+    sys.stderr.flush()
+    os._exit(code)
 
 
 if __name__ == "__main__":

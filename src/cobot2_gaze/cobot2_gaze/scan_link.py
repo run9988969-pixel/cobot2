@@ -33,7 +33,7 @@ class ScanLink(QtCore.QObject):
         self.node.create_subscription(CompressedImage, FACE_VIEW, lambda m: self.face.emit(bytes(m.data)), 1)
         self.node.create_subscription(GazeRequest, REQUEST, self._on_request, 10)
         self.topic = self.node.declare_parameter("color_topic", "/camera/color/image_raw/compressed").value
-        self.sub, self.last, self.handle, self.cancelled = None, 0.0, None, False
+        self.watchers, self.sub, self.last, self.handle, self.cancelled = set(), None, 0.0, None, False
         self.executor = SingleThreadedExecutor()
         self.executor.add_node(self.node)
         self.thread = threading.Thread(target=self._spin, daemon=True)
@@ -57,7 +57,10 @@ class ScanLink(QtCore.QObject):
         on = set(self.node.get_node_names())
         return [n for n in names if n in on]
 
-    def watch_camera(self, on):
+    def watch_camera(self, on, who="calibration"):
+        """who: 보는 곳. 한 곳이라도 보고 있으면 받는다."""
+        (self.watchers.add if on else self.watchers.discard)(who)
+        on = bool(self.watchers)
         if on and self.sub is None:
             self.sub = self.node.create_subscription(CompressedImage, self.topic, self._on_camera, qos_profile_sensor_data)
         elif not on and self.sub is not None:

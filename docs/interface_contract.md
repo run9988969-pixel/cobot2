@@ -88,6 +88,7 @@ flowchart LR
 | `GazeView.msg` | `/cobot2/gaze_view` | `gaze_node` → `gaze_app` | 앱이 그릴 지금 시선, 보는 물건, 로봇 상태, 안내 글. **보여 주기 전용** (행동은 `/cobot2/gaze_selection`으로만) |
 | `GazeInput.msg` | `/cobot2/gaze_input` | `gaze_app` → `gaze_node`, `collect_node` | 앱의 키, 클릭, 로봇 정지. `move_robot`이면 로봇이 움직일 수 있음. 0.2초마다 오는 `ALIVE`가 끊기면 로봇을 멈추고 끝냄 |
 | `sensor_msgs/CompressedImage` | `/cobot2/gaze_picture/compressed` | `gaze_node`, `collect_node` → `gaze_app` | 앱에 보여 줄 질문·렌즈 보정·정확도 검사·학습 안내 그림 (`frame_id` = 그림 이름). 웹캠 사진(얼굴)은 보내지 않음 |
+| `sensor_msgs/CompressedImage` | `/cobot2/gaze_webcam/compressed` | `gaze_node` → `gaze_app` | 시선 화살표를 그린 작은 웹캠 그림(480 px, 많아야 초당 10장). **얼굴이 나오므로 받는 앱이 있을 때만 보내고, 저장하거나 녹화하지 않음** |
 | `VoiceStatus.msg` | `/cobot2/voice_status` | `voice_gateway_node` → `voice_window`(`cobot2_hmi`), `gaze_app` | `state`, `speaking`, `bars[]`, `live_text`. 보는 창이 있을 때만 보냄 |
 | `VoiceSentence.msg` | `/cobot2/voice_sentence` | `voice_gateway_node` → `voice_window`(`cobot2_hmi`), `gaze_app` | `id`, `text`, `source`, `status`, `receivers`, `events[]`, `error`. **표시 전용**이며 동작은 `/voice/events`로만 함 |
 | `OrchestratorState.msg` | `/cobot2/orchestrator_state` | `task_orchestrator_node` → HMI/모니터 | `state`(`WATCHING_IDLE` / `PRE_CHECK` / `EXECUTING` / `RETRY` / `NEED_OPERATOR`), `active_task_id`, `active_utterance_id`, `last_action`, `last_error_code`, `retry_count`, `scene_object_count`, `has_gaze_selection`, `executor_busy`, `holding_object` |

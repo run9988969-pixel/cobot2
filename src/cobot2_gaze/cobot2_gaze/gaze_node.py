@@ -29,7 +29,7 @@ from .data_store import DataStore
 from .dot_pictures import draw_note
 from .gaze_geometry import angle, Beside, Dwell, hit, pick, to_objects, vec
 from .lens_looks import LensLooks
-from .live_view import advice, BLUE, BROWN, GREEN, ORANGE
+from .live_view import advice, BLUE, BROWN, GREEN, ORANGE, webcam_picture
 from .look_flow import LookFlow
 from .look_plan import load_look, LookPlan
 from .question import Question
@@ -78,7 +78,7 @@ class GazeNode(Node):
             tracker = WebcamGaze(self.store, m, webcam)
         if scale := number("face_scale", 0.0):          # 실제 눈까지의 거리 / 모델이 본 거리. 0이면 스캔 사진으로 구한 값
             tracker.scale = scale
-        self.tracker = tracker
+        self.tracker, self.frame = tracker, None
         self.beside = None if m.height is None else Beside(m.height, m.picture_box, m.px_mm, m.table_box, m.table_z)
         self.camera = WristCamera(self, self.store.table_setup()["T_tool0_camera"])
         self.segment, self.selection = SegmentClient(self), Selection(self, self.camera)
@@ -123,7 +123,8 @@ class GazeNode(Node):
 
     def read(self, now):
         """웹캠 한 장의 Look. 얼굴이 없으면 None"""
-        return self.tracker.read(now)[1]
+        self.frame, look = self.tracker.read(now)
+        return look
 
     def where(self, eye, way):
         m = self.maps
@@ -357,6 +358,8 @@ class GazeNode(Node):
         way = None if look is None else self.way(look)
         if look is not None and self.voice is not None:
             self.voice.seen(look, way)
+        if self.frame is not None:
+            self.screen.webcam(lambda: webcam_picture(self.frame, self.maps, look and look.eye, way))
         return look, way
 
     def step(self, now):

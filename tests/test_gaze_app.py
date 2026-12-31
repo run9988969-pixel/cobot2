@@ -428,3 +428,42 @@ def test_voice_reaches_the_app_on_every_page(app):
     finally:
         world["executor"].remove_node(voice)
         voice.destroy_node()
+
+
+def test_webcam_and_robot_camera_in_the_app(app):
+    """웹캠(시선 화살표)과 로봇 카메라가 앱에 나오고, 안 볼 때는 얼굴 그림을 보내지 않는다."""
+    w, gaze, wait, world, _, _, _ = app
+    c = w.cameras
+    wait(lambda: all(not v.pic.isNull() for v in c.views.values()))
+    pic = c.views["webcam"].pic
+    assert pic.width() == 480 and pic.height() == 270
+    wait(lambda: len(gaze.looks) > 10)
+    press(w, Qt.Key_Space)                                                  # 질문 화면에서도 보인다
+    wait(lambda: w.pages.currentWidget() is w.ask)
+    assert c.isVisible()
+    w.pages.setCurrentWidget(w.calib_page)                                  # 캘리브레이션 창에는 카메라가 따로 있다
+    assert not c.isVisible() and w.link.sub is None
+    wait(lambda: gaze.screen.face.get_subscription_count() == 0)
+    w.pages.setCurrentWidget(w.scene)
+    assert c.isVisible()
+    w.switch_cameras()
+    assert not c.isVisible() and w.link.webcam_sub is None and w.link.sub is None
+    w.link.watch_camera(True)                                               # 캘리브레이션과 앱이 함께 보면 한쪽이 꺼도 남는다
+    w.link.watch_camera(True, "app")
+    w.link.watch_camera(False)
+    assert w.link.sub is not None
+    w.link.watch_camera(False, "app")
+    assert w.link.sub is None
+    c.last = dict.fromkeys(c.last, time.monotonic() - 5)
+    c.check()
+    assert all(v.pic.isNull() and v.text() for v in c.views.values())       # 오래된 사진은 치운다
+
+
+def test_arrow_points_where_the_user_looks():
+    from cobot2_gaze.live_view import webcam_picture
+    maps = SimpleNamespace(hfov=52.0, T_base_webcam=np.eye(4))
+    frame, eye = np.zeros((720, 1280, 3), np.uint8), np.array([0.0, 0, 700])
+    assert webcam_picture(frame, maps).max() == 0 and webcam_picture(frame, maps).shape == (270, 480, 3)
+    for way, side in (((1.0, 0, 0), 1), ((-1.0, 0, 0), -1)):
+        red = np.argwhere(webcam_picture(frame, maps, eye, np.array(way))[:, :, 2] > 128)
+        assert side * (red[:, 1].mean() - 240) > 20 and abs(red[:, 0].mean() - 135) < 3

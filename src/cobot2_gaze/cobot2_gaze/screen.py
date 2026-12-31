@@ -11,9 +11,12 @@ import time
 from cobot2_msgs.msg import GazeInput, GazeView
 import cv2
 from geometry_msgs.msg import Point, Vector3
+from rclpy.qos import qos_profile_sensor_data
 from sensor_msgs.msg import CompressedImage
 
 VIEW, PICTURE, INPUT = "/cobot2/gaze_view", "/cobot2/gaze_picture/compressed", "/cobot2/gaze_input"
+WEBCAM = "/cobot2/gaze_webcam/compressed"       # 얼굴이 나온다. 받는 앱이 있을 때만 보내고 저장하지 않는다
+WEBCAM_S = 0.1                  # 웹캠 그림은 1초에 10장이면 된다
 ARROWS = ("left", "up", "right", "down")
 OLD_S = 0.5                     # 바쁠 때 눌린 키를 나중에 쓰지 않는다. 로봇이 뒤늦게 움직이지 않게
 LOST_S = 2.0                    # 앱의 소식이 이만큼 끊기면 끝낸다
@@ -31,6 +34,7 @@ class AppScreen:
         self.start, self.heard, self.lost, self.reached = time.monotonic(), None, False, False
         self.view = node.create_publisher(GazeView, VIEW, 5)
         self.picture = node.create_publisher(CompressedImage, PICTURE, 5)
+        self.face, self.face_t = node.create_publisher(CompressedImage, WEBCAM, qos_profile_sensor_data), 0.0
         node.create_subscription(GazeInput, INPUT, self._got, 20)
         node.create_timer(0.2, self._watch)
 
@@ -65,7 +69,7 @@ class AppScreen:
         self.clicks.pop(name, None)
 
     def show(self, name, picture):
-        """그림 한 장. 웹캠 사진은 보내지 않는다(얼굴)."""
+        """그림 한 장. 웹캠 사진은 여기로 보내지 않는다(얼굴). webcam()만 쓴다."""
         end = time.monotonic() + REACH_S
         while not self.reached and time.monotonic() < end:
             self.reached = self.picture.get_subscription_count() > 0
@@ -75,6 +79,17 @@ class AppScreen:
         m.header.stamp, m.header.frame_id = self.node.get_clock().now().to_msg(), name
         m.data = cv2.imencode(".jpg", picture, [cv2.IMWRITE_JPEG_QUALITY, 90])[1].tobytes()
         self.picture.publish(m)
+
+    def webcam(self, draw):
+        """웹캠 그림 한 장. draw(): 그림. 앱이 보고 있을 때만 그려서 보낸다."""
+        now = time.monotonic()
+        if now - self.face_t < WEBCAM_S or not self.face.get_subscription_count():
+            return
+        self.face_t = now
+        m = CompressedImage(format="jpeg")
+        m.header.stamp = self.node.get_clock().now().to_msg()
+        m.data = cv2.imencode(".jpg", draw(), [cv2.IMWRITE_JPEG_QUALITY, 80])[1].tobytes()
+        self.face.publish(m)
 
     def tell(self, *, eye=None, way=None, spot=None, target=None, text=("", "info"), sure=None, asking=False):
         """실시간 화면 한 장. 길이는 mm로 받는다. spot: (종류, 위치), text: (글, 종류), sure: 확정한 위치, asking: 대답을 기다린다"""
