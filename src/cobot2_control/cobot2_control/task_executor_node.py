@@ -415,6 +415,12 @@ class TaskExecutorNode(Node):
 
         if bool(self.get_parameter("auto_move_lookout").value):
             delay_s = max(0.5, float(self.get_parameter("auto_lookout_delay_s").value))
+            # 초기 lookout 이동 및 Gazebo TCP 등록이 끝나기 전에 외부 명령이 진입하는 레이스를 차단합니다.
+            with self._lock:
+                self._busy = True
+                self._active_task_id = "boot_lookout"
+                self._active_phase = "RETREAT"
+                self._cancel_event.clear()
             threading.Thread(target=self._auto_boot_lookout, args=(delay_s,), daemon=True).start()
 
         self.get_logger().info(
@@ -640,26 +646,19 @@ class TaskExecutorNode(Node):
     # ----- Auto Boot Lookout -----
 
     def _auto_boot_lookout(self, delay_s: float) -> None:
-        time.sleep(delay_s)
-        deadline = time.monotonic() + 25.0
-        while time.monotonic() < deadline and rclpy.ok():
-            try:
-                pose = self.arm.get_pose(ref=0, timeout=1.0)
-                if pose is not None and len(pose) == 6:
-                    break
-            except Exception:
-                pass
-            time.sleep(0.5)
-        else:
-            return
-        with self._lock:
-            if self._busy:
-                return
-            self._busy = True
-            self._active_task_id = "boot_lookout"
-            self._active_phase = "RETREAT"
-            self._cancel_event.clear()
         try:
+            time.sleep(delay_s)
+            deadline = time.monotonic() + 25.0
+            while time.monotonic() < deadline and rclpy.ok():
+                try:
+                    pose = self.arm.get_pose(ref=0, timeout=1.0)
+                    if pose is not None and len(pose) == 6:
+                        break
+                except Exception:
+                    pass
+                time.sleep(0.5)
+            else:
+                return
             c = self._build_runtime_constraints()
             self.executor_engine.execute_arm_step(
                 ArmStep(

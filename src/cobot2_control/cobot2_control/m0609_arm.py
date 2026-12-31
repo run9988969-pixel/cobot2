@@ -649,9 +649,14 @@ class M0609Arm:
                 if not bool(res.success):
                     continue
                 cand = [float(v) for v in list(res.conv_posj)[:6]]
+                # DRCF /motion/ikin은 J3 관절 한계(±150°) 및 과도한 접힘(Body 2-4 자가충돌, ~142°+) 해를 반환할 수 있어 필터링합니다.
+                if abs(cand[2]) > 138.0 or any(abs(cand[i]) > 358.0 for i in (0, 1, 3, 4, 5)):
+                    continue
                 if cur_j is None or len(cur_j) < 6:
                     return cand, f"reachable(sol_space={int(ss)})"
-                cost = sum(abs(cand[i] - float(cur_j[i])) for i in range(6))
+                # 손목 비틀림(J4/J6)과 J5 급변을 줄이는 해공간을 우선 선택합니다.
+                weights = (1.0, 1.0, 1.0, 2.5, 1.5, 2.5)
+                cost = sum(weights[i] * abs(cand[i] - float(cur_j[i])) for i in range(6))
                 if cost < best_cost:
                     best_cost = cost
                     best_j = cand

@@ -302,8 +302,9 @@ def _skill_press(executor: TaskExecutor, command: TaskCommand, ctx: _RunContext)
         if is_topdown_press:
             ori = grasp_quat_to_doosan_zyz(quat, cur_pose[3:6], symmetric_jaw=False)
         else:
-            # 비수직 버튼 누르기는 접근축(+Z_tool)만 정렬하면 되므로 현재 손목 자세에서
-            # 최소 회전(Rodrigues)으로 정렬해 불필요한 J4/J6 비틀림·벽면 충돌을 방지합니다.
+            # 비수직 버튼 누르기는 접근축(+Z_tool)만 정렬하면 되므로 현재 TCP 자세(R_cur)에서
+            # 최소 회전(Rodrigues)으로 정렬합니다. R_cur은 이미 Doosan TCP(link_6) 프레임이므로
+            # R_LINK6_TO_RG2 보정이 포함된 grasp_quat_to_doosan_zyz를 거치면 매번 +90°가 누적됩니다.
             R_cur = pose_matrix(cur_pose)[:3, :3]
             z_cur = R_cur[:, 2]
             cross_v = np.cross(z_cur, appr)
@@ -315,11 +316,7 @@ def _skill_press(executor: TaskExecutor, command: TaskCommand, ctx: _RunContext)
                 axis = cross_v / sin_a
                 angle = math.atan2(sin_a, cos_a)
                 R_min = Rotation.from_rotvec(axis * angle).as_matrix() @ R_cur
-            ori = grasp_quat_to_doosan_zyz(
-                Rotation.from_matrix(R_min).as_quat().tolist(),
-                cur_pose[3:6],
-                symmetric_jaw=False,
-            )
+            ori = [float(v) for v in Rotation.from_matrix(R_min).as_euler("ZYZ", degrees=True)]
         z_surface = (
             max(float(spot[2]), float(executor.zone_config.floor_z_mm) + float(command.target.height_mm))
             if is_topdown_press
@@ -378,11 +375,24 @@ def _skill_press(executor: TaskExecutor, command: TaskCommand, ctx: _RunContext)
                 ref_j = executor.arm.get_joints()
             except Exception:
                 ref_j = None
-            ik_j, ik_msg = solve_ik(
-                pre_pose,
-                ref_joints_deg=ref_j,
-                sol_space_candidates=tuple(range(8)),
-            )
+            # J3 한계(±150°)로 default clearance 지점이 접히면 더 앞쪽(버튼에서 65/50 mm) 후보도 탐색합니다.
+            ik_j = None
+            ik_msg = ""
+            chosen_above = above_pose
+            for clr_cand in (clearance, 65.0, 50.0):
+                p_cand = p_surf - float(clr_cand) * appr
+                p_cand[2] = float(np.clip(p_cand[2], bounds.min_z_mm, bounds.max_z_mm))
+                cand_pose = [float(p_cand[0]), float(p_cand[1]), float(p_cand[2])] + ori
+                ik_j, ik_msg = solve_ik(
+                    cand_pose,
+                    ref_joints_deg=ref_j,
+                    sol_space_candidates=tuple(range(8)),
+                )
+                if ik_j is not None:
+                    chosen_above = cand_pose
+                    break
+            pre_pose = chosen_above
+            above_pose = chosen_above
             # DRCF 버전에 따라 /motion/ikin이 활성 TCP 대신 플랜지(Z=0) 기준 해를 반환할 수 있으므로
             # get_pose/fkin 일관성 검증으로 222 mm 오프셋 돌진을 차단합니다.
             if ik_j is not None:
@@ -437,9 +447,10 @@ def _skill_press(executor: TaskExecutor, command: TaskCommand, ctx: _RunContext)
 
     # 3) 저속 접근 누르기 (`ReachPose` OR `ForceExceed(force_spec, touch_force_n)`)
     executor._emit_event(ctx, TaskPhase.DELIVER, "press_down")
+    press_vel = min(float(ctx.constraints.descend_speed_mm_s), 10.0)
     press_out = executor.execute_arm_step(
         ArmStep(
-            generator=TargetPose(press_pose, vel_mm_s=ctx.constraints.descend_speed_mm_s),
+            generator=TargetPose(press_pose, vel_mm_s=press_vel),
             termination=AnyOf(ReachPose(), ForceExceed(force_spec, ctx.constraints.touch_force_n)),
             constraints=c_move,
             label="press_descend",
@@ -451,6 +462,7 @@ def _skill_press(executor: TaskExecutor, command: TaskCommand, ctx: _RunContext)
 
     # 외력 정지(ForceExceed) 직후 감속이 완전히 끝나기 전에 상승 명령을 덮어쓰면
     # 관성 잔여로 버튼 바닥(하드 스톱)을 재충돌하므로, 정지 안정화를 먼저 기다립니다.
+    retreat_vel = min(float(ctx.constraints.travel_speed_mm_s), 25.0)
     if press_out.stop_flags & StopFlags.FORCE_TRIGGER:
         t_settle_end = time.monotonic() + 0.50
         t_min_end = time.monotonic() + 0.18
@@ -458,15 +470,38 @@ def _skill_press(executor: TaskExecutor, command: TaskCommand, ctx: _RunContext)
             executor.arm.spin_once(0.03)
             if time.monotonic() >= t_min_end and not executor.arm.is_motion_busy():
                 break
+        # 감속 관성으로 하드 스톱에 눌려 있는 상태에서는 반대 방향 후퇴 시작 시
+        # 잔여력 해소(100+ -> 0 N) 변화량이 SAFETY_FORCE로 오발동하므로,
+        # 접촉 해제용 짧은 직진 후퇴(8 mm)만 안전 힘 가드를 분리하고 본 후퇴에서는 즉시 복원합니다.
+        try:
+            cur_after = executor.arm.get_pose(ref=0)
+            R_after = pose_matrix(cur_after)[:3, :3]
+            p_rel = np.asarray(cur_after[:3], dtype=np.float64) - 8.0 * R_after[:, 2]
+            release_pose = [float(p_rel[0]), float(p_rel[1]), float(p_rel[2])] + list(cur_after[3:6])
+            c_release = c_move.copy_with(safety_max_force_n=0.0)
+            ctx.step_history.append(
+                executor.execute_arm_step(
+                    ArmStep(
+                        generator=TargetPose(release_pose, vel_mm_s=min(retreat_vel, 12.0)),
+                        termination=ReachPose(),
+                        constraints=c_release,
+                        label="press_release",
+                        timeout_s=2.5,
+                    ),
+                    cancel_event=ctx.cancel_event,
+                    recorder=ctx.recorder,
+                )
+            )
+        except Exception:
+            pass
 
-    # 4) 안전 상승 복귀 (접촉 직후 급반전 충격 방지: 저속 후퇴)
+    # 4) 안전 상승 복귀 (접촉 직후 급반전 충격 방지: 저속 후퇴, SAFETY_FORCE 전면 활성)
     executor._emit_event(ctx, TaskPhase.RETREAT, "press_retreat")
-    retreat_vel = min(float(ctx.constraints.travel_speed_mm_s), 25.0)
     ctx.step_history.append(
         executor.execute_arm_step(
             ArmStep(
                 generator=TargetPose(above_pose, vel_mm_s=retreat_vel),
-                termination=ReachPose(),
+                termination=ReachPose(pos_tol_mm=15.0),
                 constraints=c_move,
                 label="press_retreat",
             ),

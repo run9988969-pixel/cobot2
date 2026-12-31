@@ -58,17 +58,17 @@
         <visual name="top_vis"><pose>0.48 0 0.084 0 0 0</pose><geometry><box><size>0.72 0.98 0.030</size></box></geometry><material><ambient>0.78 0.78 0.77 1.00</ambient><diffuse>0.92 0.92 0.91 1.00</diffuse></material></visual>
       </link>
     </model>
-    <!-- 정면 흰색 테스트 벽면 (X = 0.61 m, 법선 -X) -->
+    <!-- 정면 흰색 테스트 벽면 (X = 0.77 m, 법선 -X; M0609 수평 접근 시 J3 자가충돌 회피 여유 확보) -->
     <model name="front_task_wall">
       <static>true</static>
-      <pose>0.61 0.0 0.38 0 0 0</pose>
+      <pose>0.77 0.0 0.38 0 0 0</pose>
       <link name="wall_link">
         <collision name="col"><geometry><box><size>0.024 0.72 0.56</size></box></geometry></collision>
         <visual name="vis"><geometry><box><size>0.024 0.72 0.56</size></box></geometry><material><ambient>0.78 0.79 0.80 1.00</ambient><diffuse>0.92 0.93 0.94 1.00</diffuse></material></visual>
       </link>
     </model>
-    <include><uri>model://elevator_panel</uri><pose>0.590 -0.02 0.34 0 0 0</pose></include>
-    <include><uri>model://wall_hook</uri><pose>0.598 0.14 0.36 0 0 0</pose></include>
+    <include><uri>model://elevator_panel</uri><pose>0.750 -0.02 0.34 0 0 0</pose></include>
+    <include><uri>model://wall_hook</uri><pose>0.758 0.14 0.36 0 0 0</pose></include>
 
     <model name="slanted_button_panel">
       <static>true</static>
