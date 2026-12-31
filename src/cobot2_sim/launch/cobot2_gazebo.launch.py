@@ -12,7 +12,7 @@ from __future__ import annotations
 import os
 from pathlib import Path
 
-from ament_index_python.packages import get_package_share_directory
+from ament_index_python.packages import get_package_prefix, get_package_share_directory
 from launch import LaunchDescription
 from launch.actions import (
     DeclareLaunchArgument,
@@ -107,6 +107,9 @@ def generate_launch_description() -> LaunchDescription:
         DeclareLaunchArgument("grasp_algorithm", default_value="local_antipodal", description="local_antipodal | local_antipodal_6dof(_world|_hybrid) | pca_2d"),
         DeclareLaunchArgument("grasp_6dof_sampling_mode", default_value="", description="Optional override: camera_cone | world_z_cone | hybrid"),
         DeclareLaunchArgument("grasp_6dof_max_approach_z", default_value="-0.08", description="Max approach_axis.z (-0.08 pick default, 1.0 wall/horizontal)"),
+        DeclareLaunchArgument("grasp_6dof_include_topdown_bonus", default_value="false", description="Include vertical topdown_bonus in camera_cone mode"),
+        DeclareLaunchArgument("gz_joint_damping", default_value="5.0", description="M0609 joint_1..6 viscous damping for Gazebo DART stability (N*m*s/rad)"),
+        DeclareLaunchArgument("gz_joint_friction", default_value="0.1", description="M0609 joint_1..6 Coulomb friction for Gazebo DART stability (N*m)"),
         DeclareLaunchArgument("self_filter_mode", default_value="urdf_mesh", description="urdf_mesh | z_slice"),
         DeclareLaunchArgument("enable_closed_loop_refine", default_value="true", description="Enable 2-step Pre-grasp Look-again"),
         DeclareLaunchArgument("record_bag", default_value="false", description="Record MCAP episode bags"),
@@ -126,9 +129,14 @@ def generate_launch_description() -> LaunchDescription:
     dsr_robot_desc = {"robot_description": ParameterValue(dsr_urdf_cmd, value_type=str)}
 
     # sim_profile=conservative 시 실기 최악 조건(depth near=0.28m, sigma=5mm, pad mu=0.75) 주입
+    # prepare_gz_urdf: 외부 dsr_description2를 복제/수정하지 않고 joint_1..6 <dynamics> 감쇠만 주입
+    prepare_gz_urdf_bin = str(Path(get_package_prefix("cobot2_sim")) / "lib" / "cobot2_sim" / "prepare_gz_urdf")
     gz_urdf_cmd = Command([
-        FindExecutable(name="xacro"), " ",
-        gz_xacro,
+        prepare_gz_urdf_bin,
+        " --damping ", LaunchConfiguration("gz_joint_damping"),
+        " --friction ", LaunchConfiguration("gz_joint_friction"),
+        " ", gz_xacro,
+        " --",
         " namespace:=dsr01/gz",
         " controllers_yaml:=", gz_ctrl_yaml,
         " depth_near_m:=", PythonExpression(["'0.28' if '", LaunchConfiguration("sim_profile"), "' == 'conservative' else '0.12'"]),
@@ -186,28 +194,32 @@ def generate_launch_description() -> LaunchDescription:
         OnProcessExit(target_action=dsr_jsb_spawner, on_exit=[dsr_ctrl_spawner])
     )
 
+    # dsr_bringup2/gazebo_connection이 DRCF 가상 관절 상태를 /dsr01/gz/joint_states로 덮어쓰지 않도록 분리
     gazebo_connection = Node(
         package="dsr_bringup2",
         executable="gazebo_connection",
         namespace="dsr01",
         parameters=[{"model": "m0609"}],
+        remappings=[("gz/joint_states", "gz_drcf_echo/joint_states")],
         output="log",
     )
 
+    # /tf 및 camera_color_optical_frame의 단일 원본: 실제 물리 Gazebo 관절(/dsr01/gz/joint_states) + RG2 상태
     joint_state_pub = Node(
         package="joint_state_publisher",
         executable="joint_state_publisher",
         name="joint_state_publisher",
         parameters=[{
-            "source_list": ["/dsr01/joint_states", "/gripper_joint_states"],
+            "source_list": ["/dsr01/gz/joint_states", "/gripper_joint_states"],
             "rate": 100,
+            "use_sim_time": True,
         }],
     )
     robot_state_pub = Node(
         package="robot_state_publisher",
         executable="robot_state_publisher",
         name="robot_state_publisher",
-        parameters=[gz_robot_desc],
+        parameters=[gz_robot_desc, {"use_sim_time": True}],
         output="log",
     )
     dsr_rsp = Node(
@@ -224,7 +236,7 @@ def generate_launch_description() -> LaunchDescription:
         executable="robot_state_publisher",
         namespace="dsr01/gz",
         name="gz_robot_state_publisher",
-        parameters=[gz_robot_desc],
+        parameters=[gz_robot_desc, {"use_sim_time": True}],
         remappings=[("/tf", "/dsr01/gz/tf"), ("/tf_static", "/dsr01/gz/tf_static")],
         output="log",
     )
@@ -258,6 +270,13 @@ def generate_launch_description() -> LaunchDescription:
     # Brief wait for Gazebo server world creation before invoking create
     start_gz_spawn = TimerAction(period=2.5, actions=[gz_spawn_node])
 
+    gz_jsb_spawner = Node(
+        package="controller_manager",
+        executable="spawner",
+        namespace="dsr01/gz",
+        arguments=["joint_state_broadcaster", "--controller-manager", "controller_manager"],
+        output="screen",
+    )
     gz_pos_ctrl_spawner = Node(
         package="controller_manager",
         executable="spawner",
@@ -268,7 +287,13 @@ def generate_launch_description() -> LaunchDescription:
     on_spawn_done = RegisterEventHandler(
         OnProcessExit(
             target_action=gz_spawn_node,
-            on_exit=[TimerAction(period=2.5, actions=[gz_pos_ctrl_spawner])],
+            on_exit=[TimerAction(period=2.5, actions=[gz_jsb_spawner])],
+        )
+    )
+    on_gz_jsb_ready = RegisterEventHandler(
+        OnProcessExit(
+            target_action=gz_jsb_spawner,
+            on_exit=[gz_pos_ctrl_spawner],
         )
     )
 
@@ -307,6 +332,7 @@ def generate_launch_description() -> LaunchDescription:
         package="cobot2_sim",
         executable="gz_rg2_bridge_node",
         name="gz_rg2_bridge",
+        parameters=[{"use_sim_time": True}],
         output="screen",
     )
     # sim_profile에 따라 이상적(기본) 또는 보수적 YAML 파라미터를 단일 원본으로 로드
@@ -318,7 +344,7 @@ def generate_launch_description() -> LaunchDescription:
         package="cobot2_sim",
         executable="gz_ft_and_button_bridge",
         name="gz_ft_and_button_bridge",
-        parameters=[{"auto_register_tcp": ft_auto_tcp}],
+        parameters=[{"auto_register_tcp": ft_auto_tcp, "use_sim_time": True}],
         condition=IfCondition(PythonExpression(["'", LaunchConfiguration("sim_profile"), "' != 'conservative'"])),
         output="screen",
     )
@@ -326,7 +352,7 @@ def generate_launch_description() -> LaunchDescription:
         package="cobot2_sim",
         executable="gz_ft_and_button_bridge",
         name="gz_ft_and_button_bridge",
-        parameters=[conservative_yaml, {"auto_register_tcp": ft_auto_tcp}],
+        parameters=[conservative_yaml, {"auto_register_tcp": ft_auto_tcp, "use_sim_time": True}],
         condition=IfCondition(PythonExpression(["'", LaunchConfiguration("sim_profile"), "' == 'conservative'"])),
         output="screen",
     )
@@ -336,12 +362,14 @@ def generate_launch_description() -> LaunchDescription:
         executable="grasp_estimator_node",
         name="cobot2_grasp_estimator",
         parameters=[{
+            "use_sim_time": True,
             "perception_mode": LaunchConfiguration("perception_mode"),
             "self_filter_mode": LaunchConfiguration("self_filter_mode"),
             "floor_z_m": LaunchConfiguration("floor_z_m"),
             "grasp_algorithm": LaunchConfiguration("grasp_algorithm"),
             "grasp_6dof_sampling_mode": LaunchConfiguration("grasp_6dof_sampling_mode"),
             "grasp_6dof_max_approach_z": ParameterValue(LaunchConfiguration("grasp_6dof_max_approach_z"), value_type=float),
+            "grasp_6dof_include_topdown_bonus": ParameterValue(LaunchConfiguration("grasp_6dof_include_topdown_bonus"), value_type=bool),
         }],
         condition=IfCondition(LaunchConfiguration("start_estimator")),
         output="screen",
@@ -360,6 +388,7 @@ def generate_launch_description() -> LaunchDescription:
         executable="task_executor_node",
         name="cobot2_task_executor",
         parameters=[{
+            "use_sim_time": True,
             "environment": "gazebo",
             "use_rt_topics": True,
             "virtual_assume_grasp": False,
@@ -412,6 +441,7 @@ def generate_launch_description() -> LaunchDescription:
         gz_sim,
         start_gz_spawn,
         on_spawn_done,
+        on_gz_jsb_ready,
         ros_gz_bridge,
         gz_rg2_bridge,
         gz_ft_bridge_ideal,

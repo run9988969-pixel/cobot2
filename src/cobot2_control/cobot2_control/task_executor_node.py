@@ -937,18 +937,29 @@ class TaskExecutorNode(Node):
                 cur = self.arm.get_pose(ref=0)
                 d_xyz_mm = [float(v) * 1000.0 for v in req.delta_xyz_m]
                 d_rpy_deg = [float(v) for v in req.delta_rpy_deg]
+                frame = req.frame_id or "base_link"
                 target = compute_jog_target_pose(
                     cur,
                     d_xyz_mm,
                     d_rpy_deg,
-                    frame_id=req.frame_id or "base_link",
+                    frame_id=frame,
                 )
                 if not bool(req.ignore_bounds) and not b.contains_xyz(target[0], target[1], target[2]):
                     viol = b.describe_violation(target[0], target[1], target[2])
                     raise ValueError(
                         f"작업 영역 이탈: ({target[0]:.1f}, {target[1]:.1f}, {target[2]:.1f}) mm ({viol})"
                     )
-                self.executor_engine.execute_arm_step(
+                R_cur = Rotation.from_euler("ZYZ", cur[3:6], degrees=True).as_matrix()
+                R_tgt = Rotation.from_euler("ZYZ", target[3:6], degrees=True).as_matrix()
+                cmd_rv = Rotation.from_matrix(R_tgt @ R_cur.T).as_rotvec(degrees=True)
+                self.get_logger().info(
+                    f"[JOG_START] frame={frame} d_xyz={[round(v, 1) for v in d_xyz_mm]} "
+                    f"d_rpy={[round(v, 1) for v in d_rpy_deg]} "
+                    f"cur_zyz={[round(float(v), 2) for v in cur[3:6]]} "
+                    f"tgt_zyz={[round(float(v), 2) for v in target[3:6]]} "
+                    f"cmd_rotvec={[round(float(v), 2) for v in cmd_rv]}"
+                )
+                outcome = self.executor_engine.execute_arm_step(
                     ArmStep(
                         generator=TargetPose(target, vel_mm_s=vel_mm_s),
                         termination=ReachPose(),
@@ -956,6 +967,22 @@ class TaskExecutorNode(Node):
                         label="manual_jog",
                     ),
                     cancel_event=self._cancel_event,
+                )
+                fp_jog = outcome.final_pose or self.arm.get_pose(ref=0)
+                R_fin = Rotation.from_euler("ZYZ", fp_jog[3:6], degrees=True).as_matrix()
+                end_rv = Rotation.from_matrix(R_fin @ R_cur.T).as_rotvec(degrees=True)
+                mid_zyz = outcome.command_summary.get("jog_mid_zyz")
+                mid_rv_txt = ""
+                if mid_zyz is not None:
+                    R_mid = Rotation.from_euler("ZYZ", mid_zyz, degrees=True).as_matrix()
+                    mid_rv = Rotation.from_matrix(R_mid @ R_cur.T).as_rotvec(degrees=True)
+                    mid_rv_txt = (
+                        f" mid_zyz={[round(float(v), 2) for v in mid_zyz]}"
+                        f" mid_rotvec={[round(float(v), 2) for v in mid_rv]}"
+                    )
+                self.get_logger().info(
+                    f"[JOG_END] frame={frame} fin_zyz={[round(float(v), 2) for v in fp_jog[3:6]]}"
+                    f"{mid_rv_txt} end_rotvec={[round(float(v), 2) for v in end_rv]}"
                 )
             elif ctype in ("move_pose", "move_above_point"):
                 cur = self.arm.get_pose(ref=0)

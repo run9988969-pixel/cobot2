@@ -42,6 +42,7 @@ setup(
         "console_scripts": [
             "gz_rg2_bridge_node = cobot2_sim.gz_rg2_bridge_node:main",
             "gz_ft_and_button_bridge = cobot2_sim.gz_ft_and_button_bridge:main",
+            "prepare_gz_urdf = cobot2_sim.prepare_gz_urdf:main",
             "verify_gazebo_e2e = cobot2_sim.verify_gazebo_e2e:main",
             "build_scan_world = cobot2_sim.build_scan_world:main",
         ],

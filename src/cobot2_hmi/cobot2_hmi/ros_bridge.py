@@ -124,6 +124,8 @@ class HmiRosBridge:
         self.latest_force_n: Tuple[float, float, float, float] = (0.0, 0.0, 0.0, 0.0)
         self._last_rt_force_t: float = 0.0
         self._manual_in_flight: bool = False
+        self._estimate_in_flight: int = 0
+        self._estimate_timeout_s: float = 10.0
 
         self._active_task_gh = None
         self._active_manual_gh = None
@@ -343,6 +345,11 @@ class HmiRosBridge:
 
     # ----- Canonical Service & Action Calls -----
 
+    @property
+    def estimate_busy(self) -> bool:
+        with self.lock:
+            return self._estimate_in_flight > 0
+
     def send_grasp_click(
         self,
         u: int,
@@ -358,40 +365,51 @@ class HmiRosBridge:
         override_quat_xyzw: Optional[List[float]] = None,
     ) -> None:
         def _worker():
-            if not self.srv_estimate.wait_for_service(timeout_sec=1.5):
-                self.log("ERROR", "/cobot2/estimate_grasp 서비스가 응답하지 않습니다.")
-                return
-            req = self._EstimateGrasp.Request()
-            req.mode = "drag" if drag_uv is not None else "click"
-            req.role = slot
-            req.label = label or "object"
-            req.u = int(u)
-            req.v = int(v)
-            req.pin_click_center = bool(pin_click_center)
-            req.drag_defines_span = bool(drag_defines_span)
-            if drag_uv is not None:
-                req.u2 = int(drag_uv[0])
-                req.v2 = int(drag_uv[1])
-            if override_width_mm is not None and float(override_width_mm) > 0.0:
-                req.has_override_width = True
-                req.override_width_m = float(override_width_mm) * 0.001
-            if override_grasp_z_mm is not None:
-                req.has_override_grasp_z = True
-                req.override_grasp_z_m = float(override_grasp_z_mm) * 0.001
-            if override_quat_xyzw is not None and len(override_quat_xyzw) == 4:
-                req.has_override_quat = True
-                req.override_quat.x = float(override_quat_xyzw[0])
-                req.override_quat.y = float(override_quat_xyzw[1])
-                req.override_quat.z = float(override_quat_xyzw[2])
-                req.override_quat.w = float(override_quat_xyzw[3])
-            fut = self.srv_estimate.call_async(req)
-            t0 = time.monotonic()
-            while not fut.done() and time.monotonic() - t0 < 5.0:
-                time.sleep(0.02)
-            if fut.done() and fut.result() is not None:
-                res = fut.result()
-                if not res.success:
-                    self.log("WARN", f"EstimateGrasp: {res.message}")
+            with self.lock:
+                self._estimate_in_flight += 1
+            try:
+                if not self.srv_estimate.wait_for_service(timeout_sec=1.5):
+                    self.log("ERROR", "/cobot2/estimate_grasp 서비스가 응답하지 않습니다.")
+                    return
+                req = self._EstimateGrasp.Request()
+                req.mode = "drag" if drag_uv is not None else "click"
+                req.role = slot
+                req.label = label or "object"
+                req.u = int(u)
+                req.v = int(v)
+                req.pin_click_center = bool(pin_click_center)
+                req.drag_defines_span = bool(drag_defines_span)
+                if drag_uv is not None:
+                    req.u2 = int(drag_uv[0])
+                    req.v2 = int(drag_uv[1])
+                if override_width_mm is not None and float(override_width_mm) > 0.0:
+                    req.has_override_width = True
+                    req.override_width_m = float(override_width_mm) * 0.001
+                if override_grasp_z_mm is not None:
+                    req.has_override_grasp_z = True
+                    req.override_grasp_z_m = float(override_grasp_z_mm) * 0.001
+                if override_quat_xyzw is not None and len(override_quat_xyzw) == 4:
+                    req.has_override_quat = True
+                    req.override_quat.x = float(override_quat_xyzw[0])
+                    req.override_quat.y = float(override_quat_xyzw[1])
+                    req.override_quat.z = float(override_quat_xyzw[2])
+                    req.override_quat.w = float(override_quat_xyzw[3])
+                fut = self.srv_estimate.call_async(req)
+                t0 = time.monotonic()
+                while not fut.done() and time.monotonic() - t0 < self._estimate_timeout_s:
+                    time.sleep(0.02)
+                dt_ms = (time.monotonic() - t0) * 1000.0
+                if fut.done() and fut.result() is not None:
+                    res = fut.result()
+                    if not res.success:
+                        self.log("WARN", f"EstimateGrasp ({dt_ms:.0f} ms): {res.message}")
+                    else:
+                        self.log("PERCEPT", f"EstimateGrasp 완료 ({dt_ms:.0f} ms)")
+                else:
+                    self.log("WARN", f"EstimateGrasp 응답 대기 초과 ({self._estimate_timeout_s:.1f} s)")
+            finally:
+                with self.lock:
+                    self._estimate_in_flight = max(0, self._estimate_in_flight - 1)
 
         threading.Thread(target=_worker, daemon=True).start()
 
@@ -405,22 +423,31 @@ class HmiRosBridge:
     ) -> None:
         """Estimate wall/slanted button press target via RANSAC+PCA surface normal (`mode=surface_press`)."""
         def _worker():
-            if not self.srv_estimate.wait_for_service(timeout_sec=1.5):
-                self.log("ERROR", "/cobot2/estimate_grasp 서비스가 응답하지 않습니다.")
-                return
-            req = self._EstimateGrasp.Request()
-            req.mode = "surface_press"
-            req.role = slot
-            req.label = label or "button"
-            req.u = int(u)
-            req.v = int(v)
-            fut = self.srv_estimate.call_async(req)
-            t0 = time.monotonic()
-            while not fut.done() and time.monotonic() - t0 < 5.0:
-                time.sleep(0.02)
-            if fut.done() and fut.result() is not None:
-                res = fut.result()
-                self.log("PERCEPT" if res.success else "WARN", f"SurfacePress: {res.message}")
+            with self.lock:
+                self._estimate_in_flight += 1
+            try:
+                if not self.srv_estimate.wait_for_service(timeout_sec=1.5):
+                    self.log("ERROR", "/cobot2/estimate_grasp 서비스가 응답하지 않습니다.")
+                    return
+                req = self._EstimateGrasp.Request()
+                req.mode = "surface_press"
+                req.role = slot
+                req.label = label or "button"
+                req.u = int(u)
+                req.v = int(v)
+                fut = self.srv_estimate.call_async(req)
+                t0 = time.monotonic()
+                while not fut.done() and time.monotonic() - t0 < self._estimate_timeout_s:
+                    time.sleep(0.02)
+                dt_ms = (time.monotonic() - t0) * 1000.0
+                if fut.done() and fut.result() is not None:
+                    res = fut.result()
+                    self.log("PERCEPT" if res.success else "WARN", f"SurfacePress ({dt_ms:.0f} ms): {res.message}")
+                else:
+                    self.log("WARN", f"SurfacePress 응답 대기 초과 ({self._estimate_timeout_s:.1f} s)")
+            finally:
+                with self.lock:
+                    self._estimate_in_flight = max(0, self._estimate_in_flight - 1)
 
         threading.Thread(target=_worker, daemon=True).start()
 

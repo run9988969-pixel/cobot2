@@ -310,6 +310,9 @@ class TaskAndConfigPanel(ttk.Frame):
         return "", [float(self.dx.get()), float(self.dy.get()), float(self.dz.get()), 0.0, 180.0, 0.0]
 
     def _send_task(self, action: str) -> None:
+        if action != "RETURN_LOOKOUT" and self.bridge.estimate_busy:
+            self.bridge.log("WARN", f"{action}: 파지점 추정 계산 중입니다. 완료된 뒤 다시 실행하세요.")
+            return
         with self.bridge.lock:
             t1 = self.bridge.primary_target
             t2 = self.bridge.secondary_target

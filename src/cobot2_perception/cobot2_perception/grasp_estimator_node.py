@@ -118,6 +118,7 @@ class GraspEstimatorNode(Node):
         )  # local_antipodal | local_antipodal_6dof(_world|_hybrid) | pca_2d
         self.declare_parameter("grasp_6dof_sampling_mode", "")  # ""(별칭 자동) | camera_cone | world_z_cone | hybrid
         self.declare_parameter("grasp_6dof_max_approach_z", -0.08)  # 수평/벽면 버튼 시 0.0~1.0 완화
+        self.declare_parameter("grasp_6dof_include_topdown_bonus", False)  # camera_cone 순수 시선 원뿔 유지
         self.declare_parameter("publish_self_filter_debug", True)
         self.declare_parameter("rgb_topic", "/camera/color/image_raw")
         self.declare_parameter("depth_topic", "/camera/aligned_depth_to_color/image_raw")
@@ -144,6 +145,7 @@ class GraspEstimatorNode(Node):
         self.grasp_algorithm = str(self.get_parameter("grasp_algorithm").value).strip().lower()
         self.grasp_6dof_sampling_mode = str(self.get_parameter("grasp_6dof_sampling_mode").value).strip().lower()
         self.grasp_6dof_max_approach_z = max(-1.0, min(1.0, float(self.get_parameter("grasp_6dof_max_approach_z").value)))
+        self.grasp_6dof_include_topdown_bonus = bool(self.get_parameter("grasp_6dof_include_topdown_bonus").value)
         self.publish_sf_debug = bool(self.get_parameter("publish_self_filter_debug").value)
         self.use_compressed = bool(self.get_parameter("use_compressed").value)
         self.add_on_set_parameters_callback(self._on_params)
@@ -167,6 +169,8 @@ class GraspEstimatorNode(Node):
         self._latest_rgb_comp_bytes: Optional[bytes] = None
         self._latest_rgb_comp_mono: float = 0.0
         self._decoded_rgb_mono: float = -1.0
+        self._latest_rgb_stamp = None
+        self._decoded_rgb_stamp = None
         self.latest_depth_m: Optional[np.ndarray] = None
         self._latest_depth_msg: Optional[Image] = None
         self._latest_depth_comp: Optional[Tuple[bytes, str]] = None
@@ -327,6 +331,8 @@ class GraspEstimatorNode(Node):
                 self.grasp_6dof_sampling_mode = val
             elif p.name == "grasp_6dof_max_approach_z":
                 self.grasp_6dof_max_approach_z = max(-1.0, min(1.0, float(p.value)))
+            elif p.name == "grasp_6dof_include_topdown_bonus":
+                self.grasp_6dof_include_topdown_bonus = bool(p.value)
             elif p.name == "publish_self_filter_debug":
                 self.publish_sf_debug = bool(p.value)
         return SetParametersResult(successful=True)
@@ -354,6 +360,7 @@ class GraspEstimatorNode(Node):
         return Grasp6DConfig(
             sampling_mode=mode,
             max_world_approach_z=float(self.grasp_6dof_max_approach_z),
+            include_topdown_bonus=bool(self.grasp_6dof_include_topdown_bonus),
         )
 
     def _lookup_rg2_link_transforms(self, stamp=None) -> Dict[str, np.ndarray]:
@@ -476,6 +483,9 @@ class GraspEstimatorNode(Node):
             self.latest_rgb = rgb
             self._latest_rgb_msg = msg
             self._latest_rgb_mono = time.monotonic()
+            self._decoded_rgb_mono = self._latest_rgb_mono
+            self._latest_rgb_stamp = msg.header.stamp
+            self._decoded_rgb_stamp = msg.header.stamp
 
     def _on_rgb_compressed(self, msg: CompressedImage) -> None:
         # 30Hz 전 프레임 즉시 디코딩을 피하고 raw 바이트만 보관 -> _tick_overlay(10Hz)에서 지연 디코딩
@@ -487,13 +497,16 @@ class GraspEstimatorNode(Node):
             self._latest_rgb_comp_bytes = raw_bytes
             self._latest_rgb_comp_mono = now
             self._latest_rgb_mono = now
+            self._latest_rgb_stamp = msg.header.stamp
 
-    def _get_latest_rgb(self) -> Optional[np.ndarray]:
+    def _get_latest_rgb_with_stamp(self) -> Tuple[Optional[np.ndarray], Any]:
         with self.lock:
             raw_bytes = self._latest_rgb_comp_bytes
             comp_mono = self._latest_rgb_comp_mono
             dec_mono = self._decoded_rgb_mono
             cached = self.latest_rgb
+            stamp = self._latest_rgb_stamp
+            cached_stamp = self._decoded_rgb_stamp
         if raw_bytes is not None and comp_mono > dec_mono:
             import cv2
 
@@ -505,10 +518,15 @@ class GraspEstimatorNode(Node):
                     with self.lock:
                         self.latest_rgb = rgb
                         self._decoded_rgb_mono = comp_mono
-                    return rgb
+                        self._decoded_rgb_stamp = stamp
+                    return rgb, stamp
             except Exception:
-                return cached
-        return cached
+                return cached, cached_stamp
+        return cached, cached_stamp
+
+    def _get_latest_rgb(self) -> Optional[np.ndarray]:
+        rgb, _ = self._get_latest_rgb_with_stamp()
+        return rgb
 
     def _on_depth(self, msg: Image) -> None:
         try:
@@ -712,14 +730,16 @@ class GraspEstimatorNode(Node):
         override_quat_xyzw: Optional[Tuple[float, float, float, float]] = None,
         forward_uv: bool = True,
     ) -> GraspEstimate:
-        dm = self._get_latest_depth_m()
+        t_clk0 = time.perf_counter()
+        dm, depth_stamp = self._get_latest_depth_with_stamp()
+        t_dec_ms = (time.perf_counter() - t_clk0) * 1000.0
         with self.lock:
             intr = self.latest_info
             cam_frame = self.latest_cam_frame
             self.last_click_uv = (u, v)
             self.last_drag_uv = drag_uv
 
-        T_base_cam = self._lookup_T_base_cam(cam_frame)
+        T_base_cam = self._lookup_T_base_cam(cam_frame, depth_stamp)
         eff_yaw = None
         eff_width = override_width_m
         eff_center_xy = None
@@ -760,6 +780,7 @@ class GraspEstimatorNode(Node):
 
         cfg_6d = self._build_cfg_6d()
         want_6d_dbg = cfg_6d is not None
+        t_est0 = time.perf_counter()
         res_est = estimate_grasp_from_rgbd_click(
             dm, u, v, intr, T_base_cam,
             floor_z_m=self.floor_z_m,
@@ -775,6 +796,7 @@ class GraspEstimatorNode(Node):
             config_6d=cfg_6d,
             return_debug=want_6d_dbg,
         )
+        t_est_ms = (time.perf_counter() - t_est0) * 1000.0
         if want_6d_dbg:
             est, dbg = res_est
             sel6d = dbg.get("selection_6d")
@@ -790,6 +812,7 @@ class GraspEstimatorNode(Node):
                 if best is not None:
                     self.get_logger().info(
                         f"[6DoF:{sel6d.sampling_mode}] eval={sel6d.total_evaluated} pass={sel6d.passed_count} "
+                        f"t_dec={t_dec_ms:.0f}ms t_est={t_est_ms:.0f}ms "
                         f"chosen={best.sampling_source} score={best.score:.1f} tilt={best.tilt_deg:.1f}° "
                         f"cam={best.cam_angle_deg:.1f}° W={best.width_m*1000:.1f}mm "
                         f"grip_dist={best.grip_dist_m*1000:.1f}mm parts={best.parts}{cam_note} "
@@ -798,6 +821,7 @@ class GraspEstimatorNode(Node):
                 else:
                     self.get_logger().warning(
                         f"[6DoF:{sel6d.sampling_mode}] NO_CAND eval={sel6d.total_evaluated} "
+                        f"t_dec={t_dec_ms:.0f}ms t_est={t_est_ms:.0f}ms "
                         f"rej={sel6d.rejected_reasons} reason={sel6d.nbv_reason}"
                     )
         else:
@@ -1340,11 +1364,11 @@ class GraspEstimatorNode(Node):
         return response
 
     def _srv_query_point_3d(self, request: QueryPoint3D.Request, response: QueryPoint3D.Response):
-        dm = self._get_latest_depth_m()
+        dm, depth_stamp = self._get_latest_depth_with_stamp()
         with self.lock:
             intr = self.latest_info
             cam_frame = self.latest_cam_frame
-        T_base_cam = self._lookup_T_base_cam(cam_frame)
+        T_base_cam = self._lookup_T_base_cam(cam_frame, depth_stamp)
         if dm is None or intr is None or T_base_cam is None:
             response.success = False
             response.message = "깊이 영상·CameraInfo 또는 TF가 아직 수신되지 않았습니다."
@@ -1375,7 +1399,7 @@ class GraspEstimatorNode(Node):
         want_comp = self.overlay_comp_pub.get_subscription_count() > 0
         if not want_raw and not want_comp:
             return
-        rgb = self._get_latest_rgb()
+        rgb, rgb_stamp = self._get_latest_rgb_with_stamp()
         with self.lock:
             intr = self.latest_info
             cam_frame = self.latest_cam_frame
@@ -1387,7 +1411,8 @@ class GraspEstimatorNode(Node):
             rgb_age_s = (time.monotonic() - self._latest_rgb_mono) if self._latest_rgb_mono > 0.0 else 0.0
         if rgb is None:
             return
-        T_base_cam = self._lookup_T_base_cam(cam_frame)
+        # RGB 촬영 시각과 일치하는 TF로 투영해 로봇 이동 중 오버레이 마커 미끄러짐을 방지
+        T_base_cam = self._lookup_T_base_cam(cam_frame, rgb_stamp)
         vis = render_grasp_overlay(
             rgb,
             primary,
@@ -1398,7 +1423,7 @@ class GraspEstimatorNode(Node):
             drag_uv=d_uv,
             open_width_m=rec_open,
             fingertips_base=(
-                self.urdf_self_filter.fingertip_points_base(self._lookup_rg2_link_transforms())
+                self.urdf_self_filter.fingertip_points_base(self._lookup_rg2_link_transforms(rgb_stamp))
                 if self.urdf_self_filter is not None
                 else None
             ),

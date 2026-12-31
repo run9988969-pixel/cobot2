@@ -178,3 +178,21 @@ flowchart TD
   - 테스트: `test_phase2_6dof.py` + `test_phase2b_integration.py` **`16 passed`**.
 - **잔여 과제**: `estimate_local_support_z_m()` AABB → 실루엣 링/평면 피팅 전환, 단일 시점 후면 가림 보정의 비대칭 물체 실기 검증.
 
+---
+
+## I-11 — Gazebo `J1`/`J3` 폭주·테이블 충돌 · `/tf` 진실원본 · 시계 동기화 · `topdown_bonus` 끝단 스침 해소
+- **문제 정의**: `fruits` 씬 `-Y` 조그 중 `J1`이 `-19.0°`에서 멈추고, 빈 월드에서도 `J1`/`J3`가 속도 포화 후 상한(`+360°`/`+150°`)까지 폭주. 또한 `/tf`가 DRCF 가상 관절을 참조(`313 mm` 역투영 오차), `+1.798×10^9 s` 시계 오차 경고, `topdown_bonus` 끝단 스침 파지(`4.6~6.0 mm`) 발생.
+- **상세 분석 리포트 (2계층 + Mermaid UML 4종)**: [`docs/gz_j1_tf_root_cause_report.md`](gz_j1_tf_root_cause_report.md)
+- **근본 원인 및 변경 내용**:
+  1. `cobot2_sim/prepare_gz_urdf.py` (신규): 외부 `dsr_description2` 무수정·무복제 상태에서 `joint_1..6` `<dynamics damping="5.0" friction="0.1"/>` 주입 (`sdformat`이 `<gazebo reference><dynamics>`를 무시하므로 XML `<joint><dynamics>` 직접 보강).
+  2. `cobot2_sim/worlds/*.sdf` (6개 월드): `MF0609_2_0.dae` `<matrix>` 오프셋(`+171.45 mm`)으로 인한 `J1=-19.0°` `work_table` 충돌(`X_max=122.0 > 120.0 mm`, 전주 최악 `274.3 mm`) 해소를 위해 테이블 전면을 `X_min=0.280 m`로 후퇴(`fruits/smartphone` `X: 0.34→0.365`).
+  3. `cobot2_sim/launch/cobot2_gazebo.launch.py`: `gz_jsb_spawner`(`joint_state_broadcaster`) 추가, `gazebo_connection` `gz/joint_states → gz_drcf_echo/joint_states` 리맵, `joint_state_publisher` `source_list`를 `/dsr01/gz/joint_states`로 전환, 시뮬/인식/제어 노드에 `use_sim_time: True` 주입.
+  4. `grasp_6dof_selector.py` & `grasp_estimator_node.py`: `include_topdown_bonus=False`(Dynamic Param `grasp_6dof_include_topdown_bonus`), `min_grip_dist_m=0.008`(`8 mm`).
+  5. 선행 보강 포함: `grasp_estimator_node.py` TF 스탬프 동기화, `cobot2_hmi` `estimate_busy` 실행 잠금, `cobot2_control` `[JOG_START]/[JOG_END]` `rotvec` 진단 로그.
+- **검증**:
+  - `pytest tests/test_phase1_infra.py tests/test_phase2_6dof.py tests/test_phase2b_integration.py -v` → **`24 passed`**.
+  - `gz sdf -k` (`SDF_PATH` 지정) → **6개 월드 전건 `Valid.`**.
+  - 헤드리스 Gazebo `fruits` E2E (`runs/gz_j1_tf_root_cause/after_e2e.json`): `-100 mm Y` 조그 `max|dsr_js - gz_js|=0.115°~0.194°`, `root_minus_gz=0.000°~0.022°`, `cam_mm=[0.0, -100.7, +0.1]`, `tf_time_warns=0`, `orange` `camera_cone` `xy_error=2.0 mm`, `grip_dist=29.3 mm`.
+  - 개별 시각화 PNG: `runs/gz_j1_tf_root_cause/{01_gz_j1_j3_damping_before_after,02_link2_table_collision_sweep,03_jog_minus_y100_tf_sync_before_after,04_camera_cone_vs_topdown_bonus_before_after,after_orange_lookout}.png`.
+- **알려진 운영 주의점**: `controller_manager/spawner` 전역 파일락 때문에 재기동 시 잔류 `dsr01_emulator` 컨테이너 정리(`docker rm -f dsr01_emulator`) 권장.
+

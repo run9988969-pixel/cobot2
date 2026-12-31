@@ -342,6 +342,14 @@ class TaskExecutor:
         last_joints = start_joints
         is_hold = isinstance(step.generator, HoldCurrent)
         motion_started = False
+        track_jog_mid = (
+            step.label == "manual_jog"
+            and isinstance(step.generator, TargetPose)
+            and start_pose is not None
+            and goal_pose is not None
+        )
+        start_gap_mm, start_gap_deg = pose_gap(start_pose, goal_pose) if track_jog_mid else (0.0, 0.0)
+        jog_mid_logged = False
 
         try:
             while True:
@@ -379,6 +387,13 @@ class TaskExecutor:
                         motion_started = True
                         quiet_since = now
                         last_pose = here_pose
+                    if track_jog_mid and not jog_mid_logged and start_pose is not None:
+                        d_from_s, r_from_s = pose_gap(here_pose, start_pose)
+                        if (start_gap_deg >= 2.0 and r_from_s >= 0.4 * start_gap_deg) or (
+                            start_gap_mm >= 4.0 and d_from_s >= 0.4 * start_gap_mm
+                        ):
+                            cmd_summary["jog_mid_zyz"] = [float(v) for v in here_pose[3:6]]
+                            jog_mid_logged = True
                 elif isinstance(step.generator, TargetJoints):
                     here_joints = self.arm.get_joints()
                     busy = bool(self.arm.is_joint_motion_busy() or (state == 2))

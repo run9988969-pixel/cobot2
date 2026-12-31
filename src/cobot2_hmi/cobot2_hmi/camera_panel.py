@@ -585,7 +585,12 @@ class CameraGraspPanel(ttk.LabelFrame):
             self._photo = ImageTk.PhotoImage(pil)
             self.canvas.itemconfigure(self._img_item, image=self._photo)
 
-        if t1 is not None:
+        if self.bridge.estimate_busy:
+            self.lbl_primary.configure(
+                text="주 타깃: 파지점 추정 계산 중... (완료 전 태스크 실행 잠금)",
+                foreground="#d9480f",
+            )
+        elif t1 is not None:
             if t1.grasp_ok and t1.stamp != self._last_synced_target_stamp and t1.source != "manual_6dof_hmi":
                 self._last_synced_target_stamp = t1.stamp
                 self._sync_fields_from_target(t1)
@@ -593,10 +598,14 @@ class CameraGraspPanel(ttk.LabelFrame):
             b1_txt = f"[{t1.base_mm[0]:.1f}, {t1.base_mm[1]:.1f}, {t1.base_mm[2]:.1f}]" if t1.base_mm else "None"
             self.lbl_primary.configure(
                 text=f"주 타깃 [{t1.source}] {t1.name} | ok={t1.grasp_ok} | "
-                f"base={b1_txt}{zg_txt} | W={t1.width_mm:.1f} H={t1.height_mm:.1f} 고도={self.elevation_deg_var.get():.0f}° 방위={self.azimuth_deg_var.get():+.0f}° 회전={t1.angle_deg:+.1f}°"
+                f"base={b1_txt}{zg_txt} | W={t1.width_mm:.1f} H={t1.height_mm:.1f} 고도={self.elevation_deg_var.get():.0f}° 방위={self.azimuth_deg_var.get():+.0f}° 회전={t1.angle_deg:+.1f}°",
+                foreground="#0b7285",
             )
         else:
-            self.lbl_primary.configure(text="주 타깃: 없음 (관찰자세 이동 후 물체 클릭/드래그 또는 6-DoF 다이얼 지정)")
+            self.lbl_primary.configure(
+                text="주 타깃: 없음 (관찰자세 이동 후 물체 클릭/드래그 또는 6-DoF 다이얼 지정)",
+                foreground="#0b7285",
+            )
 
         if t2 is not None:
             b2_txt = f"[{t2.base_mm[0]:.1f}, {t2.base_mm[1]:.1f}, {t2.base_mm[2]:.1f}]" if t2.base_mm else "None"

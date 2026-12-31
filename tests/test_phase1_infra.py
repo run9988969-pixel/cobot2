@@ -424,3 +424,60 @@ def test_camera_panel_zg_override_guarded_by_lock():
     assert sent[-1][2]["override_width_mm"] == 45.0
 
 
+def test_tf_stamp_sync_estimate_guard_and_jog_mid_zyz():
+    """RGB-TF 스탬프 짝 정합성, EstimateGrasp 계산 중 태스크 실행 잠금, 조그 중간 ZYZ 포착 검증."""
+    import threading
+    from types import SimpleNamespace
+    import numpy as np
+    from cobot2_perception.grasp_estimator_node import GraspEstimatorNode
+    from cobot2_hmi.task_config_panel import TaskAndConfigPanel
+    from cobot2_control.executor import TaskExecutor
+    from cobot2_control.fake_backends import _FakeArmBackend, _FakeGripperBackend
+    from cobot2_control.primitives import ArmStep, ReachPose, TargetPose
+    from cobot2_control.task_types import load_zone_config, resolve_constraints
+    from pathlib import Path
+
+    # 1) _get_latest_rgb_with_stamp(): 캐시된 이미지와 디코딩 스탬프가 항상 쌍으로 반환되어야 함
+    node = object.__new__(GraspEstimatorNode)
+    node.lock = threading.Lock()
+    img_a = np.zeros((4, 4, 3), dtype=np.uint8)
+    node.latest_rgb = img_a
+    node._latest_rgb_comp_bytes = None
+    node._latest_rgb_comp_mono = 0.0
+    node._decoded_rgb_mono = 1.0
+    node._latest_rgb_stamp = SimpleNamespace(sec=10, nanosec=200)
+    node._decoded_rgb_stamp = SimpleNamespace(sec=10, nanosec=100)
+    rgb_out, stamp_out = node._get_latest_rgb_with_stamp()
+    assert rgb_out is img_a
+    assert (stamp_out.sec, stamp_out.nanosec) == (10, 100)
+
+    # 2) TaskConfigPanel._send_task(): estimate_busy=True면 직전 타깃으로 태스크를 보내지 않아야 함
+    logs = []
+    sent_tasks = []
+    tp = object.__new__(TaskAndConfigPanel)
+    tp.bridge = SimpleNamespace(
+        estimate_busy=True,
+        lock=threading.Lock(),
+        primary_target=SimpleNamespace(grasp_ok=True),
+        secondary_target=None,
+        log=lambda lvl, msg: logs.append((lvl, msg)),
+        send_task_goal=lambda **kw: sent_tasks.append(kw),
+    )
+    tp._send_task("HANDOVER")
+    assert sent_tasks == []
+    assert any("계산 중" in m for _, m in logs)
+
+    # 3) manual_jog 중간 ZYZ 포즈 샘플링 확인
+    zc = load_zone_config(Path("src/cobot2_control/config/zones.yaml"))
+    c = resolve_constraints(zone_config=zc)
+    arm = _FakeArmBackend()
+    arm.pose = [400.0, 0.0, 350.0, 0.0, 180.0, 0.0]
+    goal = [400.0, 0.0, 350.0, 90.0, 170.0, 90.0]
+    ex = TaskExecutor(arm, _FakeGripperBackend(), zone_config=zc)
+    outcome = ex.execute_arm_step(
+        ArmStep(generator=TargetPose(goal), termination=ReachPose(), constraints=c, label="manual_jog")
+    )
+    assert "jog_mid_zyz" in outcome.command_summary
+
+
+

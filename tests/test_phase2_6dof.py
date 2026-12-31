@@ -113,15 +113,26 @@ def test_approach_direction_modes_ab_and_hybrid():
     tilts_a = [math.degrees(math.acos(np.clip(-d[2], -1.0, 1.0))) for _, d in dirs_a]
     assert max(tilts_a) <= 38.5
 
-    # 방식 B는 시선 축(거의 수평, ~82 deg tilt) + 22/44 deg 원뿔 + topdown_bonus 포함, 역접근(z > -0.08) 없음
+    # 방식 B는 기본 순수 시선 축(거의 수평, ~82 deg tilt) + 22/44 deg 원뿔, 역접근(z > -0.08) 및 수직 topdown_bonus 없음
     tilts_b = [math.degrees(math.acos(np.clip(-d[2], -1.0, 1.0))) for _, d in dirs_b]
     assert max(tilts_b) > 55.0
     assert all(float(d[2]) <= -0.08 for _, d in dirs_b)
+    assert all(src == "camera_cone" for src, _ in dirs_b)
     assert any(float(np.dot(d, cam_ray)) > 0.99 for _, d in dirs_b)
 
-    # hybrid는 중복 각도(<=10 deg) 제거 후 두 모드 합집합
+    # hybrid는 중복 각도(<=10 deg) 제거 후 두 모드 합집합 (기본 camera_cone은 수직 비포함이므로 <=)
     assert len(dirs_h) >= len(dirs_b)
-    assert len(dirs_h) < len(dirs_a) + len(dirs_b)
+    assert len(dirs_h) <= len(dirs_a) + len(dirs_b)
+    assert any(src == "world_z_cone" for src, _ in dirs_h)
+    # include_topdown_bonus=True 옵트인 시 중복 제거(<)도 정상 동작
+    dirs_b_td, _ = generate_approach_directions(
+        obj_c, cam_side, Grasp6DConfig(sampling_mode="camera_cone", include_topdown_bonus=True)
+    )
+    dirs_h_td, _ = generate_approach_directions(
+        obj_c, cam_side, Grasp6DConfig(sampling_mode="hybrid", include_topdown_bonus=True)
+    )
+    assert any(src == "topdown_bonus" for src, _ in dirs_b_td)
+    assert len(dirs_h_td) < len(dirs_a) + len(dirs_b_td)
 
 
 def test_flat_thin_object_rejects_floor_colliding_tilts():
@@ -291,7 +302,7 @@ def test_real_lab_snapshots_4dof_non_regression_and_6dof_overlay():
         assert est_6d.grasp_z_override_m is not None
         assert dbg["selection_6d"] is not None and dbg["selection_6d"].best is not None
         assert dbg["selection_6d"].best.min_mesh_z_m >= dbg["selection_6d"].best.min_mesh_z_m  # finite
-        assert 0.003 <= dbg["selection_6d"].best.grip_dist_m <= 0.045
+        assert 0.008 <= dbg["selection_6d"].best.grip_dist_m <= 0.045
 
         vis = render_grasp_overlay(rgb, est_6d, intrinsics=intr, T_base_cam=T_base_cam, click_uv=uv)
         assert vis.shape == rgb.shape

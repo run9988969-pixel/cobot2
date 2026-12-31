@@ -48,7 +48,7 @@ class Grasp6DConfig:
     # 방식 B: 카메라-물체 시선 원뿔 샘플링
     camera_cone_tilts_deg: Tuple[float, ...] = (0.0, 22.0, 44.0)
     camera_cone_ring_counts: Tuple[int, ...] = (1, 5, 5)
-    include_topdown_bonus: bool = True
+    include_topdown_bonus: bool = False  # pure camera_cone 기본값 False; 수직 보완은 hybrid 모드 사용
     max_world_approach_z: float = -0.08  # cos(94.6°); 아래에서 위로 치솟는 역접근 차단
     # 방식 A: 월드 -Z 기준 고정 원뿔 샘플링
     world_tilts_deg: Tuple[float, ...] = (0.0, 20.0, 38.0)
@@ -66,6 +66,7 @@ class Grasp6DConfig:
     min_width_m: float = 0.005
     max_width_m: float = 0.094
     depth_slice_half_m: float = 0.022
+    min_grip_dist_m: float = 0.008  # 끝단 스침 파지(4.7 mm 등) 배제용 최소 패드 진입 깊이
     max_grip_dist_m: float = 0.045
     default_grip_depth_m: float = 0.032
     min_floor_gap_m: float = 0.010
@@ -764,7 +765,7 @@ def _evaluate_candidate_pose(
         return None, "no_jaw_contact"
 
     grip_dist_m = float(max(0.0, -np.percentile(p_tcp_c[in_jaw, 2], 10.0)))
-    if grip_dist_m < 0.003 or grip_dist_m > float(cfg.max_grip_dist_m):
+    if grip_dist_m < float(cfg.min_grip_dist_m) or grip_dist_m > float(cfg.max_grip_dist_m):
         return None, "grip_dist_out_of_range"
 
     clearance_w_m = _compute_tcp_corridor_width(obs_pts, p_grasp, R_grasp, y_lo_c, y_hi_c)
