@@ -554,7 +554,7 @@ class Window(QtWidgets.QMainWindow):
             self.ask("robot", GOAL.HOME)
 
     def fill_gaps(self):
-        """못 본 곳을 로봇이 스스로 찾아가 찍는다. 스캔이 없어도 시작 자세에서 할 수 있다. 스캔처럼 먼저 계산만 해 본다."""
+        """못 본 곳을 로봇이 스스로 찾아가 찍는다. 방금 한 스캔이 없으면 스캔부터 한다. 먼저 계산만 해 본다."""
         if not self.busy():
             self.keys = [GAPS]
             self.log.clear()
@@ -603,8 +603,8 @@ class Window(QtWidgets.QMainWindow):
         what = " + ".join(n for k, n, _ in ITEMS if k in keys) + f"  ·  로봇 약 {clock(self.seconds(keys))}" if keys else "시작 자세로 복귀"
         if self.keys == [GAPS]:
             room = self.plan.scan["gaps"]
-            what = f"정밀 맵 만들기  ·  로봇이 찍으며 맵을 넓힘, 많아야 {room['photos']}장, {room['minutes']}분"
-            items += ["로봇이 갈 곳을 스스로 정하고, 다 찍을 때까지 쉬지 않고 이어 함을 알고 있음", "팔 겉면에서 15 cm 안에 아무것도 없음 (둘레를 눈으로 확인)", "앞서 찍은 뒤로 웹캠과 물건을 옮기지 않았고, 끝날 때까지 옮기지 않음", "끝날 때까지 로봇을 지켜봄"]
+            what = f"정밀 맵 만들기  ·  {room['fresh_minutes']}분 안에 한 스캔이 없으면 테이블과 벽부터 스캔 (약 {clock(self.seconds(['table', 'wall']))})\n이어서 로봇이 찍으며 맵을 넓힘, 많아야 {room['photos']}장, {room['minutes']}분"
+            items += ["로봇이 갈 곳을 스스로 정하고, 다 찍을 때까지 쉬지 않고 이어 함을 알고 있음", "앞서 찍은 뒤로 웹캠과 물건을 옮기지 않았고, 끝날 때까지 옮기지 않음", "끝날 때까지 로봇을 지켜봄"]
         title = "길은 움직이기 직전마다 검사합니다" if gaze or not keys else "안전 검사를 통과했습니다"
         return MotionDialog(self, title, what, items).exec_() == QtWidgets.QDialog.Accepted
 
@@ -726,10 +726,12 @@ class Window(QtWidgets.QMainWindow):
             self.say(f"로봇은 멈춰 있습니다. {FACE.get(f.word, '좋습니다. 그대로 계세요')}\n양쪽 네모가 초록색이 되면 웹캠을 보세요", "look")
         elif f.stage == "HOLD":
             self.say("웹캠을 보고 가만히 있으세요", "look")
+        elif f.stage == "RETURNING" and self.keys == [GAPS]:
+            self.say("로봇이 시작 자세로 돌아가는 중입니다.")
         elif f.stage == "RETURNING":
             self.say("촬영이 끝났습니다. 로봇이 돌아가는 중입니다.")
         elif f.stage == "COMPUTING" and self.keys == [GAPS]:
-            self.say(f"{f.message}입니다. 로봇은 곧 다시 움직일 수 있습니다." if "자리" in f.message else f"{f.message}입니다.", "look")
+            self.say(f"{f.message}입니다. 로봇은 곧 다시 움직일 수 있습니다." if "새 사진" not in f.message else f"{f.message}입니다.", "look")
         elif f.stage == "COMPUTING":
             self.say(f"촬영이 끝났습니다. 움직여도 됩니다. {f.message}입니다.")
 

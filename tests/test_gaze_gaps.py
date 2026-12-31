@@ -99,38 +99,6 @@ def test_next_photo_can_be_reached_and_shows_something_new():
     assert way_home and np.allclose(way_home[-1], p.home)
 
 
-def test_map_grows_from_the_home_pose_without_a_scan():
-    """시작 자세의 팔 둘레만 아는 채로 찍고 붙이며 넓혀 간다. 보지 않은 박스에 팔이 닿지 않는다."""
-    p, body = plan(WEBCAM), fs.Body(MOUNT)
-    room, box = p.scan["gaps"], (np.array([330.0, -260.0, 0.0]), np.array([420.0, -170.0, 330.0]))      # 낮은 모서리, 높은 모서리
-
-    def shoot(q):
-        photo = photo_at(q)
-        v, u = np.mgrid[0:H, 0:W]
-        o, rays = photo.T[:3, 3], np.stack([(u - K[0, 2]) / K[0, 0], (v - K[1, 2]) / K[1, 1], np.ones((H, W))], -1) @ photo.T[:3, :3].T
-        with np.errstate(divide="ignore", invalid="ignore"):
-            a, b = (box[0] - o) / rays, (box[1] - o) / rays
-        near, far = np.minimum(a, b).max(-1), np.maximum(a, b).min(-1)
-        depth = np.where((near < far) & (near > 0) & ((photo.depth == 0) | (near < photo.depth)), near, photo.depth)
-        space.add(depth, K, photo.T, None, body.own(q))
-        planner.tried(q)
-    space = fs.FreeSpace(room, WEBCAM)
-    space.carve(body, [p.home], room["clear_start"])
-    planner = fs.GapPlanner(space, body, room, WEBCAM, K, (W, H), p.home, 10.0, 4, fs.SMALL_STRIDES)
-    shoot(p.home)
-    before, closest = space.known(), 999.0
-    for _ in range(12):
-        hops, parent, q, _ = planner.next()
-        stops = [planner.nodes[planner.here], *(planner.nodes[h] for h in hops), q]
-        for a, b in zip(stops, stops[1:]):
-            P, R, _, _ = body.spheres(fs.way(a, b))
-            closest = min(closest, (np.linalg.norm(np.maximum(0, np.maximum(box[0] - P, P - box[1])), axis=2) - R).min())
-        planner.add(parent, q)
-        shoot(q)
-    assert space.known() > before + 0.05 and closest > 0
-    assert planner.home(planner.nodes[-1])
-
-
 def test_a_thing_blocks_the_way_and_is_forgotten_when_gone():
     _, body, space, planner = ground(2)
     _, parent, q, _ = planner.next()
@@ -285,32 +253,34 @@ def test_refuses_before_moving(gaps, why):
     assert r.error_code == "REFUSED" and not world["moves"] and not r.away, r.message
 
 
-@pytest.mark.parametrize("why", ["old", "none"])
-def test_starts_from_home_without_a_fresh_scan(gaps, why):
-    """오래된 스캔은 믿지 않고, 스캔이 없어도 시작 자세에서 찍으며 넓혀 간다."""
+@pytest.mark.parametrize("why", ["old", "none", "unscanned"])
+def test_scans_first_without_a_fresh_scan(gaps, why):
+    """방금 한 스캔이 없으면 테이블과 벽부터 스캔하고 거기서 이어 넓힌다. 스캔 없이 넓힌 예전 맵에서도 이어 가지 않는다."""
     from cobot2_gaze.scan_files import load_frame, moving_frames
     ask, _, back, world, _, _, base = gaps
     if why == "old":
         for f in base.glob("snaps/*/pose.json"):
             os.utime(f, (time.time() - 3600,) * 2)
     else:
-        base.rename(base.with_name("other"))
+        base.rename(base.with_name("other" if why == "none" else "20990101_000000_gaps"))
     r = end(ask(job=5)[1], 90)
-    assert r.success and "시작 자세부터" in r.message and not world["moves"], r.message
-    r = end(ask(job=6)[1], 170)
+    assert r.success and "먼저 스캔" in r.message and not world["moves"], r.message
+    r = end(ask(job=6)[1], 240)
     assert r.success and np.allclose(back.joints, plan().home, atol=0.2), r.message
+    rows = [q for _, q in plan().rows(["table", "wall"])]
+    assert np.allclose([m[0] for m in world["moves"]][:len(rows) + 1], [*rows, plan().home])
     s = world["folder"] / "scans" / r.session
-    snaps = load_snaps(s)
-    assert [x.label for x in snaps] == ["home", "gap 1", "gap 2"] and not (s / "base.json").exists() and (s / "mosaic/mosaic.json").exists()
+    first = world["folder"] / "scans" / json.loads((s / "base.json").read_text())["scan"]
+    assert first != base and len(load_snaps(first)) == len(rows) and (first / "mosaic/mosaic.json").exists()
+    assert [x.label for x in load_snaps(s)] == ["gap 1", "gap 2"] and (s / "mosaic/mosaic.json").exists()
     frames = [load_frame(f)[0] for f in moving_frames(s)]                # 이동 중 사진마다 그때의 관절을 안다
     assert frames and all(np.linalg.norm((arm.tool0(f.joints) @ MOUNT)[:3, 3] - f.T[:3, 3]) < 5 for f in frames)
 
 
 def test_goes_on_from_the_map_it_made(gaps):
-    """다시 시키면 앞서 넓힌 맵에 이어 찍는다. 폴더도 그대로 쓴다. 오래되면 처음부터 다시 한다."""
+    """다시 시키면 앞서 넓힌 맵에 이어 찍는다. 폴더도 그대로 쓴다. 오래되면 스캔부터 다시 한다."""
     ask, _, back, world, _, _, base = gaps
-    base.rename(base.with_name("other"))
-    world["photos"] = 4
+    world["photos"] = 5
     first = end(ask(job=6)[1], 170)
     s = world["folder"] / "scans" / first.session
     assert first.success and "이어서" in first.message and len(load_snaps(s)) == 5, first.message
@@ -319,11 +289,12 @@ def test_goes_on_from_the_map_it_made(gaps):
     assert r.success and "이어 합니다" in r.message, r.message
     r = end(ask(job=6)[1], 170)
     assert r.success and r.session == first.session and np.allclose(back.joints, plan().home, atol=0.2), r.message
-    assert [x.label for x in load_snaps(s)] == ["home", *(f"gap {k}" for k in range(1, 7))]
-    for f in s.glob("snaps/*/pose.json"):
+    assert len({x.label for x in load_snaps(s)}) == 7
+    assert sorted(f.name for f in (s / "snaps").iterdir()) == [f"{k:02d}_gap_{k}" for k in range(1, 8)]
+    for f in world["folder"].glob("scans/*/snaps/*/pose.json"):
         os.utime(f, (time.time() - 3600,) * 2)
     r = end(ask(job=5)[1], 90)
-    assert r.success and "시작 자세부터" in r.message, r.message
+    assert r.success and "먼저 스캔" in r.message, r.message
 
 
 def test_stops_by_itself_when_nothing_new_is_seen(gaps, monkeypatch):
@@ -380,7 +351,7 @@ def test_window_button_checks_asks_then_fills(gaps, monkeypatch):
         wait(lambda: link.scan_ready() and link.camera_on(), 8)
         w.fill_gaps()
         wait(lambda: asked and not w.busy(), 60)
-        assert "정밀 맵" in asked[0][0] and any("15 cm" in x for x in asked[0][1]) and not world["moves"]
+        assert "정밀 맵" in asked[0][0] and "테이블과 벽부터 스캔" in asked[0][0] and not world["moves"]
         said["go"] = True
         w.fill_gaps()
         wait(lambda: len(asked) == 2 and not w.busy(), 200)
