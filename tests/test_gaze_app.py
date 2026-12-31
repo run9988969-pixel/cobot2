@@ -467,3 +467,26 @@ def test_arrow_points_where_the_user_looks():
     for way, side in (((1.0, 0, 0), 1), ((-1.0, 0, 0), -1)):
         red = np.argwhere(webcam_picture(frame, maps, eye, np.array(way))[:, :, 2] > 128)
         assert side * (red[:, 1].mean() - 240) > 20 and abs(red[:, 0].mean() - 135) < 3
+
+
+def test_hello_rokey_starts_without_asking(app, monkeypatch):
+    """"헬로 로키"는 묻지 않고 켠다. 켜는 것만으로는 움직이지 않는다. '시작' 버튼은 전처럼 묻는다."""
+    w, gaze, wait, world, _, _, _ = app
+    c, ran, asked = w.calib, [], []
+    wait(lambda: len(gaze.looks) > 10)
+    assert not world["moves"]                                               # 로봇 움직임으로 켜져 있어도 시키기 전에는 가만히 있다
+    c.kind, c.programs, c.gaze_ok = None, [], True
+    monkeypatch.setattr(c, "who_ready", lambda: True)
+    monkeypatch.setattr(c, "ready_to_look", lambda: True)
+    monkeypatch.setattr(c, "ask_live", lambda: asked.append(1))
+    monkeypatch.setattr(c, "run", lambda kind, *cmds: ran.append(cmds[-1]))
+    w.link.asked_live.emit()
+    wait(lambda: ran)
+    assert "move_robot:=true" in ran[0] and not asked
+    w.switch_voice_moves()
+    w.link.asked_live.emit()
+    wait(lambda: len(ran) == 2)
+    assert "move_robot:=false" in ran[1] and not asked
+    c.live()
+    assert asked and len(ran) == 2
+    w.switch_voice_moves()

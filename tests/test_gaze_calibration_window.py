@@ -194,7 +194,7 @@ def test_hello_rokey_opens_the_live_view(window, monkeypatch):
     from cobot2_msgs.msg import GazeRequest
     w, wait, _, _, texts, _, _, _, node, _ = window
     opened, box = [], cw.QtWidgets.QApplication
-    monkeypatch.setattr(w, "live", lambda: opened.append(1))
+    monkeypatch.setattr(w, "live", opened.append)
     pub = node.create_publisher(GazeRequest, "/cobot2/gaze_request", 10)
 
     def ask(action, age=0.0):
@@ -209,7 +209,7 @@ def test_hello_rokey_opens_the_live_view(window, monkeypatch):
     ask(GazeRequest.OPEN)
     end = time.monotonic() + 0.5
     wait(lambda: time.monotonic() > end)
-    assert opened == [1]
+    assert opened == [True]                                                # 묻지 않고 로봇 움직임으로 켠다
 
 
 def test_camera_panel_and_lost_node(window):

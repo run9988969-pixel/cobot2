@@ -123,6 +123,7 @@ class App(QtWidgets.QMainWindow):
         s.table.connect(self.switch_scores)
         saved = read_json(self.saved) or {}
         s.show_scores, self.want_fine, self.want_cameras = bool(saved.get("scores")), bool(saved.get("fine")), bool(saved.get("cameras", True))
+        self.calib.voice_moves = bool(saved.get("voice_moves", True))
         self.maker, self.heard, self.at, self.words = None, "", None, ""       # maker: 정밀 맵을 만드는 프로그램, at: 지금 배경의 폴더
         link.view.connect(self.on_view)
         link.scene.connect(self.on_scene)
@@ -216,6 +217,10 @@ class App(QtWidgets.QMainWindow):
         self.save()
         self.show_cameras()
 
+    def switch_voice_moves(self):
+        self.calib.voice_moves = not self.calib.voice_moves
+        self.save()
+
     def no_webcam(self):
         return "웹캠을 여는 중입니다" if self.calib is not None and self.gaze_on() else "'시작'을 누르면 보입니다"
 
@@ -231,7 +236,7 @@ class App(QtWidgets.QMainWindow):
     def save(self):
         try:
             self.saved.parent.mkdir(exist_ok=True)
-            save_json(self.saved, dict(scores=self.scene.show_scores, fine=self.want_fine, cameras=self.want_cameras))
+            save_json(self.saved, dict(scores=self.scene.show_scores, fine=self.want_fine, cameras=self.want_cameras, voice_moves=self.calib.voice_moves))
         except OSError:
             pass
 
@@ -313,6 +318,7 @@ class App(QtWidgets.QMainWindow):
         m.addAction("정확도 검사 (테이블에 점을 그려 두었을 때)", c.test).setEnabled(idle)
         m.addAction("점수표 끄기" if self.scene.show_scores else "점수표 켜기", self.switch_scores)
         m.addAction("카메라 화면 끄기" if self.want_cameras else "카메라 화면 켜기", self.switch_cameras)
+        m.addAction(f"'헬로 로키'로 켤 때      {'로봇 움직임' if c.voice_moves else '로봇 안 움직임'}", self.switch_voice_moves)
         m.addAction("사용 방법 (캘리브레이션)", c.show_help)
         m.addSeparator()
         m.addAction("앱 끄기", self.close)

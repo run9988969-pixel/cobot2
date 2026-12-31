@@ -645,9 +645,9 @@ def talk(robot):  # noqa: F811
     for n in (gaze, node):
         world["executor"].add_node(n)
     window = threading.Thread(target=gaze_node.run_screen, args=(gaze,), daemon=True)
-    window.start()
     t = Talk(world, back, gaze, node)
     t.keys = keys
+    window.start()                                                     # 첫 안내("준비됐습니다")를 놓치지 않게 들을 준비를 한 뒤에
     try:
         t.wait(lambda: SAY["ready"] in t.said and t.stages and len(gaze.voice.past) > 40)
         yield t
@@ -681,7 +681,8 @@ def test_talk_command_goes_out_only_after_yes_and_return(talk):
     t.say("맞아")
     t.wait(lambda: "END" in t.log)
     assert t.log == ["selection", "THIS", "PLACE_AT", "END"]           # 고른 물건이 먼저, 명령이 나중
-    assert np.allclose(t.back.joints, t.gaze.robot.plan.wait, atol=0.5) and SAY["sent"] in t.said
+    assert np.allclose(t.back.joints, t.gaze.robot.plan.wait, atol=0.5)
+    t.wait(lambda: SAY["sent"] in t.said)                              # 명령을 보낸 다음에 말한다
 
 
 @pytest.mark.parametrize("together", [True, False])

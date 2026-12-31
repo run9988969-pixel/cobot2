@@ -168,7 +168,7 @@ class GazeDialog:
 
     # 사람의 말
     def hello(self):
-        """호출어 "헬로 로키". 시선 화면은 캘리브레이션 창이 켠다. 로봇을 움직일지는 그 창이 사람에게 묻는다."""
+        """호출어 "헬로 로키". 시선 화면은 앱이 묻지 않고 켠다. 켜는 것만으로는 로봇이 움직이지 않는다."""
         if self.active:
             return
         with self.lock:

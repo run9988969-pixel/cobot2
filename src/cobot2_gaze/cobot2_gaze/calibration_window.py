@@ -215,6 +215,7 @@ class Window(QtWidgets.QMainWindow):
         link.ended.connect(self.on_result)
         link.face.connect(self.show_face)
         link.said.connect(self.write)
+        self.voice_moves = True                         # "헬로 로키"로 켜면 로봇도 움직인다
         link.asked_live.connect(self.live_by_voice)
         self.missing = 0
         self.guard = QtCore.QTimer(self, interval=1000, timeout=self.watch_node)
@@ -645,13 +646,14 @@ class Window(QtWidgets.QMainWindow):
         self.say("정확도 검사를 여는 중입니다. 볼 점은 화면에 나옵니다. 로봇은 움직이지 않습니다.")
         self.run("test", self.node_cmd("gaze_node", "start:=test"))
 
-    def live(self):
+    def live(self, moves=None):
+        """moves: 로봇을 움직일지. None이면 묻는다."""
         if self.busy() or not self.who_ready() or not self.ready_to_look():
             return
         if not self.gaze_ok:
             self.say(f"{in_korean(self.store.user())}: 이 웹캠 위치에서 한 시선 보정이 없습니다.\n먼저 '시선'을 골라 보정하세요.", "bad")
             return
-        moves = self.ask_live()
+        moves = self.ask_live() if moves is None else moves
         if moves is None:
             return
         self.live_robot = moves
@@ -662,10 +664,10 @@ class Window(QtWidgets.QMainWindow):
                  self.node_cmd("gaze_node", f"move_robot:={str(moves).lower()}", "voice:=true"))
 
     def live_by_voice(self):
-        """"헬로 로키"라고 했다: '실시간 보기'를 누른 것과 같다. 로봇을 움직일지는 화면에서 고른다."""
+        """"헬로 로키"라고 했다: 묻지 않고 켠다. 켜는 것만으로는 움직이지 않고, 그다음 스페이스나 "로키"에 움직인다."""
         if QtWidgets.QApplication.activeModalWidget() is None and not self.busy():
             self.raise_()
-            self.live()
+            self.live(self.voice_moves)
 
     def ask_live(self):
         """로봇도 움직일지. 취소하면 None"""
