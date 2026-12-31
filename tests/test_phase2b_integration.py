@@ -392,5 +392,43 @@ def test_6dof_pick_pull_out_and_movej_pre_align():
     assert "pick_over" in labels_4d and "pick_above" in labels_4d
 
 
+def test_robot_guards_yaml_loading_and_ik_tcp_consistency():
+    """zones*.yaml robot_guards 로딩, TaskExecutor 주입, verify_ik_tcp_consistency 단일 헬퍼 검증."""
+    from cobot2_control.m0609_arm import verify_ik_tcp_consistency
+
+    for yaml_path in ("src/cobot2_control/config/zones.yaml", "src/cobot2_control/config/zones_real.yaml"):
+        zc = load_zone_config(yaml_path)
+        rg = zc.robot_guards
+        assert rg.ik_j3_limit_deg == 138.0
+        assert rg.ik_other_joint_limit_deg == 358.0
+        assert len(rg.ik_joint_weights) == 6
+        assert rg.ikin_tcp_consistency_tol_mm == 35.0
+        assert rg.min_grip_width_mm == 4.0
+        assert rg.press_clearance_fallbacks_mm == (65.0, 50.0)
+
+    # verify_ik_tcp_consistency: 일치 / 불일치 / FK 미지원 폴백
+    arm_ok = _FakeArmBackend()
+    arm_ok.forward_kinematics_mm = lambda _j: [400.0, 100.0, 200.0, 0.0, 180.0, 0.0]
+    ok, err = verify_ik_tcp_consistency(arm_ok, [0.0] * 6, [405.0, 100.0, 200.0, 0.0, 180.0, 0.0], tol_mm=35.0)
+    assert ok is True and math.isclose(err, 5.0, abs_tol=1e-6)
+
+    arm_bad = _FakeArmBackend()
+    arm_bad.forward_kinematics_mm = lambda _j: [400.0, 100.0, 422.0, 0.0, 180.0, 0.0]
+    ok_bad, err_bad = verify_ik_tcp_consistency(arm_bad, [0.0] * 6, [400.0, 100.0, 200.0, 0.0, 180.0, 0.0], tol_mm=35.0)
+    assert ok_bad is False and math.isclose(err_bad, 222.0, abs_tol=1e-6)
+
+    ok_none, err_none = verify_ik_tcp_consistency(_FakeArmBackend(), [0.0] * 6, [400.0, 100.0, 200.0, 0.0, 180.0, 0.0])
+    assert ok_none is True and err_none is None
+
+    # TaskExecutor 생성 시 arm.configure_ik_guards로 설정이 전달되는지 검증
+    received = {}
+    arm_cfg = _FakeArmBackend()
+    arm_cfg.configure_ik_guards = lambda **kw: received.update(kw)
+    TaskExecutor(arm_cfg, _FakeGripperBackend(), zone_config=load_zone_config("src/cobot2_control/config/zones.yaml"))
+    assert received["j3_limit_deg"] == 138.0
+    assert received["other_joint_limit_deg"] == 358.0
+    assert len(received["joint_weights"]) == 6
+
+
 if __name__ == "__main__":
     raise SystemExit(pytest.main([__file__, "-v"]))

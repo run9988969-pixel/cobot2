@@ -18,6 +18,7 @@ from .m0609_arm import (
     force_delta_norm,
     joint_gap,
     pose_gap,
+    verify_ik_tcp_consistency,
 )
 from .planners import TidySlotManager, apply_keep_level_pose, compute_minimal_open_width_mm, compute_pick_plan
 from .primitives import (
@@ -136,6 +137,14 @@ class TaskExecutor:
         self.arm = arm
         self.gripper = gripper
         self.zone_config = zone_config if zone_config is not None else load_zone_config()
+        configure_guards = getattr(self.arm, "configure_ik_guards", None)
+        if callable(configure_guards):
+            rg = self.zone_config.robot_guards
+            configure_guards(
+                j3_limit_deg=rg.ik_j3_limit_deg,
+                other_joint_limit_deg=rg.ik_other_joint_limit_deg,
+                joint_weights=rg.ik_joint_weights,
+            )
         if registry is None:
             from .skills import build_default_registry
 
@@ -615,20 +624,19 @@ class TaskExecutor:
                     sol_space_candidates=tuple(range(8)),
                 )
                 if ik_j is not None:
-                    use_movej = True
-                    verify_fk = getattr(self.arm, "forward_kinematics_mm", None)
-                    if callable(verify_fk):
-                        fk_pose = verify_fk(ik_j)
-                        if fk_pose is not None:
-                            err_mm = math.dist(fk_pose[:3], plan["above"][:3])
-                            if err_mm > 35.0:
-                                use_movej = False
-                                self._emit_event(
-                                    ctx,
-                                    TaskPhase.APPROACH,
-                                    "pick_pre_align_skip_ikin_tcp_mismatch",
-                                    {"err_mm": round(err_mm, 1), "ik": ik_msg},
-                                )
+                    use_movej, err_mm = verify_ik_tcp_consistency(
+                        self.arm,
+                        ik_j,
+                        plan["above"],
+                        tol_mm=float(self.zone_config.robot_guards.ikin_tcp_consistency_tol_mm),
+                    )
+                    if not use_movej and err_mm is not None:
+                        self._emit_event(
+                            ctx,
+                            TaskPhase.APPROACH,
+                            "pick_pre_align_skip_ikin_tcp_mismatch",
+                            {"err_mm": round(err_mm, 1), "ik": ik_msg},
+                        )
                     if use_movej:
                         self._emit_event(
                             ctx,
@@ -788,7 +796,7 @@ class TaskExecutor:
         thin_object = any(k in t_lbl for k in ("paper", "card", "sandpaper", "ruler", "tissue")) or (
             float(command.target.width_mm) <= 6.0 or float(command.target.height_mm) <= 6.0
         )
-        min_grip_w_mm = 0.0 if thin_object else 4.0
+        min_grip_w_mm = 0.0 if thin_object else float(self.zone_config.robot_guards.min_grip_width_mm)
         self._emit_event(
             ctx,
             TaskPhase.GRASP,

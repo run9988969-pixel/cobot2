@@ -286,6 +286,29 @@ class ArmCsvRecorder:
 # ROS 2 M0609 어댑터
 # ---------------------------------------------------------------------------
 
+def verify_ik_tcp_consistency(
+    arm,
+    ik_joints_deg: Sequence[float],
+    target_pose_mm_deg: Sequence[float],
+    *,
+    tol_mm: float = 35.0,
+) -> Tuple[bool, Optional[float]]:
+    """DRCF `/motion/ikin` 해가 활성 TCP 기준인지 FK로 교차 검증합니다.
+
+    일부 DRCF 버전에서 `/motion/ikin`이 활성 TCP 대신 플랜지(Z=0) 기준 해를 반환해
+    222 mm 오프셋 돌진을 일으키는 문제를 차단하는 공통 단일 가드입니다.
+    반환: `(ok, err_mm)` (`forward_kinematics_mm` 미지원/실패 시 `(True, None)`).
+    """
+    verify_fk = getattr(arm, "forward_kinematics_mm", None)
+    if not callable(verify_fk):
+        return True, None
+    fk_pose = verify_fk(ik_joints_deg)
+    if fk_pose is None:
+        return True, None
+    err_mm = float(math.dist(fk_pose[:3], target_pose_mm_deg[:3]))
+    return (err_mm <= float(tol_mm)), err_mm
+
+
 class M0609Arm:
     """`dsr_controller2` 서비스와 `/rt_topic/*` 토픽을 감싸는 비동기 M0609 어댑터."""
 
@@ -332,6 +355,10 @@ class M0609Arm:
         self._spin_fn = spin_fn
         self._use_rt_topics = bool(use_rt_topics)
         self._rt_stale_s = max(0.05, float(rt_stale_s))
+        # zones*.yaml `robot_guards`에서 주입되는 IK 임시 가드/가중치 기본값
+        self._ik_j3_limit_deg: float = 138.0
+        self._ik_other_joint_limit_deg: float = 358.0
+        self._ik_joint_weights: Tuple[float, ...] = (1.0, 1.0, 1.0, 2.5, 1.5, 2.5)
 
         ns = namespace.rstrip("/")
         ctrl = controller.strip("/")
@@ -614,6 +641,19 @@ class M0609Arm:
         self._note_fallback("check_motion")
         return int(self._call_service("check_motion", timeout=timeout).status)
 
+    def configure_ik_guards(
+        self,
+        *,
+        j3_limit_deg: float,
+        other_joint_limit_deg: float,
+        joint_weights: Sequence[float],
+    ) -> None:
+        """`zones*.yaml`의 `robot_guards` 값을 어댑터 IK 필터에 반영합니다."""
+        self._ik_j3_limit_deg = float(j3_limit_deg)
+        self._ik_other_joint_limit_deg = float(other_joint_limit_deg)
+        if len(joint_weights) == 6:
+            self._ik_joint_weights = tuple(float(v) for v in joint_weights)
+
     def solve_ik_deg(
         self,
         pose_mm_deg: Sequence[float],
@@ -649,13 +689,15 @@ class M0609Arm:
                 if not bool(res.success):
                     continue
                 cand = [float(v) for v in list(res.conv_posj)[:6]]
-                # DRCF /motion/ikin은 J3 관절 한계(±150°) 및 과도한 접힘(Body 2-4 자가충돌, ~142°+) 해를 반환할 수 있어 필터링합니다.
-                if abs(cand[2]) > 138.0 or any(abs(cand[i]) > 358.0 for i in (0, 1, 3, 4, 5)):
+                # MoveIt/FCL 자가충돌 검사 전환 전 임시 관절 한계 필터 (zones*.yaml robot_guards 참조)
+                if abs(cand[2]) > self._ik_j3_limit_deg or any(
+                    abs(cand[i]) > self._ik_other_joint_limit_deg for i in (0, 1, 3, 4, 5)
+                ):
                     continue
                 if cur_j is None or len(cur_j) < 6:
                     return cand, f"reachable(sol_space={int(ss)})"
                 # 손목 비틀림(J4/J6)과 J5 급변을 줄이는 해공간을 우선 선택합니다.
-                weights = (1.0, 1.0, 1.0, 2.5, 1.5, 2.5)
+                weights = self._ik_joint_weights
                 cost = sum(weights[i] * abs(cand[i] - float(cur_j[i])) for i in range(6))
                 if cost < best_cost:
                     best_cost = cost

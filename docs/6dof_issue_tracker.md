@@ -1,0 +1,129 @@
+# 6-DoF 전이 · 아키텍처 결정 및 이슈 추적 문서
+
+6-DoF 파지·동작 전이 및 시뮬레이션·제어 고도화 과정의 **아키텍처·모듈 수준 결정(`A-XX`)**과 **세부 이슈(`I-XX`)**를 **`배경/문제 정의 → 발견 근거 → 원인·대안 비교 → 채택 구조/변경 → 검증 → 잔여 한계·만료 조건`** 형식으로 누적 관리합니다.
+
+*(구조적 기술 부채 전체 목록은 [known_issues_and_backlog.md](known_issues_and_backlog.md), 통합 아키텍처 계획은 [closed_loop_orchestrator_plan.md](closed_loop_orchestrator_plan.md) 참조)*
+
+---
+
+## 1. 아키텍처 · 모듈 수준 결정 및 전환 기록 (`A-01` ~ `A-06`)
+
+| ID | 상태 | 결정 / 전환 주제 | 핵심 변화 및 경계 |
+| :--- | :--- | :--- | :--- |
+| **A-01** | 구현 중 | **4-DoF → 6-DoF 파이프라인 단계적 전이** | 인식(`grasp_6dof_selector.py`) → `PRESS`(`surface_normal.py`, `skills.py`) → `PICK`(`planners.py`, `executor.py`) 순 전이. `PLACE_*`는 다음 단계 |
+| **A-02** | 채택 | **휴리스틱 우회 기각 → 물리·기하 기반 정석 전이** | `click_surface_bias` 기각. 클릭은 CC 시드로만 유지하고 `MoveJ` 정렬 + `-approach_axis` pull-out + 향후 NBV/누적 장애물 맵으로 해결 |
+| **A-03** | 설계 확정 (미구현) | **MoveIt 2 점진 통합 및 단일 제어권 경계** | 1차: 읽기 전용 `compute_ik` + `check_state_validity`(제어권 영향 없음) / 2차: `cobot2_control` 하위 어댑터(`plan_only` 또는 상호 배타 전환) |
+| **A-04** | 1차 완료 | **임시 가드 · 하드웨어 보정의 설정 외부화 계층** | `zones*.yaml` `robot_guards:` 단일 원본 + 만료/재측정 조건 명시 + 공통 헬퍼(`verify_ik_tcp_consistency`) 통합 |
+| **A-05** | 부분 완료 | **HMI 표시 상태와 요청 입력 상태 분리** | `ent_zg` echo-back 차단(`97b096e`) 및 `sampling_mode` 별칭 초기화 완료. `ent_label` 표시/입력 분리 잔여 |
+| **A-06** | 계획 (미착수) | **배치(`PLACE_*`) 6-DoF 계약 및 다중 시점(NBV) 확장** | `T_obj_tcp` 유지 또는 재파지(re-grasp) 경계 정의, `needs_nbv` → 다중 시점 장애물 누적, `ik_checker_fn` 연결 |
+
+### A-03 목표 경계 구조 (`cobot2_control` 단일 제어권 + MoveIt 2 점진 결합)
+
+```mermaid
+flowchart TD
+    UI["cobot2_hmi / task_orchestrator"] -->|"ExecuteTask / ManualMove / emergency_stop"| CTRL["cobot2_control (단일 제어권)"]
+    CTRL -->|"1차(읽기 전용): compute_ik / check_state_validity"| MG_RO["MoveIt 2 move_group (SRDF + URDF 자가충돌)"]
+    CTRL -->|"2차(자유 공간 계획): plan_only 또는 상호 배타 전환"| MG_PLAN["MoveIt 2 PlanningScene / OMPL"]
+    CTRL -->|"접촉 구간: DESCEND / PULL-OUT / PRESS + F/T 가드"| DSR["dsr_controller2 / dsr_moveit_controller"]
+```
+
+- **A-01 (4-DoF → 6-DoF 전이 현황)**: 파지 추정은 `local_antipodal_6dof`가 구현되었으나 기본값은 아직 `local_antipodal`(4-DoF). 실행 계층은 `PRESS`와 `PICK` 비수직 진입/인출까지 6-DoF 전환됨(`is_topdown` 이중 분기는 전체 6-DoF 안정화 후 단일 계획기로 통일 예정). `PLACE_*`는 `pitch=180°` 수직 고정 상태.
+- **A-02 (정석 vs 우회로 경계)**: 클릭 위치 법선을 접근 방향으로 강제하는 방식(`click_surface_bias`)은 사람 입력에 의존하는 shortcut으로 기각. 단일 시점 가림(I-06)은 NBV 및 누적 장애물 표현으로 해소.
+- **A-03 (MoveIt 2 + `dsr_moveit2` 실확인 사항)**: `dsr_moveit_config_m0609`의 `moveit_controllers.yaml`은 `dsr_moveit_controller`(`action_ns: follow_joint_trajectory`)를 사용. 상위 노드가 `move_group`에 직접 이동 명령을 보내면 이중 제어권 충돌이 발생하므로, **1차는 읽기 전용 검사기로만 연결**하고 **2차 실행 연동은 반드시 `cobot2_control` 내부 어댑터로 격리**함. 실기 `dsr_moveit_controller`와 `dsr_controller2` 동시 로드/전환 제약은 2차 도입 시 실측 검증 필요.
+- **A-04 (보정값의 만료 조건 원칙)**: 현재 하드웨어·드라이버 구성(M0609 + RG2 + D435i + 현재 DRCF 버전)이 유지되는 동안 상수로 쓰되, 코드 밖 YAML(`robot_guards:`)로 분리하고 재검증/제거 트리거(DRCF 업데이트, 그리퍼·패드 교체, MoveIt 자가충돌 도입 등)를 명시함.
+
+---
+
+## 2. 세부 이슈 추적 현황 (`I-01` ~ `I-07`)
+
+| ID | 상태 | 제목 | 관련 커밋 / 산출물 |
+| :--- | :--- | :--- | :--- |
+| **I-01** | 해결 | 비수직 `PRESS` 손목 ZYZ `+90°` 누적 · `J3` 한계/자가충돌(`DRCF 1207`/`9012`) · 부팅 TCP 레이스 | `f745d28`, `runs/phase2_gz_live_verify/press_trace.json` |
+| **I-02** | 해결 | HMI `ent_zg` 표시·입력 결합으로 인한 직전 `Zg` 값 echo-back 덮어쓰기 | `97b096e`, `runs/debug_cyl/{reproduced_stale_zg_205,actual_6dof_no_stale_zg}.png` |
+| **I-03** | 해결 | `grasp_6dof_sampling_mode` 고정값이 `_world`/`_hybrid` 알고리즘 별칭을 덮어씀 | `97b096e`, `runs/phase2_6dof_pick_verify/summary.json` |
+| **I-04** | 해결 | 비수직 6-DoF `PICK`의 `+Z` 수직 상승 충돌(`287.5 N`) → `MoveJ` 사전 정렬 + `-approach_axis` pull-out | `97b096e`, `runs/phase2_6dof_pick_verify/{before_plan,after_plan,summary}.json` |
+| **I-05** | 부분 해결 | `fruits` 씬 `apple`/`pineapple` 스폰 겹침(`4.8 mm`) 및 구형 접촉 미세 진동 | `97b096e` (`cobot2_scene_fruits.sdf`) |
+| **I-06** | 미해결 | 단일 시점 RGB-D 천장 가림으로 인한 `rg2_base_link` 충돌 사각지대 | `runs/debug_cyl/v2_{13s_world,71s_exec}.png` |
+| **I-07** | 진행 중 (외부화 완료) | 임시 IK/자가충돌 가드 코드 하드코딩 및 `verify_ik_tcp_consistency` 중복 제거 | `zones*.yaml`, `task_types.py`, `m0609_arm.py`, `skills.py`, `executor.py` |
+
+---
+
+## I-01 — 비수직 `PRESS` 손목 ZYZ 누적 · `J3` 한계/자가충돌 · 부팅 TCP 레이스
+- **문제 정의**: 벽면 수평 버튼 `PRESS` 시 클릭마다 손목 `J6`가 `+90°`씩 누적 회전하고, 벽면 인접 자세에서 `DRCF 1207`(`J3=150.2° > 150°`) 및 `DRCF 9012`(Body 2–4 자가충돌, `J3=144.2°`)가 발생. 또한 기동 직후 `/sim/register_tcp` 완료 전 외부 명령이 진입하면 `ACTIVE TCP=""` 상태로 벽면 충돌(`-834.8 N`).
+- **발견 근거**: Gazebo `wall_press` 라이브 실행 로그(`press_trace.json`, `python3_158413_1798679545105.log`).
+- **원인 · 기각 대안**:
+  - `R_cur`에서 Rodrigues 최소 회전으로 만든 `R_min`은 이미 Doosan `link_6` TCP 프레임인데 `R_LINK6_TO_RG2.T` 보정이 포함된 `grasp_quat_to_doosan_zyz()`를 다시 호출함.
+  - `task_executor_node`에서 `_auto_boot_lookout` 스레드가 `sleep(delay_s)` 이후에야 `_busy=True`를 잡아 초기 경쟁 창이 열림.
+  - *기각*: `MoveL` 회전 진입 유지(손목 급변·특이점·벽면 충돌 위험).
+- **변경 내용 (`f745d28`)**:
+  - `skills.py`: `Rotation.from_matrix(R_min).as_euler("ZYZ", degrees=True)` 직접 변환, `clearance` 폴백 탐색, `8 mm` 잔류 외력 릴리스 후 `SAFETY_FORCE` 복원.
+  - `m0609_arm.py`: `solve_ik_deg()` 손목 가중치 및 `J3` 필터 추가(I-07에서 YAML로 외부화).
+  - `task_executor_node.py`: `__init__`에서 `_busy=True` 선점 및 `try/finally` 전체 감싸기.
+  - `cobot2_scene_wall_press.sdf`: `front_task_wall` `X: 0.61 -> 0.77 m` 이격.
+- **검증**: Gazebo `wall_press` 수평 버튼 `PRESS` `SUCCEEDED`, 3회 연속 `J6` 드리프트 `0.000°`.
+- **잔여 한계 · 만료 조건**: `slanted_button_panel`은 `<static>true</static>` 강체라 `10 mm/s` 접촉 시 순간 `171.1 N` 스파이크 발생(스프링 `prismatic` 전환 후보). `J3` 필터는 MoveIt/FCL 자가충돌 검사 도입 시 제거 예정(I-07).
+
+---
+
+## I-02 — HMI `ent_zg` 표시·입력 결합 echo-back
+- **문제 정의**: `surface_press`로 경사 버튼(`Z=205.6 mm`)을 클릭한 뒤 `local_antipodal_6dof` 모드로 전환해 선반 아래 원기둥(`Z=99~199 mm`)을 클릭하면, 파지점이 원기둥 위 허공(`Zg=206 mm`)에 생성됨.
+- **발견 근거**: HMI 로그(`python3_157727_1798679537966.log`) 및 라이브 스냅샷 재현 (`runs/debug_cyl/reproduced_stale_zg_205.png` vs `actual_6dof_no_stale_zg.png`).
+- **원인**: `camera_panel.py`의 `_sync_fields_from_target()`가 이전 서버 응답(`205.6 mm`)을 편집 칸 `ent_zg`에 채우고, `_on_left_release()`가 `lock_manual_w_z` 체크박스 해제 상태에서도 `ent_zg`를 `override_grasp_z_m`로 무조건 재전송함.
+- **변경 내용 (`97b096e`)**: `ov_zg` 파싱·전송을 `if self.lock_manual_w_z.get():` 내부로 이동하고, `Zg` 막대 문구를 `수동 고정` / `서버 값 표시` / `자동`으로 구분.
+- **검증**: `tests/test_phase1_infra.py::test_camera_panel_zg_override_guarded_by_lock` 통과 (`7/7`).
+- **잔여 한계**: `ent_label`에도 동일한 서버 응답→다음 클릭 요청 재전송 패턴이 남아 있음(별도 정리 후보).
+
+---
+
+## I-03 — `grasp_6dof_sampling_mode` 고정값에 의한 알고리즘 별칭 덮어쓰기
+- **문제 정의**: HMI에서 `local_antipodal_6dof_world` / `local_antipodal_6dof_hybrid`를 선택·적용해도 파지 접근 각도가 바뀌지 않음.
+- **발견 근거**: 로그 `python3_162707_1798681832597.log`에 세 모드 모두 `grasp_6dof_sampling_mode='camera_cone'`으로 기록됨.
+- **원인**: `grasp_estimator_node.py`는 `grasp_6dof_sampling_mode`가 비어 있지 않으면(`""`가 아니면) 알고리즘 접미사(`_world`/`_hybrid`)보다 우선 적용하는데, HMI가 이전 값(`camera_cone`)을 유지한 채 `적용`함.
+- **변경 내용 (`97b096e`)**: `task_config_panel.py`에서 알고리즘 콤보박스 변경 시 `var_sampling_mode`를 `""`로 초기화하고 라벨을 `샘플링(빈값=자동):`으로 명시. `grasp_estimator_node.py`는 별칭 덮어쓰기 발생 시 경고 로그 출력.
+- **검증**: Gazebo `fruits` 씬 실측(`runs/phase2_6dof_pick_verify/summary.json`)에서 `camera_cone`(`tilt=32.2°`), `world_alias`(`tilt=20.0°`), `hybrid_alias`(`tilt=26.1°`) 3종 분기 확인.
+
+---
+
+## I-04 — 비수직 6-DoF `PICK`의 `+Z` 상승 충돌 → `MoveJ` 사전 정렬 + `-approach_axis` pull-out
+- **문제 정의**: 선반 아래 서 있는 원기둥을 비수직 6-DoF로 파지(`close_gripper`)한 직후 `LIFT/lift_object`에서 `287.5 N > 20.0 N` `FORCE_EXCEEDED` 발생.
+- **발견 근거**: `python3_162661_1798681822892.log`, `runs/phase2_6dof_pick_verify/before_plan.json` (`has_pull_out=false`, `lift_delta=[0.0, 0.0, +142.2] mm`).
+- **원인 · 기각 대안**:
+  - `compute_pick_plan()`이 `pre_xyz`만 `-approach_axis`로 계산하고, 진입(`pick_up → pick_over`) 및 인출(`lift`)은 월드 `+Z` 기준을 그대로 사용함.
+  - *기각*: 클릭 픽셀 표면 법선 편향(`click_surface_bias`) — 사용자 클릭에 의존하는 휴리스틱 우회로이므로 기각하고, 정석 6-DoF 실행 대칭화로 해결.
+- **변경 내용 (`97b096e`)**:
+  - `planners.py`: `_clamp_ray_to_bounds()`로 경계에서도 접근축 방향을 보존하고, `is_topdown=False`(`abs(approach_axis.z) < 0.94`)일 때 `pull_out`을 `-approach_axis` 직선 인출로 계산 후 해당 XY에서 수직 `lift`.
+  - `executor.py`: 비수직 `PICK` 진입 시 `solve_ik_deg(sol_space=0..7)` + FK TCP 일관성 검증 통과 시 `MoveJ`(`pick_pre_align`) 사전 정렬, 파지 후 `pick_pull_out` → `pick_lift` 순차 실행.
+- **검증**:
+  - 단위/통합: `after_plan.json`(`dot(pull_out, -approach_axis)=1.000000`), `test_6dof_pick_pull_out_and_movej_pre_align` 통과 (`28/28`).
+  - Gazebo 실물리(`fruits` 씬, `headless:=true`): `pick_pre_align_movej` → `descend_to_grasp` → `close_gripper` → `pull_out_object` → `lift_object` → `place_at_release` → **`SUCCEEDED`** (`runs/phase2_6dof_pick_verify/summary.json`).
+- **잔여 한계**: `PLACE_AT`/`PLACE_ON_OBJECT` 배치 자세는 여전히 `pitch=180°` 수직 기준. `is_topdown` 분기(`0.94`)는 단일 6-DoF 계획기로 통일 시 제거 예정.
+
+---
+
+## I-05 — `fruits` 씬 `apple`/`pineapple` 스폰 겹침 및 구형 접촉 미세 진동
+- **문제 정의**: `cobot2_scene_fruits.sdf` 기동 직후 `storage_box` 위 `apple`이 튕기며 미세 진동함.
+- **발견 근거**: `cobot2_scene_fruits.sdf`에서 `apple (0.49, 0.32, r=0.036)`과 `pineapple (0.43, 0.34, r=0.032)` 중심 거리가 `63.2 mm < 68.0 mm`(`4.8 mm` 겹침). 테스트 중 `gui:=false` 오타로 `gz sim server` 3개 + `gui` 4개가 중복 기동되어 CPU 포화가 겹침.
+- **변경 내용 (`97b096e`)**: `apple (0.55, 0.32)`, `pineapple (0.41, 0.34)`, `banana (0.37, 0.22)`로 이격하고 `gz sdf -k` `Valid.` 확인.
+- **잔여 한계**: 순수 `<sphere>` 1점 접촉 + `mu=1.40`(감쇠 없음) 구조이므로 단일 GUI 창에서 미세 진동 잔존 여부를 재확인한 뒤 필요 시 접촉 감쇠/보조 평면 패드를 반영.
+
+---
+
+## I-06 — 단일 시점 RGB-D 천장 가림으로 인한 `rg2_base_link` 충돌 사각지대 *(미해결)*
+- **문제 정의**: 선반(`overhang_shelf`) 아래에 쓰러진 원기둥 파지 시 `고도=90°`(수직) 후보가 충돌 필터를 통과하고 실제 `APPROACH` 중 선반에 충돌(`23.3 N`).
+- **발견 근거**: 오프라인 지오메트리 재현에서 천장 아랫면(`Z=0.235`)·윗면(`Z=0.255`) 점이 보이면 `rg2_base_link`가 `198`점 충돌로 정상 탈락하나, 앞 모서리 두 점(`[0.4644, -0.130, 0.235/0.255]`)만 보이면 `hit=False`로 통과함 (`runs/debug_cyl/v2_{13s_world,71s_exec}.png`).
+- **정석 대응 방향**: 클릭 편향 우회 대신 **NBV(자동 다중 시점 관측)** + **누적 장애물 포인트/복셀 맵**(또는 `PlanningScene`/OctoMap) 및 `grasp_6dof_selector.py`의 `ik_checker_fn` 연결로 해소.
+
+---
+
+## I-07 — 임시 IK/자가충돌 가드 외부화 및 중복 검증 헬퍼 통합 *(1차 완료)*
+- **문제 정의**: `m0609_arm.py`(`138.0°`, `358.0°`, 가중치), `skills.py`(`65.0, 50.0`, `err_mm > 35.0`), `executor.py`(`err_mm > 35.0`, `min_grip_width_mm=4.0`)에 경험적 값과 동일 방어 로직이 하드코딩/중복되어 있음.
+- **원인**: `wall_press` 테스트 중 `DRCF 1207`/`9012` 및 `/motion/ikin` 플랜지-TCP 불일치를 막기 위해 빠르게 추가된 가드들이 코드에 직접 남음.
+- **변경 내용**:
+  - `task_types.py`: `RobotGuardConfig` 데이터클래스 및 `ZoneConfig.robot_guards` 파싱 추가.
+  - `zones.yaml`, `zones_real.yaml`: `robot_guards:` 섹션에 값과 **만료/재측정 조건** 명시.
+  - `m0609_arm.py`: `verify_ik_tcp_consistency()` 공통 헬퍼 및 `M0609Arm.configure_ik_guards()` 추가.
+  - `skills.py`, `executor.py`: 중복 `err_mm > 35.0` 제거 및 `robot_guards` 설정 참조로 전환.
+- **만료 조건 및 MoveIt 전환 경계**:
+  - **1차 MoveIt (읽기 전용 `compute_ik` + `check_state_validity`)**: `cobot2_control` → `dsr_controller2` 단일 제어권에 영향 없음. 연결 완료 시 `ik_j3_limit_deg=138.0` 및 `press_clearance_fallbacks_mm` 제거, `ik_other_joint_limit_deg`는 URDF `<limit>` 직접 파싱으로 대체.
+  - **2차 MoveIt (`move_group` 자유 공간 궤적 계획)**: `cobot2_control` 내부/하위 어댑터(`plan_only` 또는 상호 배타 전환)로 격리해 `dsr_moveit_controller`(`follow_joint_trajectory`)와의 이중 제어권 충돌을 방지.
+  - `ikin_tcp_consistency_tol_mm=35.0`은 DRCF 버전 변경 시, `min_grip_width_mm=4.0`은 그리퍼/패드 교체 시 재검증.

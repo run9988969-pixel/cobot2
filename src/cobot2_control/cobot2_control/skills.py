@@ -10,7 +10,7 @@ import numpy as np
 from scipy.spatial.transform import Rotation
 
 from .executor import SkillRegistry, TaskExecutor, _RunContext
-from .m0609_arm import grasp_quat_to_doosan_zyz, pose_matrix
+from .m0609_arm import grasp_quat_to_doosan_zyz, pose_matrix, verify_ik_tcp_consistency
 from .planners import apply_keep_level_pose, compute_place_on_object_pose
 from .primitives import (
     AnyOf,
@@ -375,11 +375,12 @@ def _skill_press(executor: TaskExecutor, command: TaskCommand, ctx: _RunContext)
                 ref_j = executor.arm.get_joints()
             except Exception:
                 ref_j = None
-            # J3 한계(±150°)로 default clearance 지점이 접히면 더 앞쪽(버튼에서 65/50 mm) 후보도 탐색합니다.
+            # MoveIt/FCL 자가충돌 도입 전 임시 폴백: default clearance 지점이 접히면 설정된 축소 이격 후보 탐색
+            rg = executor.zone_config.robot_guards
             ik_j = None
             ik_msg = ""
             chosen_above = above_pose
-            for clr_cand in (clearance, 65.0, 50.0):
+            for clr_cand in (clearance, *rg.press_clearance_fallbacks_mm):
                 p_cand = p_surf - float(clr_cand) * appr
                 p_cand[2] = float(np.clip(p_cand[2], bounds.min_z_mm, bounds.max_z_mm))
                 cand_pose = [float(p_cand[0]), float(p_cand[1]), float(p_cand[2])] + ori
@@ -393,23 +394,20 @@ def _skill_press(executor: TaskExecutor, command: TaskCommand, ctx: _RunContext)
                     break
             pre_pose = chosen_above
             above_pose = chosen_above
-            # DRCF 버전에 따라 /motion/ikin이 활성 TCP 대신 플랜지(Z=0) 기준 해를 반환할 수 있으므로
-            # get_pose/fkin 일관성 검증으로 222 mm 오프셋 돌진을 차단합니다.
             if ik_j is not None:
-                use_movej = True
-                verify_fk = getattr(executor.arm, "forward_kinematics_mm", None)
-                if callable(verify_fk):
-                    fk_pose = verify_fk(ik_j)
-                    if fk_pose is not None:
-                        err_mm = math.dist(fk_pose[:3], pre_pose[:3])
-                        if err_mm > 35.0:
-                            use_movej = False
-                            executor._emit_event(
-                                ctx,
-                                TaskPhase.APPROACH,
-                                "press_pre_align_skip_ikin_tcp_mismatch",
-                                {"err_mm": round(err_mm, 1), "ik": ik_msg},
-                            )
+                use_movej, err_mm = verify_ik_tcp_consistency(
+                    executor.arm,
+                    ik_j,
+                    pre_pose,
+                    tol_mm=float(rg.ikin_tcp_consistency_tol_mm),
+                )
+                if not use_movej and err_mm is not None:
+                    executor._emit_event(
+                        ctx,
+                        TaskPhase.APPROACH,
+                        "press_pre_align_skip_ikin_tcp_mismatch",
+                        {"err_mm": round(err_mm, 1), "ik": ik_msg},
+                    )
                 if use_movej:
                     executor._emit_event(
                         ctx,

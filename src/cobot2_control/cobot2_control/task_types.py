@@ -282,6 +282,21 @@ class WorkspaceBounds:
 
 
 @dataclass
+class RobotGuardConfig:
+    """하드웨어·드라이버 보정 및 MoveIt 전환 전 임시 IK/자가충돌 가드 설정 (외부화 단일 원본).
+
+    각 필드의 만료/재측정 조건은 `zones.yaml` 및 `docs/6dof_issue_tracker.md` 참조.
+    """
+
+    ik_j3_limit_deg: float = 138.0
+    ik_other_joint_limit_deg: float = 358.0
+    ik_joint_weights: Tuple[float, ...] = (1.0, 1.0, 1.0, 2.5, 1.5, 2.5)
+    ikin_tcp_consistency_tol_mm: float = 35.0
+    min_grip_width_mm: float = 4.0
+    press_clearance_fallbacks_mm: Tuple[float, ...] = (65.0, 50.0)
+
+
+@dataclass
 class ZoneConfig:
     floor_z_mm: float = 99.0
     floor_gap_mm: float = 8.0
@@ -295,6 +310,7 @@ class ZoneConfig:
     defaults: Dict[str, Any] = field(default_factory=dict)
     zones: Dict[str, List[float]] = field(default_factory=dict)
     tidy_slots: List[List[float]] = field(default_factory=list)
+    robot_guards: RobotGuardConfig = field(default_factory=RobotGuardConfig)
     config_path: Optional[Path] = None
 
     def resolve_hand_eye_path(self) -> Optional[Path]:
@@ -341,6 +357,19 @@ def load_zone_config(path: Optional[Union[str, Path]] = None) -> ZoneConfig:
         if name == "tidy_tray" and "slots_base_pose_mm" in spec:
             tidy_slots = [[float(v) for v in pose] for pose in spec["slots_base_pose_mm"]]
 
+    rg_raw = raw.get("robot_guards", {}) or {}
+    weights_raw = rg_raw.get("ik_joint_weights", [1.0, 1.0, 1.0, 2.5, 1.5, 2.5])
+    if len(weights_raw) != 6:
+        raise ValueError(f"robot_guards.ik_joint_weights는 길이 6이어야 합니다: {weights_raw}")
+    robot_guards = RobotGuardConfig(
+        ik_j3_limit_deg=float(rg_raw.get("ik_j3_limit_deg", 138.0)),
+        ik_other_joint_limit_deg=float(rg_raw.get("ik_other_joint_limit_deg", 358.0)),
+        ik_joint_weights=tuple(float(v) for v in weights_raw),
+        ikin_tcp_consistency_tol_mm=float(rg_raw.get("ikin_tcp_consistency_tol_mm", 35.0)),
+        min_grip_width_mm=float(rg_raw.get("min_grip_width_mm", 4.0)),
+        press_clearance_fallbacks_mm=tuple(float(v) for v in rg_raw.get("press_clearance_fallbacks_mm", [65.0, 50.0])),
+    )
+
     return ZoneConfig(
         floor_z_mm=float(ws.get("floor_z_mm", 99.0)),
         floor_gap_mm=float(ws.get("floor_gap_mm", 8.0)),
@@ -354,6 +383,7 @@ def load_zone_config(path: Optional[Union[str, Path]] = None) -> ZoneConfig:
         defaults=defaults,
         zones=zones,
         tidy_slots=tidy_slots,
+        robot_guards=robot_guards,
         config_path=cfg_path.resolve(),
     )
 

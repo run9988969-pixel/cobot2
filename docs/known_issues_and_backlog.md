@@ -1,9 +1,10 @@
 # Known Issues, Technical Debt & Backlog
 
 2026-12-28 실기 검증 및 코드 점검에서 확인된 **미해결 과제·보류된 기술 부채·차기 마일스톤**을 간략히 정리한 문서입니다.  
-*(개선 전 기준선 산출물 및 상세 HTML 리포트는 로컬 `runs/reports/index.html` 참조)*
+*(개선 전 기준선 산출물 및 상세 HTML 리포트는 로컬 `runs/reports/index.html`, 6-DoF 전이·시뮬레이션 이슈 추적은 [6dof_issue_tracker.md](6dof_issue_tracker.md) 참조)*
 
-## 1. 최근 해결 완료 (`2026-12-28` ~ `2026-12-29`)
+## 1. 최근 해결 완료 (`2026-12-28` ~ `2026-12-31`)
+- **6-DoF `PICK` 대칭화 · HMI `Zg`/별칭 수정 · `robot_guards` 외부화 (`f745d28`, `97b096e`~)**: 비수직 `PRESS` 손목 ZYZ 누적·부팅 TCP 레이스 해소, HMI `ent_zg` echo-back 가드 및 `sampling_mode` 별칭 초기화, 비수직 `PICK`의 `MoveJ` 사전 정렬 + `-approach_axis` pull-out(`fruits` 씬 실물리 `SUCCEEDED`), 임시 IK/자가충돌 가드(`ik_j3_limit_deg`, `ik_other_joint_limit_deg`, `ik_joint_weights`, `ikin_tcp_consistency_tol_mm`, `min_grip_width_mm`, `press_clearance_fallbacks_mm`)를 `zones*.yaml` `robot_guards:`로 외부화하고 `verify_ik_tcp_consistency()` 중복 제거. 상세 발견·검증·만료 조건은 [6dof_issue_tracker.md](6dof_issue_tracker.md) 참조.
 - **`Constraints.copy_with()` 필드 누락 수정 · HMI `HANDOVER hybrid` & 레이아웃 교정 (`2026-12-29`)**: `Constraints.copy_with()`의 수동 16개 필드 열거를 `dataclasses.replace()`로 교체해 `enable_closed_loop_refine=False` 및 `transit_gripper_width_mm`·`finger_margin_per_side_mm` 등 5개 필드가 기본값(`True`)으로 되돌아가던 회귀 해소; HMI `HANDOVER` 해제 모드에 `hybrid`(당김·수령 확인 버튼 병행) 추가 및 기본값 전환, `2-Step 근접 재관측` 기본 체크 해제; 주/2차 타깃 소수점 `.1f` 포맷 + `wraplength` 고정 및 우측 탭 자연 높이/수동 패널 여백 조정으로 우측 잘림 및 RG2 버튼 눌림 해소.
 - **범용 안전·인식·HMI 개선 이식 (`2026-12-29`)**: `GRIPPER_OCCUPIED` 실물 그리퍼 빈손 교차 검증, 초기 측정 폭 하한 개방 보정, `grasp_estimator_node` 촬영 시각(`depth_stamp`) TF 조회·실패 시 기존 `/cobot2/primary_target` 미덮어쓰기·실시간 손가락 끝/영상 멈춤 경고, HMI·`task_executor_node` `~/.ros/log` 영속 로깅, HMI 바닥 높이 서버 자동 동기화, 끊김 시 FPS `0.0` 표시, 실기 `zones_real.yaml`/`cobot2_real_app.launch.py` 기본 `enable_closed_loop_refine: false` 전환 (`grip_force_n: 15.0 N` 유지).
 - **`/cobot2/emergency_stop` 직통 서비스 추가 (`3c9407f`)**: `Trigger` 기반 복구 서비스(`/cobot2/recover_place_down`, `/cobot2/recover_release`)에도 `cancel_event`를 연결해 실행 중인 Action/Service 종류와 무관하게 비상 정지 및 Fail-Hold 유지 가능. 잠재 `recover_release_here()` 오타 및 직통 정지 시 `rcl_action` 상태 전이(`EXECUTING → abort()`) 오류 함께 수정.
