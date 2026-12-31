@@ -240,7 +240,7 @@ def test_fine_map_from_photos_taken_on_the_way(tmp_path):
     old = tmp_path / "20251231_000000_sweep"                             # 이동 중 사진이 없는 예전 스캔
     old.mkdir()
     flat_scan(old, moving=False)
-    with pytest.raises(ValueError, match="다시 스캔"):
+    with pytest.raises(ValueError, match="맵 넓히기"):
         make_fine(old)
 
 
