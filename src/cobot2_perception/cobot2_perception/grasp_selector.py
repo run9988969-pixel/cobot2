@@ -161,6 +161,135 @@ def _extract_interior_anchors(
     return anchors, heart, reach
 
 
+def evaluate_plane_cross_section(
+    pts_2d: np.ndarray,
+    anchor_2d: np.ndarray,
+    u_close: np.ndarray,
+    u_orth: np.ndarray,
+    *,
+    cfg: AntipodalConfig,
+    override_width_m: Optional[float] = None,
+    min_body_pts: int = 5,
+    require_body_check: bool = True,
+) -> Tuple[Optional[dict], Optional[str]]:
+    """임의의 2D 투영 평면(`(u_close, u_orth)`)에서 4-DoF 공통 국소 단면·5슬라이스 기울기·끝단 여유를 계산한다.
+
+    - 4-DoF(`local_antipodal`): `pts_2d = base_link XY`, `u_close = (cos yaw, sin yaw)`.
+    - 6-DoF(`local_antipodal_6dof`): `pts_2d = TCP 직교 평면 (u_v, v_v)`, `u_close = y_close` 투영.
+    두 방식이 **동일한 단면·평행성·끝단 여유 수식**을 공유하도록 분리된 순수 함수다.
+    """
+    rel = pts_2d - anchor_2d[None, :]
+    along = rel @ u_close
+    side = rel @ u_orth
+
+    strip_mask = np.abs(side) <= cfg.strip_half_m
+    if int(np.count_nonzero(strip_mask)) < 6:
+        return None, "thin_strip"
+
+    lo, hi = _local_connected_piece(along[strip_mask], gap_m=cfg.piece_gap_m)
+    local_w = float(hi - lo)
+    mid_shift = 0.5 * (lo + hi)
+    eff_w = float(override_width_m) if override_width_m is not None else local_w
+    if not (cfg.min_width_m <= eff_w <= cfg.max_width_m):
+        return None, "bad_width"
+
+    center_2d = anchor_2d + mid_shift * u_close
+    if require_body_check:
+        near_cnt = int(np.count_nonzero(np.linalg.norm(pts_2d - center_2d[None, :], axis=1) <= 0.012))
+        if near_cnt < min_body_pts:
+            return None, "outside_body"
+
+    # ±strip_half_m 내부 5개 슬라이스 양쪽 벽 기울기(polyfit) 기반 평행성 측정
+    slice_edges = np.linspace(-cfg.strip_half_m, cfg.strip_half_m, 6)
+    rows: List[Tuple[float, float]] = []
+    slice_centers: List[float] = []
+    for s0, s1 in zip(slice_edges[:-1], slice_edges[1:]):
+        rm = (side >= s0) & (side < s1)
+        if int(np.count_nonzero(rm)) >= 3:
+            r_lo, r_hi = _local_connected_piece(along[rm], gap_m=cfg.piece_gap_m)
+            rows.append((r_lo, r_hi))
+            slice_centers.append(0.5 * (s0 + s1))
+    wall_tilt_deg = float(cfg.max_tilt_deg)
+    if len(rows) >= 4:
+        arr_rows = np.asarray(rows, dtype=np.float64)
+        sc_arr = np.asarray(slice_centers, dtype=np.float64)
+        slope_lo = float(np.polyfit(sc_arr, arr_rows[:, 0], 1)[0])
+        slope_hi = float(np.polyfit(sc_arr, arr_rows[:, 1], 1)[0])
+        wall_tilt_deg = max(abs(math.degrees(math.atan(slope_lo))), abs(math.degrees(math.atan(slope_hi))))
+
+    # 파지 중심선(±8 mm) 기준 양 끝단(±u_orth)까지의 안쪽 여유 거리
+    core_mask = np.abs(along - mid_shift) <= 0.008
+    if int(np.count_nonzero(core_mask)) >= 4:
+        back, front = _local_connected_piece(side[core_mask], gap_m=cfg.piece_gap_m)
+        edge_clear = min(max(0.0, -back), max(0.0, front))
+    else:
+        edge_clear = 0.0
+
+    return {
+        "center_2d": center_2d,
+        "local_w": local_w,
+        "eff_w": eff_w,
+        "mid_shift": mid_shift,
+        "wall_tilt_deg": wall_tilt_deg,
+        "edge_clear": edge_clear,
+    }, None
+
+
+def compute_plane_candidate_scores(
+    center_2d: np.ndarray,
+    heart_2d: np.ndarray,
+    reach_m: float,
+    u_orth: np.ndarray,
+    *,
+    wall_tilt_deg: float,
+    local_w: float,
+    min_w_seen: float,
+    w_span: float,
+    edge_clear: float,
+    clearance_m: float,
+    width_m: float,
+    cfg: AntipodalConfig,
+    click_2d: Optional[np.ndarray] = None,
+    pin_click_center: bool = False,
+) -> Dict[str, float]:
+    """기존 4-DoF 100점 다중 기준 채점식(중심 모멘트암 30 + 평행성 30 + 회랑 20 + 상대 최소폭 10 + 끝단 여유 10)."""
+    # 1) 전체 질량중심(heart) 대비 수직 모멘트암(0.60) + 2D 거리(0.40)
+    moment_arm = abs(float(np.dot(heart_2d - center_2d, u_orth)))
+    dist_2d = float(np.linalg.norm(heart_2d - center_2d))
+    eff_dist = 0.60 * moment_arm + 0.40 * dist_2d
+    s_center = cfg.w_center * float(np.clip(1.0 - eff_dist / max(reach_m, 0.015), 0.0, 1.0))
+
+    # 2) 5슬라이스 양쪽 벽 기울기 기반 평행성
+    s_side = cfg.w_side * float(np.clip(1.0 - wall_tilt_deg / max(cfg.max_tilt_deg, 1.0), 0.0, 1.0))
+
+    # 3) 좌우 손가락 진입 회랑 여유
+    if clearance_m <= 0.0:
+        s_corridor = cfg.w_corridor
+    else:
+        extra_m = max(0.0, clearance_m - (width_m + 0.018))
+        s_corridor = cfg.w_corridor * float(np.clip(extra_m / 0.035, 0.0, 1.0))
+
+    # 4) 통과 후보 내 상대 최소폭(직교 절단 선호)
+    s_compact = cfg.w_compact * float(np.clip(1.0 - (local_w - min_w_seen) / max(w_span, 0.008), 0.0, 1.0))
+
+    # 5) 양 끝단 안쪽 여유(edge_margin_m 이상이면 만점)
+    s_edge = cfg.w_edge * float(np.clip(edge_clear / max(cfg.edge_margin_m, 0.005), 0.0, 1.0))
+
+    parts: Dict[str, float] = {
+        "center": round(s_center, 2),
+        "side": round(s_side, 2),
+        "corridor": round(s_corridor, 2),
+        "compact": round(s_compact, 2),
+        "edge": round(s_edge, 2),
+    }
+    if click_2d is not None and not pin_click_center:
+        d_click = float(np.linalg.norm(center_2d - click_2d))
+        s_click = cfg.click_affinity_bonus * float(np.clip(1.0 - d_click / 0.060, 0.0, 1.0))
+        if s_click > 0.0:
+            parts["click"] = round(s_click, 2)
+    return parts
+
+
 def _local_minor_yaw_deg(xy: np.ndarray, anchor: np.ndarray, radius_m: float = 0.028) -> Optional[float]:
     """Estimate local perpendicular grasp yaw from points inside `radius_m` of `anchor`."""
     d = np.linalg.norm(xy - anchor[None, :], axis=1)
@@ -259,60 +388,26 @@ def select_best_grasp_local_antipodal(
             if pca_yaw_deg is not None and a_kind == "pca_global":
                 angles.append(pca_yaw_deg)
 
-        rel = xy - anchor[None, :]
         for ang_deg in angles:
             total_eval += 1
             ang_norm = float(math.degrees(normalize_pi_yaw(math.radians(ang_deg))))
             rad = math.radians(ang_norm)
             ca, sa = math.cos(rad), math.sin(rad)
-            along = rel[:, 0] * ca + rel[:, 1] * sa
-            side = -rel[:, 0] * sa + rel[:, 1] * ca
+            u_close = np.array([ca, sa], dtype=np.float64)
+            u_orth = np.array([-sa, ca], dtype=np.float64)
 
-            strip_mask = np.abs(side) <= c.strip_half_m
-            if int(np.count_nonzero(strip_mask)) < 6:
-                reasons["thin_strip"] += 1
+            sec, err = evaluate_plane_cross_section(
+                xy, anchor, u_close, u_orth, cfg=c, override_width_m=override_width_m
+            )
+            if sec is None:
+                reasons[err or "invalid"] += 1
                 continue
 
-            lo, hi = _local_connected_piece(along[strip_mask], gap_m=c.piece_gap_m)
-            local_w = float(hi - lo)
-            mid_shift = 0.5 * (lo + hi)
-            eff_w = float(override_width_m) if override_width_m is not None else local_w
-            if not (c.min_width_m <= eff_w <= c.max_width_m):
-                reasons["bad_width"] += 1
-                continue
-
-            center_xy = anchor + mid_shift * np.array([ca, sa], dtype=np.float64)
-            # Confirm final shifted center still sits on the object body
-            near_cnt = int(np.count_nonzero(np.linalg.norm(xy - center_xy[None, :], axis=1) <= 0.012))
-            if near_cnt < 5:
-                reasons["outside_body"] += 1
-                continue
-
-            # Parallel-side antipodal tilt across 5 slices within ±strip_half_m
-            slice_edges = np.linspace(-c.strip_half_m, c.strip_half_m, 6)
-            rows: List[Tuple[float, float]] = []
-            slice_centers: List[float] = []
-            for s0, s1 in zip(slice_edges[:-1], slice_edges[1:]):
-                rm = (side >= s0) & (side < s1)
-                if int(np.count_nonzero(rm)) >= 3:
-                    r_lo, r_hi = _local_connected_piece(along[rm], gap_m=c.piece_gap_m)
-                    rows.append((r_lo, r_hi))
-                    slice_centers.append(0.5 * (s0 + s1))
-            tilt_deg = c.max_tilt_deg
-            if len(rows) >= 4:
-                arr_rows = np.asarray(rows, dtype=np.float64)
-                sc_arr = np.asarray(slice_centers, dtype=np.float64)
-                slope_lo = float(np.polyfit(sc_arr, arr_rows[:, 0], 1)[0])
-                slope_hi = float(np.polyfit(sc_arr, arr_rows[:, 1], 1)[0])
-                tilt_deg = max(abs(math.degrees(math.atan(slope_lo))), abs(math.degrees(math.atan(slope_hi))))
-
-            # Edge margin along ±side near the grasp line
-            core_mask = np.abs(along - mid_shift) <= 0.008
-            if int(np.count_nonzero(core_mask)) >= 4:
-                back, front = _local_connected_piece(side[core_mask], gap_m=c.piece_gap_m)
-                edge_clear = min(max(0.0, -back), max(0.0, front))
-            else:
-                edge_clear = 0.0
+            center_xy = sec["center_2d"]
+            eff_w = sec["eff_w"]
+            local_w = sec["local_w"]
+            tilt_deg = sec["wall_tilt_deg"]
+            edge_clear = sec["edge_clear"]
 
             # Corridor clearance & minimal pre-open check
             clr_m, side_obs_m = corridor_fn(
@@ -341,7 +436,7 @@ def select_best_grasp_local_antipodal(
                     "open_m": open_m,
                     "tilt_deg": round(tilt_deg, 2),
                     "edge_clear": edge_clear,
-                    "u_orth": np.array([-sa, ca], dtype=np.float64),
+                    "u_orth": u_orth,
                 }
             )
 
@@ -361,53 +456,31 @@ def select_best_grasp_local_antipodal(
     click_arr = np.array(click_xy_m, dtype=np.float64) if click_xy_m is not None else None
     for r in passed_raw:
         cxy = r["center_xy"]
-        # 1) Center-of-mass balance (perpendicular moment arm + 2D CoM offset)
-        moment_arm = abs(float(np.dot(heart - cxy, r["u_orth"])))
-        dist_2d = float(np.linalg.norm(heart - cxy))
-        eff_dist = 0.60 * moment_arm + 0.40 * dist_2d
-        s_center = c.w_center * float(np.clip(1.0 - eff_dist / max(reach, 0.015), 0.0, 1.0))
+        parts = compute_plane_candidate_scores(
+            cxy,
+            heart,
+            reach,
+            r["u_orth"],
+            wall_tilt_deg=r["tilt_deg"],
+            local_w=r["local_w"],
+            min_w_seen=min_w_seen,
+            w_span=w_span,
+            edge_clear=r["edge_clear"],
+            clearance_m=r["clearance_m"],
+            width_m=r["width_m"],
+            cfg=c,
+            click_2d=click_arr,
+            pin_click_center=pin_click_center,
+        )
 
-        # 2) Parallel-side antipodal score
-        s_side = c.w_side * float(np.clip(1.0 - r["tilt_deg"] / max(c.max_tilt_deg, 1.0), 0.0, 1.0))
-
-        # 3) Corridor openness score (unconstrained=full, tight=scaled)
-        if r["clearance_m"] <= 0.0:
-            s_corridor = c.w_corridor
-        else:
-            extra_m = max(0.0, r["clearance_m"] - (r["width_m"] + 0.018))
-            s_corridor = c.w_corridor * float(np.clip(extra_m / 0.035, 0.0, 1.0))
-
-        # 4) Local cross-section compactness (favors true perpendicular cut over oblique cut)
-        s_compact = c.w_compact * float(np.clip(1.0 - (r["local_w"] - min_w_seen) / w_span, 0.0, 1.0))
-
-        # 5) Distance from object ends along ±side
-        s_edge = c.w_edge * float(np.clip(r["edge_clear"] / max(c.edge_margin_m, 0.005), 0.0, 1.0))
-
-        # 6) Gentle click affinity (when user clicked a specific region of a long object)
-        s_click = 0.0
-        if click_arr is not None and not pin_click_center:
-            d_click = float(np.linalg.norm(cxy - click_arr))
-            s_click = c.click_affinity_bonus * float(np.clip(1.0 - d_click / 0.060, 0.0, 1.0))
-
-        # 7) Optional GPU AI quality hook (e.g., GR-ConvNet Cornell)
-        s_ai = 0.0
+        # Optional GPU AI quality hook (e.g., GR-ConvNet Cornell)
         if ai_quality_fn is not None:
             try:
                 s_ai = 25.0 * float(np.clip(ai_quality_fn(cxy, r["yaw_deg"]), 0.0, 1.0))
+                if s_ai > 0.0:
+                    parts["ai"] = round(s_ai, 2)
             except Exception:
-                s_ai = 0.0
-
-        parts = {
-            "center": round(s_center, 2),
-            "side": round(s_side, 2),
-            "corridor": round(s_corridor, 2),
-            "compact": round(s_compact, 2),
-            "edge": round(s_edge, 2),
-        }
-        if s_click > 0.0:
-            parts["click"] = round(s_click, 2)
-        if s_ai > 0.0:
-            parts["ai"] = round(s_ai, 2)
+                pass
 
         total_score = round(sum(parts.values()), 2)
         scored.append(

@@ -24,9 +24,12 @@ from cobot2_perception.grasp_6dof_selector import (
     select_best_grasp_6dof,
 )
 from cobot2_perception.grasp_geometry import (
+    compute_corridor_clearance_m,
+    compute_minimal_open_width_m,
     estimate_grasp_from_cloud_base,
     estimate_grasp_from_rgbd_click,
 )
+from cobot2_perception.grasp_selector import select_best_grasp_local_antipodal
 from cobot2_perception.grasp_overlay import render_grasp_overlay
 from cobot2_perception.grasp_types import GraspEstimate, build_topdown_grasp_quat
 from cobot2_perception.urdf_self_filter import (
@@ -640,6 +643,43 @@ def generate_phase2_verification_artifacts(out_dir: Path = Path("runs/phase2_6do
 
     (out_dir / "after_6dof.json").write_text(json.dumps(results, indent=2, ensure_ascii=False), encoding="utf-8")
     return results
+
+
+def test_6dof_topdown_matches_4dof_core():
+    """`z_appr=(0,0,-1)`에서 6-DoF가 4-DoF 공통 평면 채점·앵커 코어와 동등한 결과를 내는지 검증 (`4-DoF ⊂ 6-DoF`)."""
+    bar = _make_box_points(0.40, 0.44, -0.045, 0.045, 0.10, 0.16, step=0.004)
+    cam_top = np.array([0.42, 0.0, 0.55], dtype=np.float64)
+    sel4 = select_best_grasp_local_antipodal(
+        bar,
+        neighbor_roi_base=None,
+        floor_z_m=0.099,
+        z_top_m=float(np.percentile(bar[:, 2], 99.0)),
+        corridor_fn=compute_corridor_clearance_m,
+        open_width_fn=compute_minimal_open_width_m,
+    )
+    sel6 = select_best_grasp_6dof(
+        bar,
+        support_z_m=0.099,
+        camera_pos_base=cam_top,
+        open_width_fn=compute_minimal_open_width_m,
+        config=Grasp6DConfig(
+            sampling_mode="camera_cone",
+            camera_cone_tilts_deg=(0.0,),
+            camera_cone_ring_counts=(1,),
+            roll_angles_deg=tuple(float(i * 15 - 90) for i in range(12)),
+            enable_palm_object_check=False,
+        ),
+    )
+    assert sel4.best is not None and sel6.best is not None
+    b4, b6 = sel4.best, sel6.best
+    dxy_mm = math.hypot(b4.center_xy_m[0] - b6.grasp_center_m[0], b4.center_xy_m[1] - b6.grasp_center_m[1]) * 1000.0
+    dw_mm = abs(b4.width_m - b6.width_m) * 1000.0
+    yaw6 = math.degrees(math.atan2(b6.closing_axis[1], b6.closing_axis[0]))
+    dyaw_deg = abs(((b4.yaw_deg - yaw6 + 90.0) % 180.0) - 90.0)
+    assert dxy_mm <= 3.0
+    assert dw_mm <= 2.0
+    assert dyaw_deg <= 5.0
+    assert {"center", "side", "corridor", "compact", "edge"}.issubset(b6.parts.keys())
 
 
 if __name__ == "__main__":

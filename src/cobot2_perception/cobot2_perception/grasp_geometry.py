@@ -575,6 +575,9 @@ def estimate_grasp_from_cloud_base(
         if override_grasp_z_m is not None
         else (grasp_z_6d_m if (used_6dof and not manual_used) else None)
     )
+    # 2단 원통(몸통+꼭지)에서 6-DoF Zg가 Z상면(p92)보다 높게 역전 표시되지 않도록 6-DoF는 p99 상단 높이로 정합
+    z_top_display_m = float(np.percentile(pts[:, 2], 99.0)) if used_6dof else z_top_m
+    height_display_m = max(0.002, z_top_display_m - support_z_m) if used_6dof else height_m
     return GraspEstimate(
         grasp_ok=True,
         reason="",
@@ -582,11 +585,11 @@ def estimate_grasp_from_cloud_base(
         source=source,
         frame_id="base_link",
         stamp_s=time.time(),
-        position_m=(round(float(center_xy_m[0]), 5), round(float(center_xy_m[1]), 5), round(float(z_top_m), 5)),
+        position_m=(round(float(center_xy_m[0]), 5), round(float(center_xy_m[1]), 5), round(float(z_top_display_m), 5)),
         quat_xyzw=quat,
         approach_distance_m=float(approach_distance_m),
         width_m=round(float(width_m), 4),
-        height_m=round(float(height_m), 4),
+        height_m=round(float(height_display_m), 4),
         clearance_width_m=clearance_m,
         side_obstacle_m=side_obs_m,
         grasp_z_override_m=None if eff_grasp_z_override is None else round(float(eff_grasp_z_override), 5),

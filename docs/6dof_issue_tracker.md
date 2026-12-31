@@ -196,3 +196,18 @@ flowchart TD
   - 개별 시각화 PNG: `runs/gz_j1_tf_root_cause/{01_gz_j1_j3_damping_before_after,02_link2_table_collision_sweep,03_jog_minus_y100_tf_sync_before_after,04_camera_cone_vs_topdown_bonus_before_after,after_orange_lookout}.png`.
 - **알려진 운영 주의점**: `controller_manager/spawner` 전역 파일락 때문에 재기동 시 잔류 `dsr01_emulator` 컨테이너 정리(`docker rm -f dsr01_emulator`) 권장.
 
+---
+
+## I-12 — 4-DoF 공통 평면 채점·앵커 코어 기반 6-DoF 단계적 확장 (`4-DoF ⊂ 6-DoF`)
+- **문제 정의**: 2단 원통(`pineapple`: 몸통 `Ø64×72` + 꼭지 `Ø44×40`) 영상 감사에서 `W=13.4~58.2 mm`, `grip_dist=9.7~28.0 mm`, `tilt=13.5°~69.4°`, `Z상면(255.2) < Zg(269.7)` 역전 및 `HANDOVER` `GRASP_MISSED (9.77 mm)` 발생.
+- **상세 명세 (2계층 + Mermaid UML)**: [`docs/6dof_core4dof_alignment.md`](6dof_core4dof_alignment.md)
+- **근본 원인 및 변경 내용**:
+  - `grasp_selector.py`: 4-DoF 공통 평면 함수 `evaluate_plane_cross_section()`(±10 mm 스트립·5슬라이스 `polyfit`·끝단 여유), `compute_plane_candidate_scores()`(`center 30 + side 30 + corridor 20 + compact 10 + edge 10 + click 8`) 분리.
+  - `grasp_6dof_selector.py`: 임의 `z_appr` 직교 TCP 2D 평면 `(u_v, v_v)`로 투영해 동일 4-DoF 코어 재사용(`|z_appr.z|>0.995`일 때 월드 XY 항등), `max_anchors=6`, 소폭 6-DoF 가점(`w_upright=8.0`, `w_depth=6.0`), `enable_palm_object_check`/`palm_collision_min_pts` 스위치 추가.
+  - `grasp_geometry.py`: 6-DoF 표시 시 `Z상면`을 `p99`로 산출해 `Zg > Z상면` 역전 제거.
+  - `tests/test_phase2_6dof.py`: `test_6dof_topdown_matches_4dof_core` 추가.
+- **검증**:
+  - `4-DoF ⊂ 6-DoF(-Z)`: `box_40x90` `ΔXY=0.0 mm / ΔW=0.0 mm / ΔYaw=0.0°`, `banana_curved` `ΔXY=1.8 mm / ΔW=0.2 mm / ΔYaw=0.0°`.
+  - 실물리 Gazebo `fruits` `pineapple` (`runs/core4dof_6dof_verify/gz_pineapple_e2e.json`): `W=51.8~57.2 mm`, `grip_dist=25.5~26.4 mm`, `tilt=70.9°~73.0°`, `z_top=289.1 >= Zg=243.4 mm`, **`HANDOVER SUCCEEDED`**.
+  - `pytest` 회귀 `25/25 passed` (기준선 체크포인트 `ee6d401` 대비).
+

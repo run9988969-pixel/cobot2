@@ -23,7 +23,13 @@ from scipy.ndimage import binary_closing, binary_fill_holes, distance_transform_
 from scipy.spatial import cKDTree
 from scipy.spatial.transform import Rotation
 
-from .grasp_selector import AntipodalConfig, _extract_interior_anchors, _local_connected_piece
+from .grasp_selector import (
+    AntipodalConfig,
+    _extract_interior_anchors,
+    _local_connected_piece,
+    compute_plane_candidate_scores,
+    evaluate_plane_cross_section,
+)
 from .grasp_types import build_topdown_grasp_quat
 from .urdf_self_filter import (
     UrdfMeshSelfFilter,
@@ -54,8 +60,8 @@ class Grasp6DConfig:
     world_tilts_deg: Tuple[float, ...] = (0.0, 20.0, 38.0)
     world_azimuths_deg: Tuple[float, ...] = (0.0, 90.0, 180.0, 270.0)
     dedup_angle_deg: float = 10.0
-    # 앵커 & 롤 후보
-    max_anchors: int = 3
+    # 앵커 & 롤 후보 (기존 4-DoF와 동일하게 ridge 6개 + 15~30° 롤 탐색)
+    max_anchors: int = 6
     anchor_spacing_m: float = 0.018
     grid_res_m: float = 0.002
     edge_margin_m: float = 0.015
@@ -65,25 +71,30 @@ class Grasp6DConfig:
     piece_gap_m: float = 0.008
     min_width_m: float = 0.005
     max_width_m: float = 0.094
+    max_wall_tilt_deg: float = 30.0  # 기존 4-DoF 5슬라이스 벽 기울기 상한과 동일
     depth_slice_half_m: float = 0.022
     min_grip_dist_m: float = 0.008  # 끝단 스침 파지(4.7 mm 등) 배제용 최소 패드 진입 깊이
     max_grip_dist_m: float = 0.045
     default_grip_depth_m: float = 0.032
     min_floor_gap_m: float = 0.010
-    # URDF 7-링크 STL 충돌 검사
+    # URDF 7-링크 STL 충돌 검사 (단계적 Ablation 스위치)
     support_clearance_m: float = 0.004
     floor_obs_margin_m: float = 0.006
     obstacle_padding_m: float = 0.004
     approach_check_dist_m: float = 0.050
     max_obs_radius_m: float = 0.28
     obs_voxel_m: float = 0.004
-    # 점수 가중치 (기본 100점 + 클릭/AI 보정)
-    w_center: float = 25.0
-    w_side: float = 25.0
-    w_clearance: float = 25.0
-    w_compact: float = 10.0
-    w_upright: float = 15.0
-    click_affinity_bonus: float = 6.0
+    enable_palm_object_check: bool = True
+    palm_collision_min_pts: int = 2
+    # 점수 가중치: 기존 4-DoF 100점 코어 재사용 + 6-DoF 점진 확장 가점(방향 정렬·깊이 안정화)
+    w_center: float = 30.0
+    w_side: float = 30.0
+    w_clearance: float = 20.0  # 기존 4-DoF w_corridor 동일
+    w_compact: float = 10.0    # 통과 후보 내 상대 최소폭 직교 절단 선호
+    w_edge: float = 10.0       # 기존 4-DoF 끝단 안쪽 여유 동일
+    w_upright: float = 8.0     # 6-DoF 시선/접근 방향 정렬 가점 (기존 코어를 덮어쓰지 않는 수준)
+    w_depth: float = 6.0       # 안정 파지 깊이(18~36 mm) 가점 (얕은 모서리 스침 감점)
+    click_affinity_bonus: float = 8.0
     ai_weight: float = 0.0
     # NBV 트리거 및 Phase 4 확률 샘플링 훅
     nbv_score_threshold: float = 60.0
@@ -219,13 +230,19 @@ def _compute_anchor_interior_scores(
 
 
 def _build_view_plane_basis(cam_ray: np.ndarray) -> Tuple[np.ndarray, np.ndarray, np.ndarray]:
-    """카메라 시선 단위 벡터(`cam_ray`)에 직교하는 관측 평면 기저 `(u_v, v_v, z_v)`를 반환한다."""
+    """접근 단위 벡터(`cam_ray`/`z_appr`)에 직교하는 TCP 2D 관측 평면 기저 `(u_v, v_v, z_v)`를 반환한다.
+
+    `z_appr = (0, 0, -1)`(상방 수직 4-DoF 특수 케이스)일 때는 `u_v = +X`, `v_v = +Y`가 되어
+    월드 XY 평면과 완전히 일치(`4-DoF ⊂ 6-DoF`)한다.
+    """
     z_v = _normalize(np.asarray(cam_ray, dtype=np.float64))
     if z_v is None:
         z_v = np.array([0.0, 0.0, -1.0], dtype=np.float64)
+    if float(abs(z_v[2])) > 0.995:
+        u_v = np.array([1.0, 0.0, 0.0], dtype=np.float64)
+        v_v = np.array([0.0, 1.0, 0.0], dtype=np.float64)
+        return u_v, v_v, z_v
     up_ref = np.array([0.0, 0.0, 1.0], dtype=np.float64)
-    if abs(float(np.dot(z_v, up_ref))) > 0.98:
-        up_ref = np.array([1.0, 0.0, 0.0], dtype=np.float64)
     u_v = _normalize(np.cross(up_ref, z_v))
     assert u_v is not None
     v_v = _normalize(np.cross(z_v, u_v))
@@ -617,11 +634,11 @@ def _check_stl_safety_and_clearance(
         if bool(np.any(hit_pre)):
             return "obstacle_collision_pregrasp", tip_z_closed, min_mesh_z, 0.0
 
-    # 3) 손바닥/너클(`_RG2_NON_FINGER_LINKS`)이 대상 물체 자체에 부딪히는지 검사
-    if obj_check_pts.shape[0] > 0:
+    # 3) 손바닥/너클(`_RG2_NON_FINGER_LINKS`)이 대상 물체 자체에 부딪히는지 검사 (옵션/임계점 설정 가능)
+    if cfg.enable_palm_object_check and obj_check_pts.shape[0] > 0:
         non_finger_tfs = {k: v for k, v in tfs_open.items() if k in _RG2_NON_FINGER_LINKS}
         hit_palm, _ = self_filter.filter_points_base(obj_check_pts, non_finger_tfs, padding_m=0.002)
-        if int(np.count_nonzero(hit_palm)) >= 2:
+        if int(np.count_nonzero(hit_palm)) >= max(1, int(cfg.palm_collision_min_pts)):
             return "palm_object_collision", tip_z_closed, min_mesh_z, 0.0
 
     # 4) 최소 인접 장애물 이격 거리 추정 (cKDTree 고속 질의)
@@ -719,40 +736,75 @@ def _evaluate_candidate_pose(
     sf: Optional[UrdfMeshSelfFilter],
     open_width_fn: Optional[Callable[..., Tuple[float, bool]]],
     ik_checker_fn: Optional[Callable[[np.ndarray, Tuple[float, float, float, float]], bool]],
-    ai_quality_fn: Optional[Callable[[Grasp6DCandidate], float]],
     click_xy_m: Optional[Tuple[float, float]],
     click_xyz_m: Optional[Tuple[float, float, float]],
     mode: str,
     cfg: Grasp6DConfig,
-) -> Tuple[Optional[Grasp6DCandidate], Optional[str]]:
-    """단일 `(앵커, 방향, 롤)` 조합에 대해 TCP 로컬 단면·STL 충돌·100점 점수를 평가한다."""
+) -> Tuple[Optional[dict], Optional[str]]:
+    """단일 `(앵커, 방향, 롤)` 조합에 대해 TCP 2D 평면에서 4-DoF 공통 단면 평가 + 3D STL 충돌 검사를 수행한다.
+
+    최종 점수는 통과 후보 전체의 상대 최소폭(`min_w_seen`)이 확정된 뒤 `_finalize_selection()`에서
+    `compute_plane_candidate_scores()`(기존 4-DoF 100점 코어) + 6-DoF 방향/깊이 가점으로 산출한다.
+    """
     x_orth, y_close = _build_roll_frame(z_appr, roll_deg)
     R_grasp = np.column_stack([x_orth, y_close, z_appr])
     quat = tuple(float(v) for v in Rotation.from_matrix(R_grasp).as_quat())
 
+    # 1) 접근축(z_appr) 직교 TCP 2D 평면 기저 구성 및 파지 슬랩 투영 (z_appr=-Z이면 월드 XY 항등)
+    u_v, v_v, _ = _build_view_plane_basis(z_appr)
     p_tcp = (pts - p_grasp_base[None, :]) @ R_grasp
-    in_strip = (
-        (np.abs(p_tcp[:, 0]) <= float(cfg.strip_half_m))
-        & (p_tcp[:, 2] >= -(float(cfg.max_grip_dist_m) + 0.010))
-        & (p_tcp[:, 2] <= 0.012)
-    )
-    if int(np.count_nonzero(in_strip)) < 6:
+    in_slab = (p_tcp[:, 2] >= -float(cfg.max_grip_dist_m)) & (p_tcp[:, 2] <= 0.012)
+    if int(np.count_nonzero(in_slab)) < 6:
         return None, "no_strip_points"
+    slab_pts = pts[in_slab]
 
-    strip_pts = p_tcp[in_strip]
-    # RG2 손가락 패드 실질 접촉 구간([-max_grip_dist_m, +10 mm]): 둥근 물체 앞코가 대칭 슬라이스로 잘리지 않게 포함한다.
-    in_slice = (strip_pts[:, 2] >= -float(cfg.max_grip_dist_m)) & (strip_pts[:, 2] <= 0.010)
-    slice_pts = strip_pts[in_slice] if int(np.count_nonzero(in_slice)) >= 6 else strip_pts
+    # 전체 물체 기준 2D 평면 질량중심(heart)과 반경(reach) — 기존 4-DoF와 동일 정의
+    rel_all = pts - p_grasp_base[None, :]
+    pts_all_2d = np.column_stack([rel_all @ u_v, rel_all @ v_v])
+    heart_2d = np.mean(pts_all_2d, axis=0)
+    reach_m = max(float(np.percentile(np.linalg.norm(pts_all_2d - heart_2d[None, :], axis=1), 95.0)), 0.010)
 
-    y_lo, y_hi = _local_connected_piece(slice_pts[:, 1], gap_m=float(cfg.piece_gap_m))
-    width_m = float(y_hi - y_lo)
-    if width_m < float(cfg.min_width_m) or width_m > float(cfg.max_width_m):
-        return None, "width_out_of_range"
+    rel_slab = slab_pts - p_grasp_base[None, :]
+    slab_2d = np.column_stack([rel_slab @ u_v, rel_slab @ v_v])
+    anchor_2d = np.zeros(2, dtype=np.float64)
+    u_close_2d = np.array([float(np.dot(y_close, u_v)), float(np.dot(y_close, v_v))], dtype=np.float64)
+    u_orth_2d = np.array([float(np.dot(x_orth, u_v)), float(np.dot(x_orth, v_v))], dtype=np.float64)
+    cn = float(np.linalg.norm(u_close_2d))
+    on = float(np.linalg.norm(u_orth_2d))
+    if cn < 1e-6 or on < 1e-6:
+        return None, "degenerate_frame"
+    u_close_2d /= cn
+    u_orth_2d /= on
 
-    y_mid = float(np.clip(0.5 * (y_lo + y_hi), -0.015, 0.015))
+    plane_cfg = AntipodalConfig(
+        grid_res_m=cfg.grid_res_m,
+        strip_half_m=cfg.strip_half_m,
+        piece_gap_m=cfg.piece_gap_m,
+        min_width_m=cfg.min_width_m,
+        max_width_m=cfg.max_width_m,
+        max_tilt_deg=cfg.max_wall_tilt_deg,
+        edge_margin_m=cfg.edge_margin_m,
+        w_center=cfg.w_center,
+        w_side=cfg.w_side,
+        w_corridor=cfg.w_clearance,
+        w_compact=cfg.w_compact,
+        w_edge=cfg.w_edge,
+        click_affinity_bonus=cfg.click_affinity_bonus,
+    )
+
+    sec, sec_err = evaluate_plane_cross_section(
+        slab_2d, anchor_2d, u_close_2d, u_orth_2d, cfg=plane_cfg
+    )
+    if sec is None:
+        return None, sec_err or "width_out_of_range"
+
+    width_m = float(sec["eff_w"])
+    local_w = float(sec["local_w"])
+    y_mid = float(np.clip(sec["mid_shift"], -0.015, 0.015))
     p_grasp = p_grasp_base + y_mid * y_close
     p_tcp_c = (pts - p_grasp[None, :]) @ R_grasp
-    y_lo_c, y_hi_c = y_lo - y_mid, y_hi - y_mid
+    y_lo_c = -0.5 * width_m
+    y_hi_c = 0.5 * width_m
 
     in_jaw = (
         (np.abs(p_tcp_c[:, 0]) <= float(cfg.strip_half_m))
@@ -789,111 +841,137 @@ def _evaluate_candidate_pose(
     if ik_checker_fn is not None and not bool(ik_checker_fn(p_grasp, quat)):
         return None, "ik_unreachable"
 
-    # 국소 횡단 평행성 (패드 접촉 구간 x_orth 3밴드 폭 편차)
-    sub_pts = p_tcp_c[in_jaw]
-    in_jaw_slice = sub_pts[(sub_pts[:, 2] >= -float(cfg.max_grip_dist_m)) & (sub_pts[:, 2] <= 0.010)]
-    eval_pts = in_jaw_slice if in_jaw_slice.shape[0] >= 8 else sub_pts
-    band_widths: List[float] = []
-    for x0_b, x1_b in ((-0.010, -0.0033), (-0.0033, 0.0033), (0.0033, 0.010)):
-        bm = (eval_pts[:, 0] >= x0_b) & (eval_pts[:, 0] < x1_b)
-        if int(np.count_nonzero(bm)) >= 4:
-            b_lo, b_hi = _local_connected_piece(eval_pts[bm, 1], gap_m=float(cfg.piece_gap_m))
-            band_widths.append(b_hi - b_lo)
-    if len(band_widths) < 2:
-        band_widths = [
-            _local_connected_piece(eval_pts[bm, 1], gap_m=float(cfg.piece_gap_m))[1]
-            - _local_connected_piece(eval_pts[bm, 1], gap_m=float(cfg.piece_gap_m))[0]
-            for bm in (eval_pts[:, 0] < 0.0, eval_pts[:, 0] >= 0.0)
-            if int(np.count_nonzero(bm)) >= 4
-        ]
-    taper_std = float(np.std(band_widths)) if len(band_widths) >= 2 else 0.0
-    sym_err = abs(abs(y_lo_c) - abs(y_hi_c))
-    parallel_factor = max(0.0, 1.0 - (taper_std / 0.012) - (sym_err / 0.025))
-
-    sym_center = max(0.0, 1.0 - abs(y_mid) / 0.020)
-    s_center = cfg.w_center * (0.65 * anchor_dt_norm + 0.35 * sym_center)
-    s_side = cfg.w_side * parallel_factor
-
-    support_margin_m = float(min_mesh_z - support_z_m)
-    floor_factor = float(np.clip((min_mesh_z - (support_z_m - cfg.support_clearance_m)) / 0.015, 0.0, 1.0))
-    obs_factor = (
-        1.0
-        if obs_pts.shape[0] == 0
-        else float(np.clip((min_obs_dist - cfg.obstacle_padding_m) / 0.025, 0.0, 1.0))
-    )
-    s_clearance = cfg.w_clearance * (0.5 * floor_factor + 0.5 * obs_factor)
-    # RG2 안정 파지 구간(18~52 mm)은 동일 만점으로 두고, 한계 개방 및 대각선 과대 단면(63 mm 등)만 완만히 감점한다.
-    if 0.018 <= width_m <= 0.052:
-        compact_factor = 1.0
-    elif width_m < 0.018:
-        compact_factor = max(0.5, 1.0 - (0.018 - width_m) / 0.030)
-    else:
-        compact_factor = max(0.0, 1.0 - (width_m - 0.052) / 0.055)
-    s_compact = cfg.w_compact * compact_factor
-    if mode == "world_z_cone":
-        upright_factor = max(0.0, math.cos(math.radians(tilt_deg)))
-    elif mode == "camera_cone":
-        upright_factor = max(0.0, math.cos(math.radians(cam_angle_deg)))
-    else:
-        upright_factor = 0.80 * max(0.0, math.cos(math.radians(cam_angle_deg))) + 0.20 * max(
-            0.0, math.cos(math.radians(tilt_deg))
-        )
-    s_upright = cfg.w_upright * upright_factor
-
-    s_click = 0.0
+    # center_2d / click_2d도 동일한 p_grasp_base 원점의 TCP 2D 평면 좌표로 보관
+    center_2d = sec["center_2d"]
+    click_2d: Optional[np.ndarray] = None
     if click_xyz_m is not None:
-        d_click = float(np.linalg.norm(p_grasp - np.asarray(click_xyz_m, dtype=np.float64)))
-        s_click = cfg.click_affinity_bonus * math.exp(-((d_click / 0.035) ** 2))
+        cr = np.asarray(click_xyz_m, dtype=np.float64).reshape(3) - p_grasp_base
+        click_2d = np.array([float(np.dot(cr, u_v)), float(np.dot(cr, v_v))], dtype=np.float64)
     elif click_xy_m is not None:
-        d_click = math.hypot(float(p_grasp[0]) - float(click_xy_m[0]), float(p_grasp[1]) - float(click_xy_m[1]))
-        s_click = cfg.click_affinity_bonus * math.exp(-((d_click / 0.030) ** 2))
+        cr = np.array([float(click_xy_m[0]), float(click_xy_m[1]), float(p_grasp_base[2])]) - p_grasp_base
+        click_2d = np.array([float(np.dot(cr, u_v)), float(np.dot(cr, v_v))], dtype=np.float64)
 
-    rule_score = s_center + s_side + s_clearance + s_compact + s_upright + s_click
-    cand = Grasp6DCandidate(
-        anchor_kind=a_kind,
-        sampling_source=dir_src,
-        anchor_m=(round(float(p_anchor_3d[0]), 5), round(float(p_anchor_3d[1]), 5), round(float(p_anchor_3d[2]), 5)),
-        grasp_center_m=(round(float(p_grasp[0]), 5), round(float(p_grasp[1]), 5), round(float(p_grasp[2]), 5)),
-        quat_xyzw=tuple(round(v, 5) for v in quat),
-        approach_axis=tuple(round(float(v), 5) for v in z_appr),
-        closing_axis=tuple(round(float(v), 5) for v in y_close),
-        width_m=round(width_m, 4),
-        open_width_m=round(float(open_w_m), 4),
-        clearance_width_m=round(float(clearance_w_m), 4),
-        grip_dist_m=round(grip_dist_m, 4),
-        tip_z_m=round(tip_z_m, 5),
-        min_mesh_z_m=round(min_mesh_z, 5),
-        support_margin_m=round(support_margin_m, 5),
-        min_obstacle_dist_m=round(min_obs_dist, 5),
-        tilt_deg=round(tilt_deg, 1),
-        cam_angle_deg=round(cam_angle_deg, 1),
-        roll_deg=round(float(roll_deg), 1),
-        score=round(rule_score, 2),
-        parts={
-            "center": round(s_center, 2),
-            "side": round(s_side, 2),
-            "clearance": round(s_clearance, 2),
-            "compact": round(s_compact, 2),
-            "upright": round(s_upright, 2),
-            "click": round(s_click, 2),
-        },
-    )
-    if ai_quality_fn is not None and float(cfg.ai_weight) > 0.0:
-        q_ai = float(np.clip(ai_quality_fn(cand), 0.0, 1.0)) * 100.0
-        w_ai = float(np.clip(cfg.ai_weight, 0.0, 1.0))
-        cand.parts["ai"] = round(q_ai, 2)
-        cand.score = round((1.0 - w_ai) * rule_score + w_ai * q_ai, 2)
-    return cand, None
+    return {
+        "anchor_kind": a_kind,
+        "sampling_source": dir_src,
+        "anchor_m": (round(float(p_anchor_3d[0]), 5), round(float(p_anchor_3d[1]), 5), round(float(p_anchor_3d[2]), 5)),
+        "grasp_center_m": (round(float(p_grasp[0]), 5), round(float(p_grasp[1]), 5), round(float(p_grasp[2]), 5)),
+        "quat_xyzw": tuple(round(v, 5) for v in quat),
+        "approach_axis": tuple(round(float(v), 5) for v in z_appr),
+        "closing_axis": tuple(round(float(v), 5) for v in y_close),
+        "width_m": round(width_m, 4),
+        "local_w": local_w,
+        "open_width_m": round(float(open_w_m), 4),
+        "clearance_width_m": round(float(clearance_w_m), 4),
+        "grip_dist_m": round(grip_dist_m, 4),
+        "tip_z_m": round(tip_z_m, 5),
+        "min_mesh_z_m": round(min_mesh_z, 5),
+        "support_margin_m": round(float(min_mesh_z - support_z_m), 5),
+        "min_obstacle_dist_m": round(min_obs_dist, 5),
+        "tilt_deg": round(tilt_deg, 1),
+        "cam_angle_deg": round(cam_angle_deg, 1),
+        "roll_deg": round(float(roll_deg), 1),
+        "wall_tilt_deg": float(sec["wall_tilt_deg"]),
+        "edge_clear": float(sec["edge_clear"]),
+        "center_2d": center_2d,
+        "heart_2d": heart_2d,
+        "reach_m": reach_m,
+        "u_orth_2d": u_orth_2d,
+        "click_2d": click_2d,
+        "plane_cfg": plane_cfg,
+        "mode": mode,
+        "min_floor_gap_ok": min_mesh_z >= support_z_m - cfg.support_clearance_m,
+    }, None
 
 
 def _finalize_selection(
-    passed: List[Grasp6DCandidate],
+    passed_raw: List[dict],
     rejected: Dict[str, int],
     total_eval: int,
     mode: str,
     cfg: Grasp6DConfig,
+    *,
+    ai_quality_fn: Optional[Callable[[Grasp6DCandidate], float]] = None,
+    pin_click_center: bool = False,
 ) -> Grasp6DSelection:
-    """통과 후보들을 점수순으로 정렬하고 `argmax`/`softmax` 선택 및 NBV 필요 여부를 결정한다."""
+    """통과 후보들을 4-DoF 공통 채점식(`compute_plane_candidate_scores`) + 6-DoF 방향/깊이 가점으로 점수화·정렬한다."""
+    passed: List[Grasp6DCandidate] = []
+    if passed_raw:
+        min_w_seen = min(r["local_w"] for r in passed_raw)
+        max_w_seen = max(r["local_w"] for r in passed_raw)
+        w_span = max(max_w_seen - min_w_seen, 0.008)
+
+        for r in passed_raw:
+            parts = compute_plane_candidate_scores(
+                r["center_2d"],
+                r["heart_2d"],
+                r["reach_m"],
+                r["u_orth_2d"],
+                wall_tilt_deg=r["wall_tilt_deg"],
+                local_w=r["local_w"],
+                min_w_seen=min_w_seen,
+                w_span=w_span,
+                edge_clear=r["edge_clear"],
+                clearance_m=r["clearance_width_m"],
+                width_m=r["width_m"],
+                cfg=r["plane_cfg"],
+                click_2d=r["click_2d"],
+                pin_click_center=pin_click_center,
+            )
+
+            # 6-DoF 점진 확장 가점 1: 시선/접근 방향 정렬 (소폭 가점으로 4-DoF 중심·평행·끝단 기준 보존)
+            if float(cfg.w_upright) > 0.0:
+                if mode == "world_z_cone":
+                    align_f = max(0.0, math.cos(math.radians(r["tilt_deg"])))
+                elif mode == "camera_cone":
+                    align_f = max(0.0, math.cos(math.radians(r["cam_angle_deg"])))
+                else:
+                    align_f = 0.80 * max(0.0, math.cos(math.radians(r["cam_angle_deg"]))) + 0.20 * max(
+                        0.0, math.cos(math.radians(r["tilt_deg"]))
+                    )
+                parts["upright"] = round(float(cfg.w_upright) * align_f, 2)
+
+            # 6-DoF 점진 확장 가점 2: 안정 파지 깊이(18~36 mm 만점, 8~18 mm 선형 감점)
+            if float(cfg.w_depth) > 0.0:
+                gd = float(r["grip_dist_m"])
+                if 0.018 <= gd <= 0.036:
+                    depth_f = 1.0
+                elif gd < 0.018:
+                    depth_f = max(0.0, (gd - float(cfg.min_grip_dist_m)) / max(1e-4, 0.018 - float(cfg.min_grip_dist_m)))
+                else:
+                    depth_f = max(0.4, 1.0 - (gd - 0.036) / 0.025)
+                parts["depth"] = round(float(cfg.w_depth) * depth_f, 2)
+
+            rule_score = round(sum(parts.values()), 2)
+            cand = Grasp6DCandidate(
+                anchor_kind=r["anchor_kind"],
+                sampling_source=r["sampling_source"],
+                anchor_m=r["anchor_m"],
+                grasp_center_m=r["grasp_center_m"],
+                quat_xyzw=r["quat_xyzw"],
+                approach_axis=r["approach_axis"],
+                closing_axis=r["closing_axis"],
+                width_m=r["width_m"],
+                open_width_m=r["open_width_m"],
+                clearance_width_m=r["clearance_width_m"],
+                grip_dist_m=r["grip_dist_m"],
+                tip_z_m=r["tip_z_m"],
+                min_mesh_z_m=r["min_mesh_z_m"],
+                support_margin_m=r["support_margin_m"],
+                min_obstacle_dist_m=r["min_obstacle_dist_m"],
+                tilt_deg=r["tilt_deg"],
+                cam_angle_deg=r["cam_angle_deg"],
+                roll_deg=r["roll_deg"],
+                score=rule_score,
+                parts=parts,
+            )
+            if ai_quality_fn is not None and float(cfg.ai_weight) > 0.0:
+                q_ai = float(np.clip(ai_quality_fn(cand), 0.0, 1.0)) * 100.0
+                w_ai = float(np.clip(cfg.ai_weight, 0.0, 1.0))
+                cand.parts["ai"] = round(q_ai, 2)
+                cand.score = round((1.0 - w_ai) * rule_score + w_ai * q_ai, 2)
+            passed.append(cand)
+
     passed.sort(key=lambda c: c.score, reverse=True)
     top_k = passed[:10]
     probs: List[float] = []
@@ -1044,7 +1122,6 @@ def select_best_grasp_6dof(
                     sf=sf,
                     open_width_fn=open_width_fn,
                     ik_checker_fn=ik_checker_fn,
-                    ai_quality_fn=ai_quality_fn,
                     click_xy_m=click_xy_m,
                     click_xyz_m=click_xyz_m if use_view_frame else None,
                     mode=mode,
@@ -1055,4 +1132,12 @@ def select_best_grasp_6dof(
                 elif err is not None:
                     rejected[err] = rejected.get(err, 0) + 1
 
-    return _finalize_selection(passed, rejected, total_eval, mode, cfg)
+    return _finalize_selection(
+        passed,
+        rejected,
+        total_eval,
+        mode,
+        cfg,
+        ai_quality_fn=ai_quality_fn,
+        pin_click_center=pin_click_center,
+    )
