@@ -1,0 +1,267 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>cobot2 클린시트 순수 6-DoF 코어 (GPG v1) — A/B 비교 & 한계 진단 리포트</title>
+  <style>
+    :root {
+      --bg:#0d1117; --surface:#161b22; --surface-2:#1c222b; --border:#30363d;
+      --text:#e6edf3; --muted:#9aa5b1; --accent:#58a6ff; --green:#3fb950;
+      --amber:#d29922; --red:#f85149; --purple:#bc8cff; --cyan:#39c5cf; --code-bg:#0b0f14;
+    }
+    * { box-sizing: border-box; }
+    html { scroll-behavior: smooth; }
+    body { margin:0; font-family:-apple-system,BlinkMacSystemFont,"Pretendard","Noto Sans KR","Segoe UI",sans-serif; background:var(--bg); color:var(--text); line-height:1.62; font-size:14px; }
+    .layout { display:grid; grid-template-columns:208px minmax(0,1fr); min-height:100vh; }
+    nav.sidebar { position:sticky; top:0; height:100vh; overflow-y:auto; background:var(--surface); border-right:1px solid var(--border); padding:14px 10px; }
+    nav.sidebar .brand { font-size:15px; font-weight:800; color:var(--accent); margin-bottom:2px; }
+    nav.sidebar .sub { font-size:11px; color:var(--muted); margin-bottom:10px; }
+    nav.sidebar h2 { font-size:10.5px; text-transform:uppercase; letter-spacing:0.06em; color:var(--muted); margin:14px 0 6px; padding-left:6px; }
+    nav.sidebar a { display:block; padding:5px 8px; margin:1px 0; border-radius:6px; color:var(--text); text-decoration:none; font-size:12.5px; }
+    nav.sidebar a:hover { background:var(--surface-2); color:var(--accent); }
+    .pill-sm { display:inline-block; font-size:10px; padding:1px 5px; border-radius:8px; background:rgba(88,166,255,0.14); color:var(--accent); margin-right:5px; font-weight:700; }
+    main { padding:18px 22px 56px; width:100%; max-width:1840px; }
+    header.hero { background:linear-gradient(135deg,#161b22 0%,#132a24 100%); border:1px solid var(--border); border-radius:10px; padding:18px 22px; margin-bottom:18px; }
+    header.hero h1 { margin:0 0 6px; font-size:22px; }
+    header.hero p { margin:0 0 10px; color:var(--muted); font-size:13.5px; }
+    .meta-row { display:flex; flex-wrap:wrap; gap:6px; }
+    .meta-chip { font-size:11.5px; padding:3px 9px; border-radius:999px; background:rgba(255,255,255,0.06); border:1px solid var(--border); }
+    section { margin-bottom:26px; }
+    section h2 { font-size:18px; margin:0 0 10px; padding-bottom:6px; border-bottom:1px solid var(--border); }
+    .kpi-grid { display:grid; grid-template-columns:repeat(auto-fit,minmax(210px,1fr)); gap:10px; margin:12px 0; }
+    .kpi { background:var(--surface); border:1px solid var(--border); border-radius:8px; padding:12px 14px; }
+    .kpi .label { font-size:11.5px; color:var(--muted); }
+    .kpi .value { font-size:21px; font-weight:800; margin:2px 0; }
+    .kpi .detail { font-size:11.5px; color:var(--muted); }
+    .good { color:var(--green); } .warn { color:var(--amber); } .bad { color:var(--red); }
+    .callout { border-left:4px solid var(--accent); background:rgba(88,166,255,0.08); padding:11px 15px; border-radius:0 6px 6px 0; margin:12px 0; font-size:13.5px; }
+    .callout.good { border-color:var(--green); background:rgba(63,185,80,0.09); }
+    .callout.warn { border-color:var(--amber); background:rgba(210,153,34,0.09); }
+    .table-wrap { overflow-x:auto; border:1px solid var(--border); border-radius:8px; background:var(--surface); }
+    table { width:100%; border-collapse:collapse; font-size:12.6px; }
+    th, td { padding:6px 9px; border-bottom:1px solid var(--border); text-align:left; vertical-align:middle; }
+    th { background:var(--surface-2); color:var(--muted); font-weight:700; white-space:nowrap; }
+    tr:last-child td { border-bottom:none; }
+    .badge { display:inline-block; padding:2px 7px; border-radius:999px; font-size:11px; font-weight:700; }
+    .badge.ok { background:rgba(63,185,80,0.18); color:var(--green); }
+    .badge.warn { background:rgba(210,153,34,0.18); color:var(--amber); }
+    .badge.bad { background:rgba(248,81,73,0.18); color:var(--red); }
+    .gallery-obj { background:var(--surface); border:1px solid var(--border); border-radius:10px; padding:12px 14px; margin-bottom:16px; }
+    .gallery-obj h4 { margin:0 0 4px; font-size:15px; display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:6px; }
+    .gallery-obj .caption { font-size:12.5px; color:var(--muted); margin-bottom:10px; }
+    .img-grid { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:10px; }
+    .img-grid + .img-grid { margin-top:10px; }
+    figure { margin:0; background:var(--code-bg); border:1px solid var(--border); border-radius:8px; overflow:hidden; }
+    figure.good-box { border-color:rgba(63,185,80,0.45); }
+    figure.bad-box { border-color:rgba(248,81,73,0.45); }
+    figure.warn-box { border-color:rgba(210,153,34,0.45); }
+    figure img { width:100%; display:block; background:#fff; cursor:zoom-in; }
+    figure figcaption { font-size:12px; color:var(--text); padding:6px 10px; background:var(--surface-2); display:flex; justify-content:space-between; gap:8px; flex-wrap:wrap; }
+    code { font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace; background:var(--code-bg); padding:1px 4px; border-radius:4px; font-size:12px; color:#c9d1d9; }
+    #lightbox { display:none; position:fixed; inset:0; z-index:9999; background:rgba(0,0,0,0.88); align-items:center; justify-content:center; flex-direction:column; padding:16px; cursor:zoom-out; }
+    #lightbox.open { display:flex; }
+    #lightbox img { max-width:96vw; max-height:88vh; background:#fff; border-radius:6px; }
+    #lightbox .lb-cap { color:#e6edf3; font-size:13px; margin-top:10px; }
+    @media (max-width:900px) {
+      .layout { grid-template-columns:1fr; }
+      nav.sidebar { position:static; height:auto; border-right:none; border-bottom:1px solid var(--border); }
+      .img-grid { grid-template-columns:1fr; }
+    }
+  </style>
+</head>
+<body>
+<div class="layout">
+  <nav class="sidebar">
+    <div class="brand">cobot2 GPG 6-DoF</div>
+    <div class="sub">클린시트 v1 검증 &amp; 한계 진단</div>
+    <h2>목차</h2>
+    <a href="#summary"><span class="pill-sm">01</span>핵심 요약 &amp; 수치 표</a>
+    <a href="#diag"><span class="pill-sm">02</span>한계 정밀 진단 (정정 포함)</a>
+    <a href="#obj-pineapple"><span class="pill-sm">03</span>pineapple (🟢)</a>
+    <a href="#obj-apple"><span class="pill-sm">04</span>apple (🟢)</a>
+    <a href="#obj-orange"><span class="pill-sm">05</span>orange (🟢)</a>
+    <a href="#obj-banana"><span class="pill-sm">06</span>banana (⚠️)</a>
+    <a href="#obj-watermelon"><span class="pill-sm">07</span>watermelon (⚠️)</a>
+    <a href="#obj-smartphone"><span class="pill-sm">08</span>smartphone (❌)</a>
+    <a href="#v2"><span class="pill-sm">09</span>v2 개선 계획</a>
+    <h2>연계 문서</h2>
+    <a href="gpg_6dof_v1_report.md">📄 Markdown 원본</a>
+    <a href="clean_6dof_core_design.md">📐 순수 6-DoF 설계 명세</a>
+    <a href="sim_to_real_grasp_segmentation_report.html">📊 이전 분리 검증 리포트</a>
+    <a href="seg_mask_halo_and_corridor_explained.html">🔍 ROI·Halo·회랑 해설</a>
+  </nav>
+
+  <main>
+    <header class="hero">
+      <h1>클린시트 순수 6-DoF 코어 (<code>grasp_6dof_gpg.py</code> v1) — A/B 비교 &amp; 한계 진단</h1>
+      <p>4-DoF 파라미터(<code>floor_z_m</code>, <code>support_z_m</code>, <code>corridor_blocked</code>, <code>heart_2d</code>)가 <strong>0개</strong>인 순수 6-DoF 코어 v1을 실측 6개 물체에서 <code>camera_cone</code>(I-13)과 비교하고, <strong>실측으로 정정된 진짜 한계 3건</strong>을 시각화했습니다. (이미지 클릭 시 확대, GIF <code>420 ms/frame</code>)</p>
+      <div class="meta-row">
+        <span class="meta-chip">의존성: 순수 NumPy/SciPy + RG2 STL</span>
+        <span class="meta-chip">단위 테스트: <code>SE(3)</code> 불변성 3/3 통과</span>
+        <span class="meta-chip">기준 커밋: <code>a21c1d9</code></span>
+      </div>
+    </header>
+
+    <section id="summary">
+      <h2>01. 핵심 요약 &amp; 6개 물체 정량 표</h2>
+      <div class="kpi-grid">
+        <div class="kpi"><div class="label">성공 &amp; 힘 폐쇄 모드</div><div class="value good">6/6 <code>full_both</code></div><div class="detail">6개 물체 전부 양측 Antipodal 통과</div></div>
+        <div class="kpi"><div class="label">연산 속도 vs <code>camera_cone</code></div><div class="value good">전 케이스 우위</div><div class="detail"><code>1.05 ~ 2.12 s</code> (최대 2.5× 빠름)</div></div>
+        <div class="kpi"><div class="label">원통/구 3종 품질</div><div class="value good">매우 우수</div><div class="detail"><code>pineapple 61.2</code>, <code>apple 67.2</code>, <code>orange 67.7 mm</code></div></div>
+        <div class="kpi"><div class="label">최대 기각 사유</div><div class="value bad"><code>friction_cone_fail</code></div><div class="detail">전체의 <strong>62% ~ 83%</strong> (<code>210~279/336</code>)</div></div>
+      </div>
+      <figure style="margin:12px 0">
+        <img src="../runs/gpg_vs_cone_ablation/00_gpg_vs_cone_summary.png" alt="GPG vs Cone summary">
+        <figcaption><strong>속도 &amp; 통과 후보 수 비교:</strong> 6개 물체 전부 <code>gpg_6dof</code> v1이 <code>camera_cone</code>보다 빠릅니다. 반면 <code>banana</code>·<code>watermelon_slice</code>는 통과 후보가 <code>1/336</code>개뿐입니다.</figcaption>
+      </figure>
+      <div class="table-wrap">
+        <table>
+          <thead><tr><th>물체</th><th><code>camera_cone</code> (I-13)</th><th><code>gpg_6dof</code> v1</th><th>Antipodal 각 (L/R)</th><th>시각 판정</th></tr></thead>
+          <tbody>
+            <tr><td><strong>pineapple</strong> (Ø64)</td><td><code>3.22 s</code> · W=56.0 · d=28.0 · 209/315</td><td><strong><code>1.88 s</code></strong> · W=<strong>61.2</strong> · d=<strong>30.5</strong> · 52/324</td><td><code>14.5° / 17.6°</code></td><td><span class="badge ok">🟢 우수</span></td></tr>
+            <tr><td><strong>apple</strong> (Ø72)</td><td><code>2.20 s</code> · W=52.5 · d=28.8 · 170/213</td><td><strong><code>2.12 s</code></strong> · W=<strong>67.2</strong> · d=<strong>31.3</strong> · 47/336</td><td><code>17.3° / 14.4°</code></td><td><span class="badge ok">🟢 우수</span></td></tr>
+            <tr><td><strong>orange</strong> (Ø74)</td><td><code>2.64 s</code> · W=54.1 · d=25.8 · 110/234</td><td><strong><code>1.59 s</code></strong> · W=<strong>67.7</strong> · d=<strong>31.0</strong> · 37/324</td><td><code>24.1° / 9.2°</code></td><td><span class="badge ok">🟢 우수</span></td></tr>
+            <tr><td><strong>banana</strong> (Ø28)</td><td><code>2.48 s</code> · W=21.8 · d=18.4 · 70/390</td><td><code>1.36 s</code> · W=17.6 · d=21.3 · <strong>1/336</strong></td><td><code>45.9° / 6.3°</code></td><td><span class="badge warn">⚠️ 끝단 치우침</span></td></tr>
+            <tr><td><strong>watermelon_slice</strong> (52×28)</td><td><code>2.60 s</code> · W=49.2 · d=22.6 · 76/328</td><td><code>1.05 s</code> · W=26.5 · d=10.9 · <strong>1/336</strong></td><td><code>42.6° / 46.6°</code></td><td><span class="badge warn">⚠️ 모서리 치우침</span></td></tr>
+            <tr><td><strong>smartphone</strong> (72×9)</td><td><code>2.05 s</code> · W=68.5 · d=9.6 · 36/389</td><td><code>1.46 s</code> · W=18.6 · d=24.4 · 33/336</td><td><code>7.2° / 12.0°</code></td><td><span class="badge bad">❌ 테이블 아래 침범</span></td></tr>
+          </tbody>
+        </table>
+      </div>
+    </section>
+
+    <section id="diag">
+      <h2>02. 실측 정밀 진단 — 초기 가설 2건 정정 &amp; 진짜 한계 3건</h2>
+      <div class="callout warn">
+        <strong>중요 실측 정정:</strong>
+        <ul style="margin:4px 0 0;padding-left:18px">
+          <li><strong>정정 ① (<code>smartphone</code>):</strong> 처음엔 “손가락 날이 화면을 관통했다”고 추정했으나 실측 결과 <strong>화면 관통 = 0점</strong>이었습니다. 진짜 문제는 <strong>아래쪽 손가락이 카메라에 가려진 테이블(<code>Z=99 mm</code>) 아래(<code>Z=90~99 mm</code>)로 침범한 것</strong>입니다!</li>
+          <li><strong>정정 ② (<code>normal_knn</code>):</strong> <code>k=8</code>로 줄이면 더 날카로울 것으로 예상했으나 실측 결과 <strong><code>k=18</code>(평균 <code>10.0°</code>)이 <code>k=8</code>(평균 <code>16.4°</code>)보다 훨씬 깨끗</strong>했습니다.</li>
+        </ul>
+      </div>
+      <div class="img-grid">
+        <figure class="bad-box"><img src="../runs/gpg_vs_cone_ablation/diag_01_smartphone_finger_pierce.png" alt="smartphone table blind spot"><figcaption><span><strong>한계 1 — 가려진 테이블 사각지대 침범 (smartphone)</strong></span><span>아래쪽 손가락이 <code>Z &lt; 99 mm</code> 진입!</span></figcaption></figure>
+        <figure class="warn-box"><img src="../runs/gpg_vs_cone_ablation/diag_02_gpg_rejection_breakdown.png" alt="rejection breakdown"><figcaption><span><strong>한계 2 — <code>friction_cone_fail</code> 지배 (62~83%)</strong></span><span><code>banana=223</code>, <code>watermelon=279</code></span></figcaption></figure>
+      </div>
+      <figure style="margin-top:10px">
+        <img src="../runs/gpg_vs_cone_ablation/diag_03_normal_oversmoothing_watermelon.png" alt="k18 vs k8">
+        <figcaption><strong>정정 근거 — <code>normal_knn</code> <code>k=18</code> vs <code>k=8</code>:</strong> <code>k=18</code>(초록)은 평면 오차가 <code>0~6°</code>에 깔끔하게 몰려 있으나, <code>k=8</code>(빨강)은 깊이 양자화 노이즈 때문에 <code>10~45°</code>로 퍼집니다.</figcaption>
+      </figure>
+    </section>
+
+    <section id="obj-pineapple">
+      <h2>03. pineapple — 박스 위 Ø64×72 <span class="badge ok">🟢 우수</span></h2>
+      <div class="gallery-obj">
+        <div class="caption"><code>camera_cone</code>보다 <strong>1.7× 빠르면서</strong> 실제 지름 <code>Ø64 mm</code>에 더 가까운 <code>W=61.2 mm</code>·<code>d=30.5 mm</code>·<code>14.5°/17.6°</code> 허리 정중앙 파지를 찾았습니다.</div>
+        <div class="img-grid">
+          <figure><img src="../runs/gpg_vs_cone_ablation/pineapple/01_cone_2d.png"><figcaption><span>camera_cone 2D</span><span>W=56.0mm · d=28.0mm · 3.22s</span></figcaption></figure>
+          <figure class="good-box"><img src="../runs/gpg_vs_cone_ablation/pineapple/02_gpg_2d.png"><figcaption><span>gpg_6dof v1 2D</span><span>W=61.2mm · d=30.5mm · 1.88s</span></figcaption></figure>
+        </div>
+        <div class="img-grid">
+          <figure class="good-box"><img src="../runs/gpg_vs_cone_ablation/pineapple/03_gpg_side90.png"><figcaption><span>gpg_6dof 측면 3D</span><span>바나나·박스 완전 회피</span></figcaption></figure>
+          <figure class="good-box"><img src="../runs/gpg_vs_cone_ablation/pineapple/04_gpg_rotation.gif"><figcaption><span>gpg_6dof 360° GIF</span><span>420ms/frame</span></figcaption></figure>
+        </div>
+      </div>
+    </section>
+
+    <section id="obj-apple">
+      <h2>04. apple — 박스 위 Ø72 구 <span class="badge ok">🟢 우수</span></h2>
+      <div class="gallery-obj">
+        <div class="caption">실제 지름 <code>Ø72 mm</code> 적도를 정확히 가로지르는 <code>W=67.2 mm</code>·<code>d=31.3 mm</code>·<code>17.3°/14.4°</code>(점수 <code>98.09</code>) 파지입니다.</div>
+        <div class="img-grid">
+          <figure><img src="../runs/gpg_vs_cone_ablation/apple/01_cone_2d.png"><figcaption><span>camera_cone 2D</span><span>W=52.5mm · d=28.8mm · 2.20s</span></figcaption></figure>
+          <figure class="good-box"><img src="../runs/gpg_vs_cone_ablation/apple/02_gpg_2d.png"><figcaption><span>gpg_6dof v1 2D</span><span>W=67.2mm · d=31.3mm · 2.12s</span></figcaption></figure>
+        </div>
+        <div class="img-grid">
+          <figure class="good-box"><img src="../runs/gpg_vs_cone_ablation/apple/03_gpg_side90.png"><figcaption><span>gpg_6dof 측면 3D</span><span>파인애플·바나나 회피</span></figcaption></figure>
+          <figure class="good-box"><img src="../runs/gpg_vs_cone_ablation/apple/04_gpg_rotation.gif"><figcaption><span>gpg_6dof 360° GIF</span><span>420ms/frame</span></figcaption></figure>
+        </div>
+      </div>
+    </section>
+
+    <section id="obj-orange">
+      <h2>05. orange — 테이블 Ø74 구 <span class="badge ok">🟢 우수</span></h2>
+      <div class="gallery-obj">
+        <div class="caption">실제 지름 <code>Ø74 mm</code> 적도를 <code>W=67.7 mm</code>·<code>d=31.0 mm</code>로 잡았으며, <code>camera_cone</code>보다 <strong>1.7× 빠릅니다</strong>.</div>
+        <div class="img-grid">
+          <figure><img src="../runs/gpg_vs_cone_ablation/orange/01_cone_2d.png"><figcaption><span>camera_cone 2D</span><span>W=54.1mm · d=25.8mm · 2.64s</span></figcaption></figure>
+          <figure class="good-box"><img src="../runs/gpg_vs_cone_ablation/orange/02_gpg_2d.png"><figcaption><span>gpg_6dof v1 2D</span><span>W=67.7mm · d=31.0mm · 1.59s</span></figcaption></figure>
+        </div>
+        <div class="img-grid">
+          <figure class="good-box"><img src="../runs/gpg_vs_cone_ablation/orange/03_gpg_side90.png"><figcaption><span>gpg_6dof 측면 3D</span></figcaption></figure>
+          <figure class="good-box"><img src="../runs/gpg_vs_cone_ablation/orange/04_gpg_rotation.gif"><figcaption><span>gpg_6dof 360° GIF</span><span>420ms/frame</span></figcaption></figure>
+        </div>
+      </div>
+    </section>
+
+    <section id="obj-banana">
+      <h2>06. banana — 박스 위 Ø28 곡면 <span class="badge warn">⚠️ 끝단 치우침 (1/336)</span></h2>
+      <div class="gallery-obj">
+        <div class="caption"><code>friction_cone_fail=223</code> + <code>scene_collision_grasp=112</code>로 통과 후보가 1개만 남아 오른쪽 끝단을 수직으로 잡았습니다.</div>
+        <div class="img-grid">
+          <figure><img src="../runs/gpg_vs_cone_ablation/banana/01_cone_2d.png"><figcaption><span>camera_cone 2D</span><span>W=21.8mm · 통과 70/390</span></figcaption></figure>
+          <figure class="warn-box"><img src="../runs/gpg_vs_cone_ablation/banana/02_gpg_2d.png"><figcaption><span>gpg_6dof v1 2D</span><span>W=17.6mm · 통과 1/336</span></figcaption></figure>
+        </div>
+        <div class="img-grid">
+          <figure class="warn-box"><img src="../runs/gpg_vs_cone_ablation/banana/03_gpg_side90.png"><figcaption><span>gpg_6dof 측면 3D</span><span>수직 진입, 박스 간섭 회피</span></figcaption></figure>
+          <figure class="warn-box"><img src="../runs/gpg_vs_cone_ablation/banana/04_gpg_rotation.gif"><figcaption><span>gpg_6dof 360° GIF</span><span>420ms/frame</span></figcaption></figure>
+        </div>
+      </div>
+    </section>
+
+    <section id="obj-watermelon">
+      <h2>07. watermelon_slice — 테이블 110×52×28 <span class="badge warn">⚠️ 모서리 치우침 (1/336)</span></h2>
+      <div class="gallery-obj">
+        <div class="caption"><code>friction_cone_fail=279/336</code>으로 통과 후보가 1개만 남아 뒤쪽 모서리를 얕게(<code>d=10.9 mm</code>) 잡았습니다.</div>
+        <div class="img-grid">
+          <figure><img src="../runs/gpg_vs_cone_ablation/watermelon_slice/01_cone_2d.png"><figcaption><span>camera_cone 2D</span><span>W=49.2mm · 통과 76/328</span></figcaption></figure>
+          <figure class="warn-box"><img src="../runs/gpg_vs_cone_ablation/watermelon_slice/02_gpg_2d.png"><figcaption><span>gpg_6dof v1 2D</span><span>W=26.5mm · d=10.9mm · 1/336</span></figcaption></figure>
+        </div>
+        <div class="img-grid">
+          <figure class="warn-box"><img src="../runs/gpg_vs_cone_ablation/watermelon_slice/03_gpg_side90.png"><figcaption><span>gpg_6dof 측면 3D</span></figcaption></figure>
+          <figure class="warn-box"><img src="../runs/gpg_vs_cone_ablation/watermelon_slice/04_gpg_rotation.gif"><figcaption><span>gpg_6dof 360° GIF</span><span>420ms/frame</span></figcaption></figure>
+        </div>
+      </div>
+    </section>
+
+    <section id="obj-smartphone">
+      <h2>08. smartphone — 테이블 150×72×9 <span class="badge bad">❌ 테이블 아래 침범</span></h2>
+      <div class="gallery-obj">
+        <div class="caption">정면 모서리 두께를 위/아래로 집으려다, 카메라에 가려진 테이블(<code>Z=99 mm</code>) 아래(<code>Z=90~99 mm</code>)로 아래쪽 손가락이 침범했습니다.</div>
+        <div class="img-grid">
+          <figure><img src="../runs/gpg_vs_cone_ablation/smartphone/01_cone_2d.png"><figcaption><span>camera_cone 2D</span><span>W=68.5mm · d=9.6mm</span></figcaption></figure>
+          <figure class="bad-box"><img src="../runs/gpg_vs_cone_ablation/smartphone/02_gpg_2d.png"><figcaption><span>gpg_6dof v1 2D</span><span>W=18.6mm · d=24.4mm (아래 손가락 Z&lt;99)</span></figcaption></figure>
+        </div>
+        <div class="img-grid">
+          <figure class="bad-box"><img src="../runs/gpg_vs_cone_ablation/smartphone/03_gpg_side90.png"><figcaption><span>gpg_6dof 측면 3D</span></figcaption></figure>
+          <figure class="bad-box"><img src="../runs/gpg_vs_cone_ablation/smartphone/04_gpg_rotation.gif"><figcaption><span>gpg_6dof 360° GIF</span><span>420ms/frame</span></figcaption></figure>
+        </div>
+      </div>
+    </section>
+
+    <section id="v2">
+      <h2>09. v2 정석 개선 방향</h2>
+      <div class="table-wrap">
+        <table>
+          <thead><tr><th>항목</th><th>해결 방식 (4-DoF 하드코딩 없이)</th><th>대상 케이스</th></tr></thead>
+          <tbody>
+            <tr><td><strong>1. 가려진 지지면 사각지대 보강</strong></td><td><code>scene_cloud</code>에서 <strong>RANSAC 평면(수평·경사·벽 무관)</strong>을 추출해 유한 반평면 충돌 조건으로 추가 (향후 MoveIt <code>PlanningScene</code>과 직결)</td><td><code>smartphone</code> 아래 손가락 <code>Z &lt; 99 mm</code> 침범 차단</td></tr>
+            <tr><td><strong>2. 직각/박형 후보 커버리지 확대</strong></td><td>현재 <code>normal_knn=18</code>은 유지하고, <strong>단일 시점 반대측 가림(평면 상면 → 측면)</strong>을 고려한 <strong>접선/Darboux 보조 방향 + 양측 패드 법선 조건 조정</strong></td><td><code>banana</code>, <code>watermelon_slice</code> (<code>1/336 → 정상 중심 파지</code>)</td></tr>
+            <tr><td><strong>3. 노드 통합</strong></td><td>6종 v2 통과 후 <code>grasp_estimator_node.py</code>에 <code>grasp_algorithm=gpg_6dof</code> 옵션으로 연결 + 실물리 Gazebo 검증</td><td>전체 파이프라인</td></tr>
+          </tbody>
+        </table>
+      </div>
+    </section>
+  </main>
+</div>
+<div id="lightbox" onclick="this.classList.remove('open')"><img id="lb-img" src="" alt="zoom"><div class="lb-cap" id="lb-cap"></div></div>
+<script>
+  const lb=document.getElementById('lightbox'), lbImg=document.getElementById('lb-img'), lbCap=document.getElementById('lb-cap');
+  document.querySelectorAll('figure img').forEach(img=>img.addEventListener('click',()=>{
+    lbImg.src=img.src; const fig=img.closest('figure'); const cap=fig?fig.querySelector('figcaption'):null;
+    lbCap.textContent=cap?cap.innerText:img.alt; lb.classList.add('open');
+  }));
+  document.addEventListener('keydown',e=>{ if(e.key==='Escape') lb.classList.remove('open'); });
+</script>
+</body>
+</html>

@@ -1,0 +1,168 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>cobot2 클린시트 순수 6-DoF 코어 (GPG v2) — v1 vs v2 검증 리포트</title>
+  <style>
+    :root {
+      --bg:#0d1117; --surface:#161b22; --surface-2:#1c222b; --border:#30363d;
+      --text:#e6edf3; --muted:#9aa5b1; --accent:#58a6ff; --green:#3fb950;
+      --amber:#d29922; --red:#f85149; --cyan:#39c5cf; --code-bg:#0b0f14;
+    }
+    * { box-sizing:border-box; }
+    html { scroll-behavior:smooth; }
+    body { margin:0; font-family:-apple-system,BlinkMacSystemFont,"Pretendard","Noto Sans KR","Segoe UI",sans-serif; background:var(--bg); color:var(--text); line-height:1.62; font-size:14px; }
+    .layout { display:grid; grid-template-columns:208px minmax(0,1fr); min-height:100vh; }
+    nav.sidebar { position:sticky; top:0; height:100vh; overflow-y:auto; background:var(--surface); border-right:1px solid var(--border); padding:14px 10px; }
+    nav.sidebar .brand { font-size:15px; font-weight:800; color:var(--accent); margin-bottom:2px; }
+    nav.sidebar .sub { font-size:11px; color:var(--muted); margin-bottom:10px; }
+    nav.sidebar h2 { font-size:10.5px; text-transform:uppercase; letter-spacing:0.06em; color:var(--muted); margin:14px 0 6px; padding-left:6px; }
+    nav.sidebar a { display:block; padding:5px 8px; margin:1px 0; border-radius:6px; color:var(--text); text-decoration:none; font-size:12.5px; }
+    nav.sidebar a:hover { background:var(--surface-2); color:var(--accent); }
+    .pill-sm { display:inline-block; font-size:10px; padding:1px 5px; border-radius:8px; background:rgba(88,166,255,0.14); color:var(--accent); margin-right:5px; font-weight:700; }
+    main { padding:18px 22px 56px; width:100%; max-width:1840px; }
+    header.hero { background:linear-gradient(135deg,#161b22 0%,#102a20 100%); border:1px solid var(--border); border-radius:10px; padding:18px 22px; margin-bottom:18px; }
+    header.hero h1 { margin:0 0 6px; font-size:22px; }
+    header.hero p { margin:0; color:var(--muted); font-size:13.5px; }
+    section { margin-bottom:26px; }
+    section h2 { font-size:18px; margin:0 0 10px; padding-bottom:6px; border-bottom:1px solid var(--border); }
+    .kpi-grid { display:grid; grid-template-columns:repeat(auto-fit,minmax(210px,1fr)); gap:10px; margin:12px 0; }
+    .kpi { background:var(--surface); border:1px solid var(--border); border-radius:8px; padding:12px 14px; }
+    .kpi .label { font-size:11.5px; color:var(--muted); }
+    .kpi .value { font-size:21px; font-weight:800; margin:2px 0; }
+    .kpi .detail { font-size:11.5px; color:var(--muted); }
+    .good { color:var(--green); } .warn { color:var(--amber); } .info { color:var(--cyan); }
+    .callout { border-left:4px solid var(--green); background:rgba(63,185,80,0.09); padding:11px 15px; border-radius:0 6px 6px 0; margin:12px 0; font-size:13.5px; }
+    .table-wrap { overflow-x:auto; border:1px solid var(--border); border-radius:8px; background:var(--surface); }
+    table { width:100%; border-collapse:collapse; font-size:12.6px; }
+    th, td { padding:6px 9px; border-bottom:1px solid var(--border); text-align:left; }
+    th { background:var(--surface-2); color:var(--muted); white-space:nowrap; }
+    tr:last-child td { border-bottom:none; }
+    .badge { display:inline-block; padding:2px 7px; border-radius:999px; font-size:11px; font-weight:700; }
+    .badge.ok { background:rgba(63,185,80,0.18); color:var(--green); }
+    .badge.nbv { background:rgba(57,197,207,0.18); color:var(--cyan); }
+    .gallery-obj { background:var(--surface); border:1px solid var(--border); border-radius:10px; padding:12px 14px; margin-bottom:16px; }
+    .img-grid { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:10px; }
+    .img-grid + .img-grid { margin-top:10px; }
+    figure { margin:0; background:var(--code-bg); border:1px solid var(--border); border-radius:8px; overflow:hidden; }
+    figure.good-box { border-color:rgba(63,185,80,0.45); }
+    figure img { width:100%; display:block; background:#fff; cursor:zoom-in; }
+    figure figcaption { font-size:12px; color:var(--text); padding:6px 10px; background:var(--surface-2); display:flex; justify-content:space-between; gap:8px; flex-wrap:wrap; }
+    code { font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace; background:var(--code-bg); padding:1px 4px; border-radius:4px; font-size:12px; color:#c9d1d9; }
+    #lightbox { display:none; position:fixed; inset:0; z-index:9999; background:rgba(0,0,0,0.88); align-items:center; justify-content:center; flex-direction:column; padding:16px; cursor:zoom-out; }
+    #lightbox.open { display:flex; }
+    #lightbox img { max-width:96vw; max-height:88vh; background:#fff; border-radius:6px; }
+    #lightbox .lb-cap { color:#e6edf3; font-size:13px; margin-top:10px; }
+    @media (max-width:900px) { .layout { grid-template-columns:1fr; } nav.sidebar { position:static; height:auto; } .img-grid { grid-template-columns:1fr; } }
+  </style>
+</head>
+<body>
+<div class="layout">
+  <nav class="sidebar">
+    <div class="brand">cobot2 GPG v2</div>
+    <div class="sub">순수 6-DoF 검증 리포트</div>
+    <h2>목차</h2>
+    <a href="#summary"><span class="pill-sm">01</span>요약 &amp; v1↔v2 비교</a>
+    <a href="#obj-pineapple"><span class="pill-sm">02</span>pineapple</a>
+    <a href="#obj-banana"><span class="pill-sm">03</span>banana</a>
+    <a href="#obj-apple"><span class="pill-sm">04</span>apple</a>
+    <a href="#obj-orange"><span class="pill-sm">05</span>orange</a>
+    <a href="#obj-watermelon"><span class="pill-sm">06</span>watermelon_slice</a>
+    <a href="#obj-smartphone"><span class="pill-sm">07</span>smartphone (NBV)</a>
+    <h2>연계 문서</h2>
+    <a href="gpg_6dof_v1_report.html">📊 GPG v1 리포트</a>
+    <a href="clean_6dof_core_design.md">📐 설계 명세</a>
+    <a href="6dof_issue_tracker.md">📋 이슈 트래커</a>
+  </nav>
+  <main>
+    <header class="hero">
+      <h1>클린시트 순수 6-DoF 코어 (<code>grasp_6dof_gpg.py</code> v2.1) — v1 vs v2.1 검증 리포트</h1>
+      <p>4-DoF 의존성 0개 · <code>SE(3)</code> 좌표계 불변성 유지 상태에서 ① 적응 삽입 깊이, ② 임의 방향 RANSAC 유한 평면 보강, ③ 상면/전면 법선 분리, ④ <strong>실제 열린 RG2 손가락 2-링크 STL 관통 차단</strong>을 반영했습니다. (클릭 확대, GIF <code>420 ms/frame</code>)</p>
+    </header>
+
+    <section id="summary">
+      <h2>01. 요약 &amp; v1 ↔ v2 정량 비교</h2>
+      <div class="kpi-grid">
+        <div class="kpi"><div class="label"><code>pineapple</code> 허리 복구</div><div class="value good">Z=241.1 mm</div><div class="detail"><code>W=49.2 mm</code> · <code>40/282</code> · <strong>0.62 s</strong></div></div>
+        <div class="kpi"><div class="label"><code>banana</code> · <code>watermelon</code></div><div class="value good">1 → 18 / 18</div><div class="detail"><strong>정중앙 파지</strong> (W=14.5 / 50.8 mm)</div></div>
+        <div class="kpi"><div class="label"><code>smartphone</code> 테이블 침범</div><div class="value info">정직한 NBV</div><div class="detail"><code>0/270</code> 안전 포기 · <strong>0.28 s</strong></div></div>
+        <div class="kpi"><div class="label">전 케이스 연산 시간</div><div class="value good">0.28 ~ 0.79 s</div><div class="detail"><code>camera_cone</code> 대비 <strong>3×~7× 빠름</strong></div></div>
+      </div>
+      <figure style="margin:12px 0">
+        <img src="../runs/gpg_v2_verify/00_gpg_v1_vs_v2_summary.png" alt="GPG v1 vs v2">
+        <figcaption><strong>v1 vs v2:</strong> <code>banana</code>(1→18)·<code>watermelon_slice</code>(1→15)·<code>orange</code>(37→58) 통과 후보 대폭 회복. <code>smartphone</code>(33→0)은 가려진 테이블 침범 및 긴 변 절단을 모두 차단해 정직하게 <code>needs_nbv=True</code> 반환.</figcaption>
+      </figure>
+      <div class="table-wrap">
+        <table>
+          <thead><tr><th>물체</th><th>v1 (<code>runs/gpg_vs_cone_ablation</code>)</th><th>v2.1 (<code>runs/gpg_v2_verify</code>)</th><th><code>min_mesh_z</code></th><th>판정</th></tr></thead>
+          <tbody>
+            <tr><td><strong>pineapple</strong> (Ø64)</td><td>1.88s · W=61.2 · d=30.5 · 52/324</td><td><strong>0.62s</strong> · W=<strong>49.2</strong> · d=15.2 · 40/282 (<code>full_both</code>)</td><td>226.6 mm (박스 181)</td><td><span class="badge ok">🟢 허리 정중앙 복구</span></td></tr>
+            <tr><td><strong>banana</strong> (Ø28)</td><td>1.36s · W=17.6 · d=21.3 · <strong>1/336</strong></td><td><strong>0.39s</strong> · W=<strong>14.5</strong> · d=11.9 · <strong>18/294</strong> (<code>full_both</code>)</td><td>188.4 mm (박스 181)</td><td><span class="badge ok">🟢 중심 파지 복구</span></td></tr>
+            <tr><td><strong>apple</strong> (Ø72)</td><td>2.12s · W=67.2 · d=31.3 · 47/336</td><td><strong>0.76s</strong> · W=<strong>54.7</strong> · d=21.0 · <strong>58/270</strong> (<code>full_both</code>)</td><td>227.1 mm (박스 181)</td><td><span class="badge ok">🟢 적도 수평 파지</span></td></tr>
+            <tr><td><strong>orange</strong> (Ø74)</td><td>1.59s · W=67.7 · d=31.0 · 37/324</td><td><strong>0.79s</strong> · W=<strong>60.9</strong> · d=20.0 · <strong>64/270</strong> (<code>full_both</code>)</td><td>116.4 mm (테이블 99)</td><td><span class="badge ok">🟢 정상 파지</span></td></tr>
+            <tr><td><strong>watermelon_slice</strong> (52×28)</td><td>1.05s · W=26.5 · d=10.9 · <strong>1/336</strong></td><td><strong>0.52s</strong> · W=<strong>50.8</strong> · d=12.1 · <strong>18/270</strong> (<code>single_side</code>)</td><td>114.5 mm (테이블 99)</td><td><span class="badge ok">🟢 52mm 정중앙 복구</span></td></tr>
+            <tr><td><strong>smartphone</strong> (72×9)</td><td>1.46s · W=18.6 · Z&lt;99 침범 · 33/336</td><td><strong>0.28s</strong> · <code>ok=False, needs_nbv=True</code> (<strong>0/270</strong>)</td><td>침범 차단</td><td><span class="badge nbv">🛡️ 안전 NBV 트리거</span></td></tr>
+          </tbody>
+        </table>
+      </div>
+    </section>
+
+    <section id="obj-pineapple"><h2>02. pineapple</h2><div class="gallery-obj"><div class="img-grid">
+      <figure><img src="../runs/gpg_vs_cone_ablation/pineapple/02_gpg_2d.png"><figcaption><span>v1 2D</span><span>W=61.2 · d=30.5</span></figcaption></figure>
+      <figure class="good-box"><img src="../runs/gpg_v2_verify/pineapple/01_gpg_v2_2d.png"><figcaption><span>v2 2D</span><span>W=42.5 · d=22.1 · 1.34s</span></figcaption></figure>
+    </div><div class="img-grid">
+      <figure class="good-box"><img src="../runs/gpg_v2_verify/pineapple/02_gpg_v2_side90.png"><figcaption><span>v2 측면 3D</span><span>minZ=267.6mm</span></figcaption></figure>
+      <figure class="good-box"><img src="../runs/gpg_v2_verify/pineapple/03_gpg_v2_rotation.gif"><figcaption><span>v2 360° GIF</span></figcaption></figure>
+    </div></div></section>
+
+    <section id="obj-banana"><h2>03. banana — 중심 파지 복구</h2><div class="gallery-obj"><div class="img-grid">
+      <figure><img src="../runs/gpg_vs_cone_ablation/banana/02_gpg_2d.png"><figcaption><span>v1 2D (끝단, 1/336)</span><span>W=17.6 · d=21.3</span></figcaption></figure>
+      <figure class="good-box"><img src="../runs/gpg_v2_verify/banana/01_gpg_v2_2d.png"><figcaption><span>v2 2D (중심 복구, 18/294)</span><span>W=14.5 · d=11.9 · 1.10s</span></figcaption></figure>
+    </div><div class="img-grid">
+      <figure class="good-box"><img src="../runs/gpg_v2_verify/banana/02_gpg_v2_side90.png"><figcaption><span>v2 측면 3D</span><span>minZ=188.4mm (박스 181 위)</span></figcaption></figure>
+      <figure class="good-box"><img src="../runs/gpg_v2_verify/banana/03_gpg_v2_rotation.gif"><figcaption><span>v2 360° GIF</span></figcaption></figure>
+    </div></div></section>
+
+    <section id="obj-apple"><h2>04. apple</h2><div class="gallery-obj"><div class="img-grid">
+      <figure><img src="../runs/gpg_vs_cone_ablation/apple/02_gpg_2d.png"><figcaption><span>v1 2D</span><span>W=67.2 · d=31.3</span></figcaption></figure>
+      <figure class="good-box"><img src="../runs/gpg_v2_verify/apple/01_gpg_v2_2d.png"><figcaption><span>v2 2D</span><span>W=57.2 · d=19.9 · 1.71s</span></figcaption></figure>
+    </div><div class="img-grid">
+      <figure class="good-box"><img src="../runs/gpg_v2_verify/apple/02_gpg_v2_side90.png"><figcaption><span>v2 측면 3D</span><span>minZ=235.3mm</span></figcaption></figure>
+      <figure class="good-box"><img src="../runs/gpg_v2_verify/apple/03_gpg_v2_rotation.gif"><figcaption><span>v2 360° GIF</span></figcaption></figure>
+    </div></div></section>
+
+    <section id="obj-orange"><h2>05. orange</h2><div class="gallery-obj"><div class="img-grid">
+      <figure><img src="../runs/gpg_vs_cone_ablation/orange/02_gpg_2d.png"><figcaption><span>v1 2D</span><span>W=67.7 · d=31.0</span></figcaption></figure>
+      <figure class="good-box"><img src="../runs/gpg_v2_verify/orange/01_gpg_v2_2d.png"><figcaption><span>v2 2D</span><span>W=60.9 · d=20.0 · 58/270</span></figcaption></figure>
+    </div><div class="img-grid">
+      <figure class="good-box"><img src="../runs/gpg_v2_verify/orange/02_gpg_v2_side90.png"><figcaption><span>v2 측면 3D</span><span>minZ=116.4mm</span></figcaption></figure>
+      <figure class="good-box"><img src="../runs/gpg_v2_verify/orange/03_gpg_v2_rotation.gif"><figcaption><span>v2 360° GIF</span></figcaption></figure>
+    </div></div></section>
+
+    <section id="obj-watermelon"><h2>06. watermelon_slice — 52 mm 정중앙 직교 파지 복구</h2><div class="gallery-obj"><div class="img-grid">
+      <figure><img src="../runs/gpg_vs_cone_ablation/watermelon_slice/02_gpg_2d.png"><figcaption><span>v1 2D (모서리, 1/336)</span><span>W=26.5 · d=10.9</span></figcaption></figure>
+      <figure class="good-box"><img src="../runs/gpg_v2_verify/watermelon_slice/01_gpg_v2_2d.png"><figcaption><span>v2 2D (정중앙, 15/270)</span><span>W=50.8 · d=12.1 · 1.13s</span></figcaption></figure>
+    </div><div class="img-grid">
+      <figure class="good-box"><img src="../runs/gpg_v2_verify/watermelon_slice/02_gpg_v2_side90.png"><figcaption><span>v2 측면 3D</span><span>minZ=114.5mm (테이블 99 위)</span></figcaption></figure>
+      <figure class="good-box"><img src="../runs/gpg_v2_verify/watermelon_slice/03_gpg_v2_rotation.gif"><figcaption><span>v2 360° GIF</span></figcaption></figure>
+    </div></div></section>
+
+    <section id="obj-smartphone"><h2>07. smartphone — 안전한 <code>needs_nbv=True</code> 반환</h2>
+      <div class="callout">
+        <strong>왜 <code>0/270</code>이 맞는 결과인가?</strong> <code>9 mm</code> 초박형 스마트폰이 단단한 테이블(<code>Z=99 mm</code>) 위에 납작하게 놓여 있어, 현재 비스듬한 시점에서는 어떤 3D 파지 후보도 테이블 침범(<code>plane_collision_grasp=86</code>) 또는 긴 변 관통(<code>finger_object_collision=45</code>)을 피할 수 없습니다. v1처럼 테이블 밑(<code>Z=90 mm</code>)으로 뚫는 대신 <strong>안전하게 NBV(상단 시점 전환) 또는 가장자리 밀기(<code>PUSH_SLIDE</code>)를 요청</strong>합니다.
+      </div>
+    </section>
+  </main>
+</div>
+<div id="lightbox" onclick="this.classList.remove('open')"><img id="lb-img" src="" alt="zoom"><div class="lb-cap" id="lb-cap"></div></div>
+<script>
+  const lb=document.getElementById('lightbox'), lbImg=document.getElementById('lb-img'), lbCap=document.getElementById('lb-cap');
+  document.querySelectorAll('figure img').forEach(img=>img.addEventListener('click',()=>{
+    lbImg.src=img.src; const fig=img.closest('figure'); const cap=fig?fig.querySelector('figcaption'):null;
+    lbCap.textContent=cap?cap.innerText:img.alt; lb.classList.add('open');
+  }));
+  document.addEventListener('keydown',e=>{ if(e.key==='Escape') lb.classList.remove('open'); });
+</script>
+</body>
+</html>

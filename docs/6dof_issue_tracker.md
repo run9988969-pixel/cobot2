@@ -239,3 +239,25 @@ flowchart TD
   - 요약 차트: `runs/method_b_after/01_method_b_before_after_summary.png`.
 - **후속 과제 (P2)**: 화각 내 로봇 팔 링크(`link_1..6`) self-filter 확장, 비-seg 폴백용 국부 수평 평면 마스킹, 장기적으로 표면 패치 샘플링 A/B 비교.
 
+---
+
+## I-14 — 클린시트 순수 6-DoF 코어 (`grasp_6dof_gpg.py` v1 → v2) 구현 및 실측 검증
+- **배경**: 4-DoF 탁상 전제(`floor_z_m`, `support_z_m`, `body_z_cut`, `3D CC`, `corridor_blocked`, `heart_2d`, `is_topdown`) 의존을 완전히 끊는 독립 순수 Python 6-DoF 코어를 백지 설계·검증.
+- **문서**: [`docs/clean_6dof_core_design.md`](clean_6dof_core_design.md) / [`docs/gpg_6dof_v1_report.html`](gpg_6dof_v1_report.html) / [`docs/gpg_6dof_v2_report.html`](gpg_6dof_v2_report.html)
+- **v1 → v2 핵심 보완 (모두 `SE(3)` 불변 유지, 4-DoF 파라미터 0개)**:
+  1. **적응 삽입 깊이 (`adaptive_insert_depth`)**: 고정 `(22, 32 mm)`가 `banana`(`Ø28`)·`watermelon_slice`(`28 mm`)를 뚫고 지지면에 박히던 문제(`112/113`, `42/56` 충돌) 해소 → `12 mm` 포함 관측 깊이 기반 선택.
+  2. **RANSAC 임의 방향 유한 평면 보강 (`extract_scene_planes()`)**: 단일 시점 `scene_cloud`의 가려진 사각지대(`smartphone` 아래 테이블 `Z=99 mm` → v1 손가락 `Z=90 mm` 침범) 차단.
+  3. **상면/전면 법선 분리 (`side_normal_max_approach_cos=0.85`)**: `normal_knn=18` 저노이즈 유지(`k=18` `10.0°` < `k=8` `16.4°`), 반대측 가림 시 `observed_single_side` 정상 처리.
+  4. **열린 손가락 날 2-링크 실제 STL 관통 차단 (`finger_object_collision`)**: 초기 사각 띠 근사(`hw+6..22 mm`)가 `pineapple` 허리(`Z=237 mm`)를 오탐해 꼭지(`276 mm`)로 밀려난 문제를 실제 `RG2` 손가락 2-링크 STL 메쉬 충돌 검사로 교체해 해소.
+- **검증**:
+  - `pytest tests/test_gpg_6dof_core.py -v` → **`4/4 passed (1.28s)`** (AST 의존성·4-DoF 배제, `0°/90°/45°` `SE(3)` 불변성 `0.00°/0.00°/0.39°`, 가려진 RANSAC 평면 차단, 결정론).
+  - 시각화: `runs/se3_invariance_vis/01_se3_table_wall_slope.png` (`0°/90°/45°`).
+  - 6종 실측 v2.1 (`runs/gpg_v2_verify/summary.json`, **`0.28~0.79 s`** — `camera_cone` 대비 **3×~7× 빠름**):
+    - `pineapple`: `0.62 s`, **`W=49.2`**, `Z=241.1`(허리 정중앙), `minZ=226.6`, `40/282` (`full_both`)
+    - `banana`: `0.39 s`, **`W=14.5`**, `minZ=188.4`, **`1→18/294`** (`full_both`, 중심 복구)
+    - `apple`: `0.76 s`, **`W=54.7`**, `minZ=227.1`, **`58/270`** (`full_both`, 적도 수평)
+    - `orange`: `0.79 s`, **`W=60.9`**, `minZ=116.4`, **`37→64/270`** (`full_both`)
+    - `watermelon_slice`: `0.52 s`, **`W=50.8`**(GT `52`), `minZ=114.5`, **`1→18/270`** (`observed_single_side`, 정중앙 복구)
+    - `smartphone`: `0.28 s`, **`ok=False, needs_nbv=True`** (`0/270`, 안전 NBV 트리거).
+- **다음 단계**: `grasp_estimator_node.py`에 옵션(`grasp_algorithm=gpg_6dof`) 연결 및 실물리 Gazebo 검증.
+
