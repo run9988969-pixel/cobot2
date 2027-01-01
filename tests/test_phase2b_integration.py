@@ -427,7 +427,62 @@ def test_robot_guards_yaml_loading_and_ik_tcp_consistency():
     TaskExecutor(arm_cfg, _FakeGripperBackend(), zone_config=load_zone_config("src/cobot2_control/config/zones.yaml"))
     assert received["j3_limit_deg"] == 138.0
     assert received["other_joint_limit_deg"] == 358.0
+    assert received["fk_consistency_tol_mm"] == 35.0
     assert len(received["joint_weights"]) == 6
+
+
+def test_m0609_arm_forward_kinematics_and_solve_ik_fk_filter():
+    """M0609Arm.forward_kinematics_mm(motion/fkin) 및 solve_ik_deg 내 FK 불일치 sol_space 배제 검증."""
+    import types
+    from cobot2_control.m0609_arm import M0609Arm
+
+    class _FakeClient:
+        def wait_for_service(self, timeout_sec=0.5):
+            return True
+
+    arm = object.__new__(M0609Arm)
+    arm._clients = {"ikin": _FakeClient(), "fkin": _FakeClient()}
+    arm._ik_j3_limit_deg = 138.0
+    arm._ik_other_joint_limit_deg = 358.0
+    arm._ik_joint_weights = (1.0, 1.0, 1.0, 2.5, 1.5, 2.5)
+    arm._ik_fk_tol_mm = 35.0
+    arm._fkin_warned = False
+
+    # 201416 실측 사례 모사:
+    # - sol_space=0: J3=0.0° 오답 해 (FK가 163.6mm 이탈) -> 배제되어야 함
+    # - sol_space=2: 정상 해 (FK가 목표와 일치) -> 채택되어야 함
+    bad_j = [8.6, 64.2, 0.0, 51.3, 143.8, -5.0]
+    good_j = [-10.0, 20.0, 82.0, 45.0, 95.0, -5.0]
+    target_pose = [622.6, 260.4, 311.0, 149.4, 133.1, 100.7]
+
+    def _fake_call(key, timeout=1.0, **kw):
+        if key == "ikin":
+            ss = kw["sol_space"]
+            if ss == 0:
+                return types.SimpleNamespace(success=True, conv_posj=bad_j)
+            if ss == 2:
+                return types.SimpleNamespace(success=True, conv_posj=good_j)
+            return types.SimpleNamespace(success=False, conv_posj=[0.0] * 6)
+        if key == "fkin":
+            pos = list(kw["pos"])
+            if abs(pos[2] - 0.0) < 1e-3:
+                return types.SimpleNamespace(success=True, conv_posx=[477.1, 238.2, 238.9, 149.4, 133.1, 100.7])
+            return types.SimpleNamespace(success=True, conv_posx=[622.5, 260.2, 311.1, 149.4, 133.1, 100.7])
+        raise AssertionError(f"unexpected service key: {key}")
+
+    arm._call_service = _fake_call
+
+    # 1) forward_kinematics_mm 직접 검증
+    fk_bad = arm.forward_kinematics_mm(bad_j)
+    assert fk_bad is not None and math.dist(fk_bad[:3], target_pose[:3]) > 160.0
+
+    # 2) solve_ik_deg: ss=0(163.6mm 오차)을 건너뛰고 정상 ss=2 선택
+    sol, msg = arm.solve_ik_deg(target_pose, sol_space_candidates=(0, 2), ref_joints_deg=[0.0] * 6)
+    assert sol == good_j and msg == "reachable(sol_space=2)", (sol, msg)
+
+    # 3) 모든 후보가 FK 불일치면 fk_mismatch 사유와 함께 None 반환
+    sol_fail, msg_fail = arm.solve_ik_deg(target_pose, sol_space_candidates=(0,), ref_joints_deg=[0.0] * 6)
+    assert sol_fail is None and "fk_mismatch=" in msg_fail and "ss0:err=" in msg_fail, (sol_fail, msg_fail)
 
 
 def test_6dof_place_pose_contract_and_retreat_pull_out():

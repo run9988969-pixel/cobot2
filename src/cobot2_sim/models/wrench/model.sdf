@@ -8,5 +8,8 @@
       <collision name="jaw_c"><pose>0.068 0 0 0 0 0</pose><geometry><box><size>0.028 0.038 0.014</size></box></geometry><surface><friction><ode><mu>1.00</mu><mu2>1.00</mu2></ode></friction></surface></collision>
       <visual name="jaw_v"><pose>0.068 0 0 0 0 0</pose><geometry><box><size>0.028 0.038 0.014</size></box></geometry><material><ambient>0.24 0.26 0.27 1.00</ambient><diffuse>0.28 0.30 0.32 1.00</diffuse></material></visual>
     </link>
+    <plugin filename="gz-sim-label-system" name="gz::sim::systems::Label">
+      <label>32</label>
+    </plugin>
   </model>
 </sdf>

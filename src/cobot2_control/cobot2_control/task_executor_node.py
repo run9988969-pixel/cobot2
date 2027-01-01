@@ -177,6 +177,8 @@ def grasp_msg_to_target(msg) -> GraspTarget:
         source=str(msg.source),
         recommended_force_n=float(msg.recommended_force_n) if msg.recommended_force_n > 0.0 else None,
         grasp_z_mm=float(msg.grasp_z_override_m) * 1000.0 if bool(msg.has_grasp_z_override) else None,
+        collision_verified=bool(getattr(msg, "collision_verified", False)),
+        open_width_mm=float(getattr(msg, "open_width_m", 0.0)) * 1000.0,
     )
 
 
@@ -222,6 +224,10 @@ def target_to_grasp_msg(target: GraspTarget, stamp_msg=None):
     msg.grasp_z_override_m = float(target.grasp_z_mm) * 0.001 if target.grasp_z_mm is not None else 0.0
     msg.score = float(target.score)
     msg.recommended_force_n = float(target.recommended_force_n) if target.recommended_force_n is not None else 0.0
+    if hasattr(msg, "collision_verified"):
+        msg.collision_verified = bool(target.collision_verified)
+    if hasattr(msg, "open_width_m"):
+        msg.open_width_m = float(target.open_width_mm) * 0.001
     return msg
 
 

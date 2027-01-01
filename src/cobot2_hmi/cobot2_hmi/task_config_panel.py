@@ -140,6 +140,7 @@ class TaskAndConfigPanel(ttk.Frame):
                 "local_antipodal_6dof",
                 "local_antipodal_6dof_world",
                 "local_antipodal_6dof_hybrid",
+                "gpg_6dof",
                 "pca_2d",
             ),
             state="readonly",

@@ -7,5 +7,8 @@
       <visual name="body_v"><geometry><cylinder><radius>0.032</radius><length>0.072</length></cylinder></geometry><material><ambient>0.73 0.61 0.15 1.00</ambient><diffuse>0.86 0.72 0.18 1.00</diffuse></material></visual>
       <visual name="crown_v"><pose>0 0 0.052 0 0 0</pose><geometry><cylinder><radius>0.022</radius><length>0.040</length></cylinder></geometry><material><ambient>0.15 0.38 0.19 1.00</ambient><diffuse>0.18 0.45 0.22 1.00</diffuse></material></visual>
     </link>
+    <plugin filename="gz-sim-label-system" name="gz::sim::systems::Label">
+      <label>13</label>
+    </plugin>
   </model>
 </sdf>

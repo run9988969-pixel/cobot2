@@ -153,6 +153,7 @@ class TaskExecutor:
                 j3_limit_deg=rg.ik_j3_limit_deg,
                 other_joint_limit_deg=rg.ik_other_joint_limit_deg,
                 joint_weights=rg.ik_joint_weights,
+                fk_consistency_tol_mm=rg.ikin_tcp_consistency_tol_mm,
             )
         if registry is None:
             from .skills import build_default_registry

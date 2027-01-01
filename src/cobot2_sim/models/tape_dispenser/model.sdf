@@ -7,5 +7,8 @@
       <visual name="base_v"><pose>0 0 0.022 0 0 0</pose><geometry><box><size>0.110 0.050 0.044</size></box></geometry><material><ambient>0.70 0.14 0.12 1.00</ambient><diffuse>0.82 0.16 0.14 1.00</diffuse></material></visual>
       <visual name="roll_v"><pose>-0.012 0 0.045 1.5708 0 0</pose><geometry><cylinder><radius>0.026</radius><length>0.022</length></cylinder></geometry><material><ambient>0.78 0.77 0.71 1.00</ambient><diffuse>0.92 0.90 0.84 1.00</diffuse></material></visual>
     </link>
+    <plugin filename="gz-sim-label-system" name="gz::sim::systems::Label">
+      <label>22</label>
+    </plugin>
   </model>
 </sdf>

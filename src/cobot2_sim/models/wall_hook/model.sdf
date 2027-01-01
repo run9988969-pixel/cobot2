@@ -10,5 +10,8 @@
       <collision name="tip_c"><pose>-0.045 0 -0.010 0 0 0</pose><geometry><box><size>0.008 0.014 0.036</size></box></geometry></collision>
       <visual name="tip_v"><pose>-0.045 0 -0.010 0 0 0</pose><geometry><box><size>0.008 0.014 0.036</size></box></geometry><material><ambient>0.66 0.70 0.75 0.90</ambient><diffuse>0.78 0.82 0.88 0.90</diffuse></material></visual>
     </link>
+    <plugin filename="gz-sim-label-system" name="gz::sim::systems::Label">
+      <label>41</label>
+    </plugin>
   </model>
 </sdf>

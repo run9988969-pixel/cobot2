@@ -7,5 +7,8 @@
       <visual name="vis"><geometry><sphere><radius>0.037</radius></sphere></geometry><material><ambient>0.80 0.37 0.05 1.00</ambient><diffuse>0.94 0.44 0.06 1.00</diffuse></material></visual>
       <visual name="leaf"><pose>0.010 0 0.037 0 0.3 0</pose><geometry><box><size>0.022 0.012 0.003</size></box></geometry><material><ambient>0.15 0.39 0.15 1.00</ambient><diffuse>0.18 0.46 0.18 1.00</diffuse></material></visual>
     </link>
+    <plugin filename="gz-sim-label-system" name="gz::sim::systems::Label">
+      <label>12</label>
+    </plugin>
   </model>
 </sdf>

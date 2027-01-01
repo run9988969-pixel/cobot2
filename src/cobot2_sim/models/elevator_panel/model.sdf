@@ -43,5 +43,8 @@
       <joint_name>btn_up_joint</joint_name>
       <joint_name>btn_down_joint</joint_name>
     </plugin>
+    <plugin filename="gz-sim-label-system" name="gz::sim::systems::Label">
+      <label>40</label>
+    </plugin>
   </model>
 </sdf>

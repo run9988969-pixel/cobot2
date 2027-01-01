@@ -182,6 +182,19 @@ def compute_pick_plan(
             f"파지 불가 타깃입니다: {target.reason or 'grasp_ok=False'}",
         )
 
+    # 3D STL 충돌 검증이 끝난 순수 6-DoF 타깃은 4-DoF 탁상/2D 회랑 가드를 타지 않고 전용 플래너로 위임
+    if bool(getattr(target, "collision_verified", False)):
+        from .planners_6dof import compute_pick_plan_6dof
+
+        return compute_pick_plan_6dof(
+            target,
+            cur_pose,
+            zone_config,
+            constraints,
+            hand_eye_matrix=hand_eye_matrix,
+            jitter=jitter,
+        )
+
     if target.base_mm is not None:
         spot = np.asarray(target.base_mm[:3], dtype=np.float64)
     elif target.camera_mm is not None:

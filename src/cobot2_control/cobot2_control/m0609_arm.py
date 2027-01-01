@@ -349,6 +349,10 @@ class M0609Arm:
             from dsr_msgs2.srv import Ikin
         except ImportError:
             Ikin = None
+        try:
+            from dsr_msgs2.srv import Fkin
+        except ImportError:
+            Fkin = None
 
         self._rclpy = rclpy
         self.node = node
@@ -359,6 +363,8 @@ class M0609Arm:
         self._ik_j3_limit_deg: float = 138.0
         self._ik_other_joint_limit_deg: float = 358.0
         self._ik_joint_weights: Tuple[float, ...] = (1.0, 1.0, 1.0, 2.5, 1.5, 2.5)
+        self._ik_fk_tol_mm: float = 35.0
+        self._fkin_warned: bool = False
 
         ns = namespace.rstrip("/")
         ctrl = controller.strip("/")
@@ -379,6 +385,8 @@ class M0609Arm:
         }
         if Ikin is not None:
             self._srv_types["ikin"] = (Ikin, "motion/ikin")
+        if Fkin is not None:
+            self._srv_types["fkin"] = (Fkin, "motion/fkin")
         client_kwargs = {}
         if callback_group is not None:
             client_kwargs["callback_group"] = callback_group
@@ -647,12 +655,55 @@ class M0609Arm:
         j3_limit_deg: float,
         other_joint_limit_deg: float,
         joint_weights: Sequence[float],
+        fk_consistency_tol_mm: float = 35.0,
     ) -> None:
-        """`zones*.yaml`의 `robot_guards` 값을 어댑터 IK 필터에 반영합니다."""
+        """`zones*.yaml`의 `robot_guards` 값을 어댑터 IK/FK 검증기에 반영합니다."""
         self._ik_j3_limit_deg = float(j3_limit_deg)
         self._ik_other_joint_limit_deg = float(other_joint_limit_deg)
+        self._ik_fk_tol_mm = float(fk_consistency_tol_mm)
         if len(joint_weights) == 6:
             self._ik_joint_weights = tuple(float(v) for v in joint_weights)
+
+    def forward_kinematics_mm(
+        self,
+        joints_deg: Sequence[float],
+        *,
+        ref: int = 0,
+        timeout: float = 1.0,
+    ) -> Optional[List[float]]:
+        """`/dsr01/dsr_controller2/motion/fkin`으로 관절각(deg)의 활성 TCP 작업공간 포즈(mm, ZYZ deg)를 조회합니다.
+
+        DRCF 컨트롤러를 단일 기구학/TCP 진실 공급원으로 사용합니다(실기/Gazebo TCP 오프셋 하드코딩 없음).
+        """
+        client = self._clients.get("fkin")
+        if client is None:
+            if not self._fkin_warned:
+                self._fkin_warned = True
+                try:
+                    self.node.get_logger().warning("[M0609Arm] motion/fkin 서비스 타입 없음 — FK 교차 검증 생략")
+                except Exception:
+                    pass
+            return None
+        try:
+            if not client.wait_for_service(timeout_sec=min(0.5, float(timeout))):
+                if not self._fkin_warned:
+                    self._fkin_warned = True
+                    try:
+                        self.node.get_logger().warning("[M0609Arm] motion/fkin 서비스 응답 없음 — FK 교차 검증 생략")
+                    except Exception:
+                        pass
+                return None
+            res = self._call_service(
+                "fkin",
+                timeout=float(timeout),
+                pos=[float(v) for v in joints_deg[:6]],
+                ref=int(ref),
+            )
+            if not bool(res.success):
+                return None
+            return [float(v) for v in list(res.conv_posx)[:6]]
+        except Exception:
+            return None
 
     def solve_ik_deg(
         self,
@@ -681,6 +732,7 @@ class M0609Arm:
             drcf_fail_ss: List[int] = []
             j3_rej: List[str] = []
             joint_rej: List[str] = []
+            fk_rej: List[str] = []
             for ss in sol_space_candidates:
                 res = self._call_service(
                     "ikin",
@@ -707,6 +759,16 @@ class M0609Arm:
                         f"ss{int(ss)}:{'/'.join(bad_other)}(>{self._ik_other_joint_limit_deg:.0f}°)"
                     )
                     continue
+                # 기구학 항등식 검증: FK(IK(pose)) == pose (DRCF 오답 해/TCP 불일치 즉시 배제)
+                fk_ok, fk_err = verify_ik_tcp_consistency(
+                    self,
+                    cand,
+                    pos,
+                    tol_mm=self._ik_fk_tol_mm,
+                )
+                if not fk_ok and fk_err is not None:
+                    fk_rej.append(f"ss{int(ss)}:err={fk_err:.1f}mm")
+                    continue
                 if cur_j is None or len(cur_j) < 6:
                     return cand, f"reachable(sol_space={int(ss)})"
                 # 손목 비틀림(J4/J6)과 J5 급변을 줄이는 해공간을 우선 선택합니다.
@@ -727,6 +789,8 @@ class M0609Arm:
                 details.append(f"j3_limit={j3_rej[:3]}")
             if joint_rej:
                 details.append(f"joint_limit={joint_rej[:3]}")
+            if fk_rej:
+                details.append(f"fk_mismatch={fk_rej[:3]}")
             return None, f"ikin_failed({'; '.join(details)})"
         except Exception as exc:
             return None, f"ikin_error:{type(exc).__name__}"

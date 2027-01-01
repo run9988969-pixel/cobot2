@@ -18,3 +18,7 @@ bool has_grasp_z_override
 float64 grasp_z_override_m
 float64 score
 float64 recommended_force_n
+# True when full 3D STL collision checks passed in perception (bypasses 4-DoF 2D corridor checks in control)
+bool collision_verified
+# Pre-computed safe opening width [m] when collision_verified is true (0.0 = use legacy rule)
+float64 open_width_m

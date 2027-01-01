@@ -104,7 +104,9 @@ def generate_launch_description() -> LaunchDescription:
         DeclareLaunchArgument("start_estimator", default_value="true", description="Launch cobot2_perception grasp_estimator_node"),
         DeclareLaunchArgument("start_legacy_bridge", default_value="false", description="Launch /selected_object JSON bridge"),
         DeclareLaunchArgument("perception_mode", default_value="auto", description="auto | remote_seg | local_rgbd_pca"),
-        DeclareLaunchArgument("grasp_algorithm", default_value="local_antipodal", description="local_antipodal | local_antipodal_6dof(_world|_hybrid) | pca_2d"),
+        DeclareLaunchArgument("enable_seg_gt", default_value="false", description="Enable Gazebo native segmentation sensor + SegmentAtPixel GT server"),
+        DeclareLaunchArgument("save_click_snapshot", default_value="false", description="Save opt-in per-click RGB-D/mask/GPG JSON snapshots under runs/live_clicks/"),
+        DeclareLaunchArgument("grasp_algorithm", default_value="local_antipodal", description="local_antipodal | local_antipodal_6dof(_world|_hybrid) | gpg_6dof | pca_2d"),
         DeclareLaunchArgument("grasp_6dof_sampling_mode", default_value="", description="Optional override: camera_cone | world_z_cone | hybrid"),
         DeclareLaunchArgument("grasp_6dof_max_approach_z", default_value="-0.08", description="Max approach_axis.z (-0.08 pick default, 1.0 wall/horizontal)"),
         DeclareLaunchArgument("grasp_6dof_include_topdown_bonus", default_value="false", description="Include vertical topdown_bonus in camera_cone mode"),
@@ -142,6 +144,7 @@ def generate_launch_description() -> LaunchDescription:
         " depth_near_m:=", PythonExpression(["'0.28' if '", LaunchConfiguration("sim_profile"), "' == 'conservative' else '0.12'"]),
         " depth_noise_stddev:=", PythonExpression(["'0.005' if '", LaunchConfiguration("sim_profile"), "' == 'conservative' else '0.002'"]),
         " rg2_pad_mu:=", PythonExpression(["'0.75' if '", LaunchConfiguration("sim_profile"), "' == 'conservative' else '2.5'"]),
+        " enable_seg_gt:=", LaunchConfiguration("enable_seg_gt"),
     ])
     gz_robot_desc = {"robot_description": ParameterValue(gz_urdf_cmd, value_type=str)}
 
@@ -328,6 +331,30 @@ def generate_launch_description() -> LaunchDescription:
         output="screen",
     )
 
+    seg_gz_bridge = Node(
+        package="ros_gz_bridge",
+        executable="parameter_bridge",
+        name="cobot2_seg_gz_bridge",
+        arguments=[
+            "/sim/wrist_d435i_seg/labels_map@sensor_msgs/msg/Image[gz.msgs.Image",
+            "/sim/wrist_d435i_seg/colored_map@sensor_msgs/msg/Image[gz.msgs.Image",
+        ],
+        remappings=[
+            ("/sim/wrist_d435i_seg/labels_map", "/camera/segmentation/labels_map"),
+            ("/sim/wrist_d435i_seg/colored_map", "/camera/segmentation/colored_map"),
+        ],
+        condition=IfCondition(LaunchConfiguration("enable_seg_gt")),
+        output="screen",
+    )
+    gz_seg_gt_node = Node(
+        package="cobot2_sim",
+        executable="gz_seg_gt_node",
+        name="gz_seg_gt_node",
+        parameters=[{"use_sim_time": True}],
+        condition=IfCondition(LaunchConfiguration("enable_seg_gt")),
+        output="screen",
+    )
+
     gz_rg2_bridge = Node(
         package="cobot2_sim",
         executable="gz_rg2_bridge_node",
@@ -370,6 +397,7 @@ def generate_launch_description() -> LaunchDescription:
             "grasp_6dof_sampling_mode": LaunchConfiguration("grasp_6dof_sampling_mode"),
             "grasp_6dof_max_approach_z": ParameterValue(LaunchConfiguration("grasp_6dof_max_approach_z"), value_type=float),
             "grasp_6dof_include_topdown_bonus": ParameterValue(LaunchConfiguration("grasp_6dof_include_topdown_bonus"), value_type=bool),
+            "save_click_snapshot": ParameterValue(LaunchConfiguration("save_click_snapshot"), value_type=bool),
         }],
         condition=IfCondition(LaunchConfiguration("start_estimator")),
         output="screen",
@@ -443,7 +471,9 @@ def generate_launch_description() -> LaunchDescription:
         on_spawn_done,
         on_gz_jsb_ready,
         ros_gz_bridge,
+        seg_gz_bridge,
         gz_rg2_bridge,
+        gz_seg_gt_node,
         gz_ft_bridge_ideal,
         gz_ft_bridge_conservative,
         on_gz_ctrl_ready,

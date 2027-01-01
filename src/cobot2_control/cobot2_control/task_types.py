@@ -571,6 +571,8 @@ class GraspTarget:
     source: str = ""
     recommended_force_n: Optional[float] = None
     grasp_z_mm: Optional[float] = None
+    collision_verified: bool = False
+    open_width_mm: float = 0.0
 
     @classmethod
     def from_dict(cls, data: Dict[str, Any]) -> "GraspTarget":
@@ -598,6 +600,8 @@ class GraspTarget:
             source=str(data.get("from", data.get("source", ""))),
             recommended_force_n=None if rec_f is None else float(rec_f),
             grasp_z_mm=None if gz is None else float(gz),
+            collision_verified=bool(data.get("collision_verified", False)),
+            open_width_mm=float(data.get("open_width_mm", 0.0)),
         )
 
     def to_dict(self) -> dict:
@@ -620,6 +624,8 @@ class GraspTarget:
             "from": self.source,
             "recommended_force_n": self.recommended_force_n,
             "grasp_z_mm": self.grasp_z_mm,
+            "collision_verified": self.collision_verified,
+            "open_width_mm": self.open_width_mm,
         }
 
 
