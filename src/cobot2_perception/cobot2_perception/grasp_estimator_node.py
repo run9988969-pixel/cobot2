@@ -32,6 +32,7 @@ from scipy.spatial.transform import Rotation
 
 from typing import Any
 
+from .grasp_6dof_gpg import Gpg6DSelection
 from .grasp_6dof_selector import Grasp6DConfig, Grasp6DSelection
 from .grasp_geometry import (
     backproject_pixel_to_base,
@@ -119,6 +120,7 @@ class GraspEstimatorNode(Node):
         self.declare_parameter("grasp_6dof_sampling_mode", "")  # ""(별칭 자동) | camera_cone | world_z_cone | hybrid
         self.declare_parameter("grasp_6dof_max_approach_z", -0.08)  # 수평/벽면 버튼 시 0.0~1.0 완화
         self.declare_parameter("grasp_6dof_include_topdown_bonus", False)  # camera_cone 순수 시선 원뿔 유지
+        self.declare_parameter("save_click_snapshot", False)  # True 시 클릭당 runs/live_clicks/<ts>_<label>/ 저장
         self.declare_parameter("publish_self_filter_debug", True)
         self.declare_parameter("rgb_topic", "/camera/color/image_raw")
         self.declare_parameter("depth_topic", "/camera/aligned_depth_to_color/image_raw")
@@ -146,6 +148,7 @@ class GraspEstimatorNode(Node):
         self.grasp_6dof_sampling_mode = str(self.get_parameter("grasp_6dof_sampling_mode").value).strip().lower()
         self.grasp_6dof_max_approach_z = max(-1.0, min(1.0, float(self.get_parameter("grasp_6dof_max_approach_z").value)))
         self.grasp_6dof_include_topdown_bonus = bool(self.get_parameter("grasp_6dof_include_topdown_bonus").value)
+        self.save_click_snapshot = bool(self.get_parameter("save_click_snapshot").value)
         self.publish_sf_debug = bool(self.get_parameter("publish_self_filter_debug").value)
         self.use_compressed = bool(self.get_parameter("use_compressed").value)
         self.add_on_set_parameters_callback(self._on_params)
@@ -314,6 +317,7 @@ class GraspEstimatorNode(Node):
                     "local_antipodal_6dof",
                     "local_antipodal_6dof_world",
                     "local_antipodal_6dof_hybrid",
+                    "gpg_6dof",
                     "pca_2d",
                 )
                 if val not in allowed:
@@ -334,6 +338,8 @@ class GraspEstimatorNode(Node):
                 self.grasp_6dof_max_approach_z = max(-1.0, min(1.0, float(p.value)))
             elif p.name == "grasp_6dof_include_topdown_bonus":
                 self.grasp_6dof_include_topdown_bonus = bool(p.value)
+            elif p.name == "save_click_snapshot":
+                self.save_click_snapshot = bool(p.value)
             elif p.name == "publish_self_filter_debug":
                 self.publish_sf_debug = bool(p.value)
         return SetParametersResult(successful=True)
@@ -1187,7 +1193,24 @@ class GraspEstimatorNode(Node):
         self._publish_seg_overlay(rgb_msg, res.mask, u=int(u), v=int(v), label=est_label, cam_frame=cam_frame)
         all_roi_base = self._backproject_roi_around_mask(depth_msg, info_msg, res.mask, T_base_cam)
         cam_pos_base = tuple(float(v) for v in np.asarray(T_base_cam, dtype=np.float64)[:3, 3])
+        alg_now = (self.grasp_algorithm or "").strip().lower()
+        dm_vis: Optional[np.ndarray] = None
+        intr_vis: Optional[Tuple[float, float, float, float]] = None
+        if alg_now == "gpg_6dof" or self.save_click_snapshot:
+            try:
+                enc_d = str(depth_msg.encoding or "").lower()
+                if enc_d == "16uc1" and depth_msg.data:
+                    dm_vis = depth_image_to_meters(np.frombuffer(depth_msg.data, dtype=np.uint16).reshape(depth_msg.height, depth_msg.width))
+                elif enc_d == "32fc1" and depth_msg.data:
+                    dm_vis = depth_image_to_meters(np.frombuffer(depth_msg.data, dtype=np.float32).reshape(depth_msg.height, depth_msg.width))
+                if len(info_msg.k) == 9 and float(info_msg.k[0]) > 1.0:
+                    intr_vis = (float(info_msg.k[0]), float(info_msg.k[4]), float(info_msg.k[2]), float(info_msg.k[5]))
+            except Exception:
+                dm_vis, intr_vis = None, None
+        depth_vis = (dm_vis, intr_vis, T_base_cam) if (alg_now == "gpg_6dof" and dm_vis is not None and intr_vis is not None) else None
         sel6d_holder: List[Grasp6DSelection] = []
+        gpg_holder: List[Gpg6DSelection] = []
+        t_gpg0 = time.perf_counter()
         est = estimate_grasp_from_cloud_base(
             pts_base,
             floor_z_m=self.floor_z_m,
@@ -1201,17 +1224,126 @@ class GraspEstimatorNode(Node):
             grasp_algorithm=self.grasp_algorithm,
             pin_click_center=bool(pin_click_center),
             camera_pos_base=cam_pos_base,
+            depth_visibility=depth_vis,
             config_6d=self._build_cfg_6d(),
             selection_6d_out=sel6d_holder,
+            gpg_selection_out=gpg_holder,
         )
+        t_gpg_ms = (time.perf_counter() - t_gpg0) * 1000.0
         if sel6d_holder:
             s6 = sel6d_holder[0]
             self.get_logger().info(
                 f"[6-DoF {s6.sampling_mode}] passed={s6.passed_count}/{s6.total_evaluated} "
                 f"needs_nbv={s6.needs_nbv} {s6.nbv_reason}".strip()
             )
+        elif gpg_holder:
+            sg = gpg_holder[0]
+            if sg.best is not None:
+                bg = sg.best
+                obj_c = np.median(pts_base, axis=0)
+                c_vec = obj_c - np.asarray(cam_pos_base, dtype=np.float64)
+                c_norm = float(np.linalg.norm(c_vec))
+                cam_ang = (
+                    math.degrees(math.acos(max(-1.0, min(1.0, float(np.dot(bg.approach_axis, c_vec / c_norm))))))
+                    if c_norm > 1e-3 else -1.0
+                )
+                self.get_logger().info(
+                    f"[gpg_6dof:remote_seg] label={est_label} pts={pts_base.shape[0]} "
+                    f"pass={sg.passed_count}/{sg.total_evaluated} t={t_gpg_ms:.0f}ms "
+                    f"W={bg.width_m*1000:.1f}mm d*={bg.insert_depth_m*1000:.1f}mm "
+                    f"d3d={bg.dist_to_centroid_m*1000:.1f}mm lim={bg.d_max_limiter} "
+                    f"cam_ang={cam_ang:.1f}° z_appr={[round(v,2) for v in bg.approach_axis]} "
+                    f"score={bg.score:.1f} rej={sg.rejected_reasons}"
+                )
+            else:
+                self.get_logger().warning(
+                    f"[gpg_6dof:remote_seg] REFUSED label={est_label} pts={pts_base.shape[0]} "
+                    f"pass=0/{sg.total_evaluated} t={t_gpg_ms:.0f}ms {sg.nbv_reason} rej={sg.rejected_reasons}"
+                )
+        if self.save_click_snapshot:
+            self._write_click_snapshot(
+                label=est_label,
+                u=int(u),
+                v=int(v),
+                rgb_msg=rgb_msg,
+                mask_msg=res.mask,
+                depth_m=dm_vis,
+                intr=intr_vis,
+                T_base_cam=T_base_cam,
+                target_pts=pts_base,
+                scene_pts=all_roi_base,
+                gpg_sel=gpg_holder[0] if gpg_holder else None,
+                t_ms=t_gpg_ms,
+            )
         self._publish_target(est, role=role)
         return est
+
+    def _write_click_snapshot(
+        self,
+        *,
+        label: str,
+        u: int,
+        v: int,
+        rgb_msg: Image,
+        mask_msg: Optional[Image],
+        depth_m: Optional[np.ndarray],
+        intr: Optional[Tuple[float, float, float, float]],
+        T_base_cam: np.ndarray,
+        target_pts: np.ndarray,
+        scene_pts: Optional[np.ndarray],
+        gpg_sel: Optional[Gpg6DSelection],
+        t_ms: float,
+    ) -> None:
+        """opt-in 클릭 단위 진단 스냅샷을 `runs/live_clicks/<ts>_<label>/`에 저장한다."""
+        try:
+            from dataclasses import asdict
+            from datetime import datetime
+            import json
+            import os
+            from pathlib import Path
+            import cv2
+
+            safe_lbl = "".join(ch if (ch.isalnum() or ch in ("_", "-")) else "_" for ch in (label or "obj"))
+            ts = datetime.now().strftime("%Y%m%d_%H%M%S_%f")[:-3]
+            base_runs = Path(os.environ.get("COBOT2_RUNS_DIR", "runs"))
+            out_dir = base_runs / "live_clicks" / f"{ts}_{safe_lbl}"
+            out_dir.mkdir(parents=True, exist_ok=True)
+            if rgb_msg is not None and rgb_msg.width > 0 and rgb_msg.data:
+                enc = str(rgb_msg.encoding or "").lower()
+                if enc in ("rgb8", "bgr8"):
+                    arr = np.frombuffer(rgb_msg.data, dtype=np.uint8).reshape(rgb_msg.height, rgb_msg.width, 3)
+                    bgr = arr[:, :, ::-1] if enc == "rgb8" else arr
+                    cv2.imwrite(str(out_dir / "rgb.png"), bgr)
+            if mask_msg is not None and mask_msg.width > 0 and mask_msg.data:
+                m_arr = np.frombuffer(mask_msg.data, dtype=np.uint8).reshape(mask_msg.height, mask_msg.width)
+                cv2.imwrite(str(out_dir / "mask.png"), m_arr)
+            if depth_m is not None:
+                np.save(out_dir / "depth_m.npy", depth_m.astype(np.float32))
+            meta: Dict[str, Any] = {
+                "label": label,
+                "u": u,
+                "v": v,
+                "intrinsics_fx_fy_cx_cy": list(intr) if intr is not None else None,
+                "T_base_cam": np.asarray(T_base_cam, dtype=np.float64).tolist(),
+                "camera_pos_base": np.asarray(T_base_cam, dtype=np.float64)[:3, 3].tolist(),
+                "target_pts_count": int(target_pts.shape[0]),
+                "scene_pts_count": int(scene_pts.shape[0]) if scene_pts is not None else 0,
+                "t_gpg_ms": round(float(t_ms), 1),
+            }
+            if gpg_sel is not None:
+                meta["gpg"] = {
+                    "needs_nbv": bool(gpg_sel.needs_nbv),
+                    "nbv_reason": gpg_sel.nbv_reason,
+                    "total_evaluated": int(gpg_sel.total_evaluated),
+                    "passed_count": int(gpg_sel.passed_count),
+                    "rejected_reasons": dict(gpg_sel.rejected_reasons),
+                    "best": asdict(gpg_sel.best) if gpg_sel.best is not None else None,
+                    "top_candidates": [asdict(c) for c in gpg_sel.top_candidates],
+                }
+            (out_dir / "meta.json").write_text(json.dumps(meta, indent=2, ensure_ascii=False), encoding="utf-8")
+            self.get_logger().info(f"[CLICK_SNAP] saved {out_dir}")
+        except Exception as exc:
+            self.get_logger().warning(f"[CLICK_SNAP] 저장 실패: {exc}")
 
     def _srv_estimate_grasp(self, request: EstimateGrasp.Request, response: EstimateGrasp.Response):
         with self.lock:

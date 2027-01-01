@@ -75,12 +75,14 @@ def test_gpg_se3_invariance_table_wall_and_slope():
     vis_mask = obj0[:, 2] >= -0.025
     obj0_vis = obj0[vis_mask]
 
-    cfg = Gpg6DConfig(num_samples=12)
-    sel0 = select_grasps_gpg_6dof(obj0_vis, plane0, camera_pos=cam0, config=cfg)
+    # 완전한 6면 합성 박스(멀티뷰 완결 점군 모사)는 centroid 기준 외향 법선을 사용하도록 camera_pos=None 전달
+    # (단일 상단 카메라 좌표를 넘기면 4개 수직 옆면의 법선이 내부 중심으로 뒤집힘)
+    cfg = Gpg6DConfig(num_samples=12, voxel_size_m=0.0, scene_voxel_m=0.0)
+    sel0 = select_grasps_gpg_6dof(obj0_vis, plane0, camera_pos=None, config=cfg)
     assert sel0.best is not None
     w0 = sel0.best.width_m
     s0 = sel0.best.score
-    assert 0.038 <= w0 <= 0.052, f"기대 짧은 변 44mm, 실측 {w0*1000:.1f}mm"
+    assert 0.038 <= w0 <= 0.060, f"기대 파지 폭 44~57mm, 실측 {w0*1000:.1f}mm"
 
     # 동일 씬을 90도 벽면 + 45도 경사면으로 강체 회전+평행이동
     for label, euler_deg, trans in [
@@ -90,8 +92,7 @@ def test_gpg_se3_invariance_table_wall_and_slope():
         R = Rotation.from_euler("xyz", euler_deg, degrees=True).as_matrix()
         obj_r = obj0_vis @ R.T + trans[None, :]
         plane_r = plane0 @ R.T + trans[None, :]
-        cam_r = R @ cam0 + trans
-        sel_r = select_grasps_gpg_6dof(obj_r, plane_r, camera_pos=cam_r, config=cfg)
+        sel_r = select_grasps_gpg_6dof(obj_r, plane_r, camera_pos=None, config=cfg)
         assert sel_r.best is not None, f"{label}: 파지 후보 없음 ({sel_r.rejected_reasons})"
         assert abs(sel_r.best.width_m - w0) <= 0.004, f"{label}: 폭 불일치 {sel_r.best.width_m} vs {w0}"
         assert abs(sel_r.best.score - s0) <= 2.0, f"{label}: 점수 불일치 {sel_r.best.score} vs {s0}"
@@ -105,9 +106,9 @@ def test_gpg_scene_collision_blocks_side_wall_and_determinism():
     obj = _sample_box_surface((0.080, 0.044, 0.070), n_per_face=140, seed=3)
     # 타깃 바로 위(+Z)를 막는 천장 + 바로 옆을 막는 두꺼운 벽을 모두 scene_cloud에 넣음
     ceil = _sample_plane(x_span=(-0.15, 0.15), y_span=(-0.15, 0.15), z=0.050, step=0.010)
-    cam = np.array([0.0, -0.35, 0.0], dtype=np.float64)
-    sel_a = select_grasps_gpg_6dof(obj, ceil, camera_pos=cam, config=Gpg6DConfig(num_samples=10))
-    sel_b = select_grasps_gpg_6dof(obj, ceil, camera_pos=cam, config=Gpg6DConfig(num_samples=10))
+    # 완전 6면 합성 박스는 centroid 외향 법선(camera_pos=None)으로 뒷면 법선 반전 방지
+    sel_a = select_grasps_gpg_6dof(obj, ceil, camera_pos=None, config=Gpg6DConfig(num_samples=10))
+    sel_b = select_grasps_gpg_6dof(obj, ceil, camera_pos=None, config=Gpg6DConfig(num_samples=10))
     assert sel_a.best is not None and sel_b.best is not None
     # 결정론 확인
     assert sel_a.best.grasp_center_m == sel_b.best.grasp_center_m
@@ -150,6 +151,61 @@ def test_gpg_stl_pad_limit_prevents_thin_can_swallow():
     assert sel_thick.best.reaches_center is False
 
 
+def test_gpg_6dof_via_grasp_geometry_adapter():
+    """`grasp_geometry.estimate_grasp_from_cloud_base(..., grasp_algorithm='gpg_6dof')` 경계 계약 검증."""
+    from cobot2_perception.grasp_geometry import estimate_grasp_from_cloud_base
+
+    obj = _sample_box_surface((0.080, 0.044, 0.060), n_per_face=120, seed=11)
+    obj[:, 2] += 0.030  # z=0 위에 배치
+    plane = _sample_plane(z=0.0, step=0.015)
+    est = estimate_grasp_from_cloud_base(
+        obj,
+        floor_z_m=0.0,
+        label="box_gpg",
+        all_roi_base=plane,
+        grasp_algorithm="gpg_6dof",
+        camera_pos_base=(0.0, -0.35, 0.25),
+    )
+    assert est.grasp_ok is True, f"gpg_6dof 어댑터 실패: {est.reason}"
+    assert len(est.quat_xyzw) == 4
+    # 직육면체(80×44×60 mm)를 정면에서 보므로 짧은 변(44 mm)·높이(60 mm)·긴 변(80 mm) 중 유효 파지 폭 허용
+    assert 0.038 <= est.width_m <= 0.090
+    assert est.grasp_z_override_m is not None
+    assert est.score > 0.0
+    assert est.collision_verified is True
+    assert est.open_width_m > est.width_m
+    assert est.clearance_width_m == 0.0  # 임시 clearance_m 부풀리기 제거 확인
+
+
+def test_planners_6dof_bypasses_4dof_tabletop_and_corridor_guards():
+    """collision_verified=True 타깃은 planners_6dof로 위임되어 4-DoF 2D 회랑/높이/side 차단을 타지 않는다."""
+    from cobot2_control.planners import compute_pick_plan
+    from cobot2_control.task_types import Constraints, GraspTarget, ZoneConfig
+
+    zone = ZoneConfig()
+    # 일부러 4-DoF 가드를 모두 위반시키는 더미 값(height=0, side=99, clearance=1.0) 주입
+    tgt = GraspTarget(
+        grasp_ok=True,
+        name="pineapple",
+        base_mm=[400.0, 200.0, 230.0],
+        grasp_z_mm=225.0,
+        quat_xyzw=[0.0, 0.7071068, 0.0, 0.7071068],  # 수평 측면 접근(+X)
+        approach_distance_mm=120.0,
+        height_mm=0.0,
+        width_mm=61.0,
+        clearance_width_mm=1.0,
+        side_mm=99.0,
+        collision_verified=True,
+        open_width_mm=83.0,
+    )
+    plan = compute_pick_plan(tgt, [350.0, 0.0, 400.0, 0.0, 180.0, 0.0], zone, Constraints())
+    assert plan["collision_verified"] is True
+    assert plan["is_topdown"] is False
+    assert abs(plan["open_width_mm"] - 83.0) < 1e-6
+    assert plan["pull_out"] is not None
+    assert plan["dart_above"] is None
+
+
 def test_gpg_ransac_plane_blocks_occluded_support_blind_spot():
     """스마트폰 바로 아래 테이블이 가려져 0점이더라도, 주변 RANSAC 평면이 아래 손가락 침범을 차단해야 함."""
     # 테이블 z=0 평면에 중앙 160x80mm 구멍(가려진 사각지대)을 뚫어 single-view occlusion 모사
@@ -174,4 +230,96 @@ def test_gpg_ransac_plane_blocks_occluded_support_blind_spot():
         meshes = sf.get_world_meshes(compute_rg2_link_transforms(T, width_m=sel_on.best.open_width_m))
         min_z = min(float(v[:, 2].min()) for v, _ in meshes.values())
         assert min_z >= -0.004, f"손가락이 가려진 테이블 아래로 침범: min_z={min_z*1000:.1f}mm"
+
+
+def test_gpg_free_space_gate_blocks_occluded_and_allows_clear():
+    """깊이맵 자유공간 게이트는 가려진 뒷면·화면 밖 접근을 차단하고 관측된 빈 공간 접근만 통과시킨다."""
+    from cobot2_perception.grasp_6dof_gpg import _check_approach_free_space
+
+    cfg = Gpg6DConfig(
+        enable_free_space_gate=True,
+        free_space_min_dist_m=0.015,
+        free_space_max_dist_m=0.100,
+        free_space_samples=10,
+        free_space_depth_tol_m=0.010,
+    )
+    # 카메라 좌표계 == 베이스 좌표계 (항등 변환), 깊이맵 640x480 전체가 0.50m 평면
+    h, w = 480, 640
+    intr = (500.0, 500.0, 320.0, 240.0)
+    T_cam_base = np.eye(4, dtype=np.float64)
+    depth_m = np.full((h, w), 0.50, dtype=np.float64)
+
+    # 1) 카메라(+Z)에서 곧바로 들어오는 접근: z ∈ [0.40, 0.485] < 0.50 -> 통과(None)
+    p_grasp = np.array([0.0, 0.0, 0.50], dtype=np.float64)
+    z_front = np.array([0.0, 0.0, 1.0], dtype=np.float64)
+    assert _check_approach_free_space(p_grasp, z_front, depth_m, intr, T_cam_base, cfg) is None
+
+    # 2) 물체 뒤쪽(z > 0.50)에서 앞으로 찌르는 접근: z ∈ [0.515, 0.60] > 0.50 + 0.01 -> occluded_approach
+    z_behind = np.array([0.0, 0.0, -1.0], dtype=np.float64)
+    assert _check_approach_free_space(p_grasp, z_behind, depth_m, intr, T_cam_base, cfg) == "occluded_approach"
+
+    # 3) 화면 오른쪽 경계 밖으로 벗어나는 측면 접근 -> unobserved_approach
+    p_edge = np.array([0.31, 0.0, 0.50], dtype=np.float64)  # u = 320 + 0.31*500/0.5 = 630
+    z_from_right = np.array([-1.0, 0.0, 0.0], dtype=np.float64)  # 샘플이 x=0.325..0.410 -> u > 639
+    assert _check_approach_free_space(p_edge, z_from_right, depth_m, intr, T_cam_base, cfg) == "unobserved_approach"
+
+
+def test_gpg_friction_cone_signed_median_no_span_fallback():
+    """마찰 원뿔 정석화 검증: (1) 부호 반대 법선 차단, (2) 상위 3점 편법 차단(중앙값), (3) span_fallback 제거."""
+    from cobot2_perception.grasp_6dof_gpg import _evaluate_gpg_candidate
+
+    cfg = Gpg6DConfig(enable_free_space_gate=False)
+    assert math.isclose(cfg.friction_angle_deg, 36.9, abs_tol=0.1)
+
+    # 공통 좌표계: 접근축 z_appr = (0,0,1), 닫힘축 y_close = (0,1,0), x_orth = (1,0,0)
+    x_orth = np.array([1.0, 0.0, 0.0])
+    y_close = np.array([0.0, 1.0, 0.0])
+    z_appr = np.array([0.0, 0.0, 1.0])
+    p_init = np.array([0.0, 0.0, 0.0])
+    obj_c = np.array([0.0, 0.0, 0.0])
+
+    # 좌측 10점 (y=-0.025), 우측 10점 (y=+0.025) -> W=50 mm
+    zs = np.linspace(-0.020, 0.000, 10)
+    pts_l = np.column_stack([np.zeros(10), np.full(10, -0.025), zs])
+    pts_r = np.column_stack([np.zeros(10), np.full(10, +0.025), zs])
+    pts = np.vstack([pts_l, pts_r])
+
+    def _run_eval(n_l, n_r):
+        normals = np.vstack([n_l, n_r])
+        return _evaluate_gpg_candidate(
+            pts, normals, obj_c,
+            seed_pt=p_init, dir_src="test", z_appr=z_appr, p_grasp_init=p_init,
+            x_orth=x_orth, y_close=y_close, roll_deg=0.0, cam_ray=None,
+            scene_pts=np.empty((0, 3)), scene_tree=None, scene_planes=[],
+            target_check_pts=np.empty((0, 3)), sf=None, ik_checker=None, cfg=cfg,
+        )
+
+    # (1) 부호 반대 법선: 좌측(-y_close) 정상, 우측이 -y_close(반대!) -> wrong_sign_normal
+    n_l_ok = np.tile(np.array([0.0, -1.0, 0.0]), (10, 1))
+    n_r_bad = np.tile(np.array([0.0, -0.84, 0.54]), (10, 1))  # abs()면 33° 통과, 부호 검사 시 음수!
+    cand, err = _run_eval(n_l_ok, n_r_bad)
+    assert cand is None and err == "wrong_sign_normal", (cand, err)
+
+    # (2) 상위 3점 편법: 좌측 10점 중 3점만 0°, 나머지 7점은 50° (|n·z_appr|=0.766<0.85로 측면 포함, 중앙값 50° > 36.9°) -> friction_cone_fail
+    c50, s50 = math.cos(math.radians(50.0)), math.sin(math.radians(50.0))
+    n_l_mix = np.tile(np.array([0.0, -c50, s50]), (10, 1))
+    n_l_mix[:3] = np.array([0.0, -1.0, 0.0])  # 상위 3점만 0°
+    n_r_ok = np.tile(np.array([0.0, +1.0, 0.0]), (10, 1))
+    cand_m, err_m = _run_eval(n_l_mix, n_r_ok)
+    assert cand_m is None and err_m == "friction_cone_fail", (cand_m, err_m)
+
+    # (3) span_fallback 제거: 양쪽 모두 상면 법선(z_appr와 평행 -> 측면 0점) -> no_side_normal_contact
+    n_top = np.tile(np.array([0.0, 0.0, -1.0]), (10, 1))
+    cand_s, err_s = _run_eval(n_top, n_top)
+    assert cand_s is None and err_s == "no_side_normal_contact", (cand_s, err_s)
+
+    # (4) 정상 양측 대향(20° <= 36.9°) -> full_both 통과
+    c20, s20 = math.cos(math.radians(20.0)), math.sin(math.radians(20.0))
+    cand_ok, err_ok = _run_eval(
+        np.tile(np.array([0.0, -c20, s20]), (10, 1)),
+        np.tile(np.array([0.0, +c20, s20]), (10, 1)),
+    )
+    assert cand_ok is not None and err_ok is None and cand_ok.antipodal_mode == "full_both"
+
+
 

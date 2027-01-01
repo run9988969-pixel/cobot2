@@ -44,6 +44,8 @@ class GraspEstimate:
     grasp_z_override_m: Optional[float] = None
     score: float = 0.0
     recommended_force_n: float = 0.0
+    collision_verified: bool = False  # True이면 인지 3D STL 충돌 검증 완료 (제어 4-DoF 2D 회랑 차단 우회)
+    open_width_m: float = 0.0         # collision_verified=True일 때 STL 검증된 개방 폭 [m]
 
     @property
     def rotation_matrix(self) -> np.ndarray:
@@ -191,6 +193,10 @@ def estimate_to_ros_msg(est: GraspEstimate, stamp_msg=None):
     msg.grasp_z_override_m = float(est.grasp_z_override_m) if est.grasp_z_override_m is not None else 0.0
     msg.score = float(est.score)
     msg.recommended_force_n = float(est.recommended_force_n)
+    if hasattr(msg, "collision_verified"):
+        msg.collision_verified = bool(est.collision_verified)
+    if hasattr(msg, "open_width_m"):
+        msg.open_width_m = float(est.open_width_m)
     return msg
 
 
@@ -216,4 +222,6 @@ def estimate_from_ros_msg(msg) -> GraspEstimate:
         grasp_z_override_m=float(msg.grasp_z_override_m) if bool(msg.has_grasp_z_override) else None,
         score=float(msg.score),
         recommended_force_n=float(msg.recommended_force_n),
+        collision_verified=bool(getattr(msg, "collision_verified", False)),
+        open_width_m=float(getattr(msg, "open_width_m", 0.0)),
     )

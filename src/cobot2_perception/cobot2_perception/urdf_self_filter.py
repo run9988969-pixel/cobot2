@@ -228,6 +228,65 @@ class UrdfMeshSelfFilter:
 
         return is_robot, per_link
 
+    def has_hit_base(
+        self,
+        pts_base: np.ndarray,
+        link_transforms_base: Dict[str, np.ndarray],
+        *,
+        padding_m: Optional[float] = None,
+        min_hits: int = 1,
+    ) -> bool:
+        """불리언 충돌 조기 종료 검사 (`flatnonzero`·딕셔너리 할당 없음, `filter_points_base`와 동일 수식)."""
+        pts = np.asarray(pts_base, dtype=np.float64).reshape(-1, 3)
+        if pts.shape[0] == 0:
+            return False
+        pad = self.default_padding_m if padding_m is None else float(padding_m)
+        need = max(1, int(min_hits))
+        if need == 1:
+            for link_name, T_bl in link_transforms_base.items():
+                hull = self.hulls.get(link_name)
+                if hull is None:
+                    continue
+                T = np.asarray(T_bl, dtype=np.float64)
+                p_loc = (pts - T[:3, 3]) @ T[:3, :3]
+                lo = hull.aabb_min - pad
+                hi = hull.aabb_max + pad
+                in_aabb = (
+                    (p_loc[:, 0] >= lo[0]) & (p_loc[:, 0] <= hi[0])
+                    & (p_loc[:, 1] >= lo[1]) & (p_loc[:, 1] <= hi[1])
+                    & (p_loc[:, 2] >= lo[2]) & (p_loc[:, 2] <= hi[2])
+                )
+                if not bool(np.any(in_aabb)):
+                    continue
+                signed_d = p_loc[in_aabb] @ hull.hull_A.T + hull.hull_b[None, :]
+                if bool(np.any(np.all(signed_d <= pad, axis=1))):
+                    return True
+            return False
+        # 다수 링크에 걸친 총 고유 충돌 점 수가 min_hits 이상인지 검사
+        hit_any = np.zeros(pts.shape[0], dtype=bool)
+        for link_name, T_bl in link_transforms_base.items():
+            hull = self.hulls.get(link_name)
+            if hull is None:
+                continue
+            T = np.asarray(T_bl, dtype=np.float64)
+            p_loc = (pts - T[:3, 3]) @ T[:3, :3]
+            lo = hull.aabb_min - pad
+            hi = hull.aabb_max + pad
+            in_aabb = (
+                (p_loc[:, 0] >= lo[0]) & (p_loc[:, 0] <= hi[0])
+                & (p_loc[:, 1] >= lo[1]) & (p_loc[:, 1] <= hi[1])
+                & (p_loc[:, 2] >= lo[2]) & (p_loc[:, 2] <= hi[2])
+            )
+            if not bool(np.any(in_aabb)):
+                continue
+            signed_d = p_loc[in_aabb] @ hull.hull_A.T + hull.hull_b[None, :]
+            inside = np.all(signed_d <= pad, axis=1)
+            if bool(np.any(inside)):
+                hit_any[np.flatnonzero(in_aabb)[inside]] = True
+                if int(np.count_nonzero(hit_any)) >= need:
+                    return True
+        return False
+
     def fingertip_points_base(
         self, link_transforms_base: Dict[str, np.ndarray]
     ) -> Optional[Tuple[np.ndarray, np.ndarray]]:

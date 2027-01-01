@@ -47,8 +47,8 @@ class Gpg6DConfig:
     normal_knn: int = 18
     num_samples: int = 14
     max_target_eval_pts: int = 1800
-    # Stage 2: 후보 생성 (Darboux -n 및 선택적 시선 벡터) + STL 물리 패드 기반 적응형 깊이 탐색
-    use_view_ray_candidate: bool = True
+    # Stage 2: 후보 생성 (순수 GPG/Darboux 법선 -n) + STL 물리 패드 기반 적응형 깊이 탐색
+    use_view_ray_candidate: bool = False
     view_ray_dedup_deg: float = 15.0
     roll_angles_deg: Tuple[float, ...] = (-60.0, -30.0, 0.0, 30.0, 60.0, 90.0)
     depth_mode: str = "stl_bounded_center"  # "stl_bounded_center" | "fixed"
@@ -67,7 +67,7 @@ class Gpg6DConfig:
     max_grip_dist_m: float = 0.030  # RG2 실측 평행 패드 길이(29.8 mm) 이하로 자동 추가 클램핑
     jaw_contact_band_m: float = 0.009
     min_side_points: int = 3
-    friction_angle_deg: float = 48.0
+    friction_angle_deg: float = 36.9  # Gazebo conservative rg2_pad_mu=0.75 기준: atan(0.75) ≈ 36.87°
     side_normal_max_approach_cos: float = 0.85  # |n·z_appr| >= 0.85인 상면/전면 점은 측면 법선 판정에서 제외
     allow_single_side_occlusion: bool = True
     # Stage 4: RG2 7-링크 URDF STL 단일 충돌 검사 (`scene_cloud` + RANSAC 관측 평면 보강)
@@ -85,12 +85,18 @@ class Gpg6DConfig:
     plane_clearance_m: float = 0.003
     plane_bounds_pad_m: float = 0.060
     plane_ransac_iters: int = 120
-    # Stage 5: 100점 정규화 가중치 (4-DoF 항목 0개)
-    w_antipodal: float = 35.0
-    w_depth: float = 20.0
-    w_center: float = 20.0
-    w_clearance: float = 15.0
-    w_view_align: float = 10.0
+    # Stage 4b: 깊이맵 기반 가시 자유공간 통과/탈락 게이트 (view_align 가점이 아닌 물리 관측 검증)
+    enable_free_space_gate: bool = True
+    free_space_min_dist_m: float = 0.015
+    free_space_max_dist_m: float = 0.100
+    free_space_samples: int = 10
+    free_space_depth_tol_m: float = 0.010
+    # Stage 5: 물리 게이트 통과 후 순위 기준 (3D 무게중심 근접도 1순위, view_align 제거)
+    w_antipodal: float = 15.0
+    w_depth: float = 15.0
+    w_center: float = 50.0
+    w_clearance: float = 20.0
+    w_view_align: float = 0.0
     clearance_sat_m: float = 0.025
     # NBV 트리거 기준
     nbv_score_threshold: float = 55.0
@@ -123,6 +129,7 @@ class Gpg6DCandidate:
     d_valid_max_m: float = 0.0
     d_max_limiter: str = ""
     reaches_center: bool = True
+    dist_to_centroid_m: float = 0.0
 
 
 @dataclass
@@ -199,44 +206,62 @@ def estimate_normals_and_darboux(
         nn_idx = nn_idx[:, None]
     centroid = np.mean(pts, axis=0)
 
-    for i in range(n_pts):
-        nbrs = pts[nn_idx[i]]
-        mu = np.mean(nbrs, axis=0)
-        q = nbrs - mu[None, :]
-        cov = (q.T @ q) / float(len(nbrs))
-        _, vecs = np.linalg.eigh(cov)
-        n_v = vecs[:, 0]
-        ref_dir = (camera_pos - pts[i]) if camera_pos is not None else (pts[i] - centroid)
-        if float(np.dot(n_v, ref_dir)) < 0.0:
-            n_v = -n_v
-        t1_v = vecs[:, 1]
-        t2_v = np.cross(n_v, t1_v)
-        t2_n = float(np.linalg.norm(t2_v))
-        if t2_n > 1e-9:
-            t2_v /= t2_n
-        normals[i] = n_v
-        t1s[i] = t1_v
-        t2s[i] = t2_v
+    # NumPy 배치 공분산 + 배치 고유분해 (기존 Python 루프 + np.cross 1,500회 제거, 수식 동일)
+    nbrs = pts[nn_idx]  # (N, k, 3)
+    mu = np.mean(nbrs, axis=1, keepdims=True)
+    q = nbrs - mu
+    cov = np.einsum("nki,nkj->nij", q, q) / float(k_eff)
+    _, vecs = np.linalg.eigh(cov)  # (N, 3, 3), 오름차순 고유값
+    normals = vecs[:, :, 0]
+    ref_dirs = (camera_pos[None, :] - pts) if camera_pos is not None else (pts - centroid[None, :])
+    flip = np.einsum("ni,ni->n", normals, ref_dirs) < 0.0
+    normals[flip] = -normals[flip]
+    t1s = vecs[:, :, 1]
+    t2s = np.cross(normals, t1s)
+    t2_norm = np.linalg.norm(t2s, axis=1, keepdims=True)
+    valid_t2 = t2_norm[:, 0] > 1e-9
+    t2s[valid_t2] /= t2_norm[valid_t2]
     return normals, t1s, t2s
 
 
+_DEFAULT_SF_CACHE: Optional[UrdfMeshSelfFilter] = None
+_DEFAULT_SF_TRIED: bool = False
+
+
 def _get_self_filter(self_filter: Optional[UrdfMeshSelfFilter]) -> Optional[UrdfMeshSelfFilter]:
+    """요청마다 STL 파싱·ConvexHull을 재구축하지 않도록 기본 URDF 필터를 1회 지연 캐시한다."""
+    global _DEFAULT_SF_CACHE, _DEFAULT_SF_TRIED
     if self_filter is not None:
         return self_filter
+    if _DEFAULT_SF_TRIED:
+        return _DEFAULT_SF_CACHE
+    _DEFAULT_SF_TRIED = True
     try:
-        return UrdfMeshSelfFilter.from_rg2_urdf(default_padding_m=0.004)
+        _DEFAULT_SF_CACHE = UrdfMeshSelfFilter.from_rg2_urdf(default_padding_m=0.004)
     except Exception:
-        return None
+        _DEFAULT_SF_CACHE = None
+    return _DEFAULT_SF_CACHE
+
+
+_TIP_Z_CACHE: Dict[Tuple[int, int], float] = {}
 
 
 def _tip_z_for_width(sf: Optional[UrdfMeshSelfFilter], width_m: float) -> float:
     w = max(0.0, min(0.110, float(width_m)))
+    key = (id(sf) if sf is not None else 0, int(round(w * 2000.0)))  # 0.5 mm 양자화 캐시
+    cached = _TIP_Z_CACHE.get(key)
+    if cached is not None:
+        return cached
     if sf is not None:
         tfs = compute_rg2_link_transforms(np.eye(4, dtype=np.float64), width_m=w)
         tips = sf.fingertip_points_base(tfs)
         if tips is not None:
-            return float(0.5 * (tips[0][2] + tips[1][2]))
-    return float(0.233 - 0.18 * max(0.0, w - 0.02))
+            val = float(0.5 * (tips[0][2] + tips[1][2]))
+            _TIP_Z_CACHE[key] = val
+            return val
+    val = float(0.233 - 0.18 * max(0.0, w - 0.02))
+    _TIP_Z_CACHE[key] = val
+    return val
 
 
 def measure_rg2_flat_pad_depth_m(
@@ -483,28 +508,20 @@ def _check_scene_stl_collision(
         )
         scene_near = scene_pts[in_box]
         if scene_near.shape[0] > 0:
-            hit_open, _ = sf.filter_points_base(
-                scene_near, tfs_open, padding_m=float(cfg.obstacle_padding_m)
-            )
-            if bool(np.any(hit_open)):
+            if sf.has_hit_base(scene_near, tfs_open, padding_m=float(cfg.obstacle_padding_m), min_hits=1):
                 return "scene_collision_grasp", tip_z_open, 0.0
 
-            hit_pre, _ = sf.filter_points_base(
-                scene_near, tfs_pre, padding_m=float(cfg.obstacle_padding_m)
-            )
-            if bool(np.any(hit_pre)):
+            if sf.has_hit_base(scene_near, tfs_pre, padding_m=float(cfg.obstacle_padding_m), min_hits=1):
                 return "scene_collision_pregrasp", tip_z_open, 0.0
 
     if cfg.enable_palm_object_check and target_check_pts.shape[0] > 0:
+        min_pts = max(1, int(cfg.palm_collision_min_pts))
         non_finger_tfs = {k: v for k, v in tfs_open.items() if k in _RG2_NON_FINGER_LINKS}
-        hit_palm, _ = sf.filter_points_base(target_check_pts, non_finger_tfs, padding_m=0.002)
-        if int(np.count_nonzero(hit_palm)) >= max(1, int(cfg.palm_collision_min_pts)):
+        if sf.has_hit_base(target_check_pts, non_finger_tfs, padding_m=0.002, min_hits=min_pts):
             return "palm_object_collision", tip_z_open, 0.0
         # 열린 양쪽 손가락 날(2-링크 실제 STL)이 대상 물체 자체를 관통하는 가짜 절단 차단
-        # (사각 띠 근사 대신 실제 RG2 손가락 메쉬를 써서 파인애플 허리·사과 곡면 오탐을 제거)
         finger_tfs = {k: v for k, v in tfs_open.items() if k in _RG2_FINGER_LINKS}
-        hit_finger, _ = sf.filter_points_base(target_check_pts, finger_tfs, padding_m=0.0)
-        if int(np.count_nonzero(hit_finger)) >= max(1, int(cfg.palm_collision_min_pts)):
+        if sf.has_hit_base(target_check_pts, finger_tfs, padding_m=0.0, min_hits=min_pts):
             return "finger_object_collision", tip_z_open, 0.0
 
     min_scene_dist = 0.08
@@ -650,6 +667,43 @@ def find_valid_depth_window(
     return True, d_star, d_min, d_max_safe, w_ref, limiter, None
 
 
+def _check_approach_free_space(
+    p_grasp: np.ndarray,
+    z_appr: np.ndarray,
+    depth_m: np.ndarray,
+    intrinsics: Tuple[float, float, float, float],
+    T_cam_base: np.ndarray,
+    cfg: Gpg6DConfig,
+) -> Optional[str]:
+    """접근 경로(`p_grasp - t*z_appr`)가 카메라가 관측한 자유공간(깊이맵 앞쪽)인지 검증한다.
+
+    - 관측된 표면보다 뒤쪽(`z_cam > depth + tol`)이면 `"occluded_approach"` 반환.
+    - 카메라 시야 밖 또는 깊이 결측 영역이면 `"unobserved_approach"` 반환.
+    - 모든 샘플이 깊이맵 앞쪽(알려진 빈 공간)이면 `None` 반환.
+    """
+    fx, fy, cx, cy = [float(x) for x in intrinsics]
+    h, w = depth_m.shape[:2]
+    n_s = max(3, int(cfg.free_space_samples))
+    ts = np.linspace(float(cfg.free_space_min_dist_m), float(cfg.free_space_max_dist_m), n_s)
+    pts_b = p_grasp[None, :] - ts[:, None] * z_appr[None, :]
+    pts_c = pts_b @ T_cam_base[:3, :3].T + T_cam_base[:3, 3]
+    z_cs = pts_c[:, 2]
+    if bool(np.any(z_cs <= 0.02)):
+        return "unobserved_approach"
+    us = np.rint(pts_c[:, 0] * fx / z_cs + cx).astype(np.int64)
+    vs = np.rint(pts_c[:, 1] * fy / z_cs + cy).astype(np.int64)
+    tol = float(cfg.free_space_depth_tol_m)
+    for u, v, zc in zip(us, vs, z_cs):
+        if not (0 <= u < w and 0 <= v < h):
+            return "unobserved_approach"
+        dm_v = float(depth_m[v, u])
+        if not math.isfinite(dm_v) or dm_v < 0.08:
+            return "unobserved_approach"
+        if float(zc) > dm_v + tol:
+            return "occluded_approach"
+    return None
+
+
 def _evaluate_gpg_candidate(
     pts: np.ndarray,
     normals: np.ndarray,
@@ -675,6 +729,8 @@ def _evaluate_gpg_candidate(
     d_valid_max_m: float = 0.0,
     d_max_limiter: str = "",
     pad_depth_m: float = 0.0298,
+    skip_stl_check: bool = False,
+    depth_vis_cb: Optional[Tuple[np.ndarray, Tuple[float, float, float, float], np.ndarray]] = None,
 ) -> Tuple[Optional[Gpg6DCandidate], Optional[str]]:
     """단일 3D 후보 포즈에 대해 접촉 폭·Antipodal 마찰 원뿔·RG2 STL 단일 충돌·100점 채점을 수행."""
     R_grasp = np.column_stack([x_orth, y_close, z_appr])
@@ -710,10 +766,12 @@ def _evaluate_gpg_candidate(
     if grip_dist_m < float(cfg.min_grip_dist_m) or grip_dist_m > d_pad_eff + 0.004:
         return None, "grip_dist_out_of_range"
 
-    # Stage 3: 양측 패드 근방 접촉점 법선 기반 Antipodal 마찰 원뿔 검사 (GPG/GPD 정석)
-    # 1) 접근축과 거의 평행한 상면/전면 점(`|n·z_appr| >= side_normal_max_approach_cos`)은
-    #    측면 파지 벽 법선 후보에서 분리해 반대측 가림 시 가짜 `friction_cone_fail`을 막는다.
-    # 2) 남은 측면 후보에서 닫힘축(`±y_close`)과 가장 잘 정렬된 상위 `min_side_points`개로 판정한다.
+    # Stage 3: 양측 패드 근방 접촉점 법선 기반 Antipodal 마찰 원뿔 검사
+    # 1) 접근축과 거의 평행한 상면/전면 점(`|n·z_appr| >= side_normal_max_approach_cos`)은 측면 판정에서 제외한다.
+    # 2) 외향 표면 법선 `n`의 부호를 유지해 좌측(`-y_close`)·우측(`+y_close`) 방향과 비교한다.
+    #    (패드가 물체 안쪽으로 누르는 힘 `-n`과 `±y_close` 비교와 수학적으로 동일)
+    # 3) 극소수 노이즈/곡면 정렬점 편법을 막기 위해 접촉 구간 법선 정렬도의 중앙값(50% 다수결)으로 판정한다.
+    # 4) 양측 모두 측면 법선 근거가 부족한 무근거 `span_fallback`은 허용하지 않는다.
     hw = 0.5 * width_m
     band = float(cfg.jaw_contact_band_m)
     is_side_wall = np.abs(n_jaw_world @ z_appr) < float(cfg.side_normal_max_approach_cos)
@@ -724,46 +782,70 @@ def _evaluate_gpg_candidate(
     cos_fric = math.cos(math.radians(float(cfg.friction_angle_deg)))
     k_req = max(1, int(cfg.min_side_points))
 
+    cl_eff: Optional[float] = None
+    cr_eff: Optional[float] = None
     ang_l: Optional[float] = None
     ang_r: Optional[float] = None
     if cnt_l >= k_req:
-        dots_l = np.sort(np.abs(n_jaw_world[m_l] @ y_close))[::-1]
-        # 상위 k_req개 중 최악 정렬 값(k_req번째)이 마찰 원뿔 안에 있으면 충분한 지지 면적이 존재
-        c_l_eff = float(np.clip(dots_l[k_req - 1], 0.0, 1.0))
-        ang_l = math.degrees(math.acos(c_l_eff))
+        # 좌측 패드(-hw): 외향 법선은 -y_close 방향이어야 함 -> -(n · y_close) > 0
+        cl_eff = float(np.clip(np.median(-(n_jaw_world[m_l] @ y_close)), -1.0, 1.0))
+        ang_l = math.degrees(math.acos(cl_eff))
     if cnt_r >= k_req:
-        dots_r = np.sort(np.abs(n_jaw_world[m_r] @ y_close))[::-1]
-        c_r_eff = float(np.clip(dots_r[k_req - 1], 0.0, 1.0))
-        ang_r = math.degrees(math.acos(c_r_eff))
+        # 우측 패드(+hw): 외향 법선은 +y_close 방향이어야 함 -> +(n · y_close) > 0
+        cr_eff = float(np.clip(np.median(n_jaw_world[m_r] @ y_close), -1.0, 1.0))
+        ang_r = math.degrees(math.acos(cr_eff))
 
-    if ang_l is not None and ang_r is not None:
-        cl = abs(math.cos(math.radians(ang_l)))
-        cr = abs(math.cos(math.radians(ang_r)))
-        if cl < cos_fric or cr < cos_fric:
+    if cl_eff is not None and cr_eff is not None:
+        if cl_eff < 0.0 or cr_eff < 0.0:
+            return None, "wrong_sign_normal"
+        if cl_eff < cos_fric or cr_eff < cos_fric:
             return None, "friction_cone_fail"
         antipodal_mode = "full_both"
-        anti_factor = 0.5 * (cl + cr)
-    elif cfg.allow_single_side_occlusion and (ang_l is not None or ang_r is not None):
-        ang_obs = ang_l if ang_l is not None else ang_r
-        assert ang_obs is not None
-        co = abs(math.cos(math.radians(ang_obs)))
+        anti_factor = 0.5 * (cl_eff + cr_eff)
+    elif cfg.allow_single_side_occlusion and (cl_eff is not None or cr_eff is not None):
+        co = cl_eff if cl_eff is not None else cr_eff
+        assert co is not None
+        if co < 0.0:
+            return None, "wrong_sign_normal"
         if co < cos_fric:
             return None, "friction_cone_fail"
         antipodal_mode = "observed_single_side"
         anti_factor = 0.55 * co
-    elif cfg.allow_single_side_occlusion:
-        antipodal_mode = "span_fallback"
-        anti_factor = 0.30
+    elif cl_eff is None and cr_eff is None:
+        return None, "no_side_normal_contact"
     else:
         return None, "friction_cone_fail"
 
-    # Stage 4: RG2 7-링크 URDF STL 단일 충돌 검사 (`scene_cloud` + RANSAC 관측 평면 + 실제 손가락/손바닥 대 `target_cloud`)
+    # Stage 4: RG2 7-링크 URDF STL 단일 충돌 검사 (find_valid_depth_window에서 d_max와 동일 깊이로 이미 검증된 경우 중복 스킵)
     open_width_m = max(width_m + 0.008, min(0.095, max(0.025, width_m + 0.022)))
-    stl_err, tip_z_m, min_scene_dist = _check_scene_stl_collision(
-        sf, p_grasp, R_grasp, open_width_m, scene_pts, scene_tree, scene_planes, target_check_pts, cfg
-    )
-    if stl_err is not None:
-        return None, stl_err
+    if skip_stl_check and sf is not None:
+        tip_z_m = _tip_z_for_width(sf, open_width_m)
+        min_scene_dist = 0.08
+        if scene_tree is not None:
+            T_open = np.eye(4, dtype=np.float64)
+            T_open[:3, :3] = R_grasp
+            T_open[:3, 3] = p_grasp - tip_z_m * z_appr
+            tfs_open = compute_rg2_link_transforms(T_open, width_m=open_width_m)
+            meshes_open = sf.get_world_meshes(tfs_open, padding_m=0.0)
+            if meshes_open:
+                all_v = np.vstack([v for v, _ in meshes_open.values()])
+                if all_v.shape[0] > 320:
+                    all_v = all_v[:: max(1, all_v.shape[0] // 320)]
+                dists, _ = scene_tree.query(all_v, k=1)
+                if dists.size > 0:
+                    min_scene_dist = float(dists.min())
+    else:
+        stl_err, tip_z_m, min_scene_dist = _check_scene_stl_collision(
+            sf, p_grasp, R_grasp, open_width_m, scene_pts, scene_tree, scene_planes, target_check_pts, cfg
+        )
+        if stl_err is not None:
+            return None, stl_err
+
+    # Stage 4b: 깊이맵 기반 가시 자유공간 통과/탈락 게이트 (미관측/가려진 뒷면 진입 차단)
+    if cfg.enable_free_space_gate and depth_vis_cb is not None:
+        fs_err = _check_approach_free_space(p_grasp, z_appr, depth_vis_cb[0], depth_vis_cb[1], depth_vis_cb[2], cfg)
+        if fs_err is not None:
+            return None, fs_err
 
     quat = tuple(float(v) for v in Rotation.from_matrix(R_grasp).as_quat())
     if ik_checker is not None and not bool(ik_checker(p_grasp, quat)):
@@ -780,12 +862,13 @@ def _evaluate_gpg_candidate(
         # 굵은 물체(W/2 > 패드 길이): 최대 유효 패드 깊이까지 진입할수록 만점
         depth_f = float(np.clip(eff_d / max(1e-4, d_pad_eff), 0.0, 1.0))
 
-    d_center_perp = float(np.linalg.norm((p_grasp - obj_center) - float(np.dot(p_grasp - obj_center, z_appr)) * z_appr))
+    # 3D 물체 무게중심(centroid) 거리 기반 1순위 평가 (들 때 회전 모멘트 최소화, 가장자리 편향 방지)
+    dist_3d = float(np.linalg.norm(p_grasp - obj_center))
     obj_rad = max(0.025, float(np.percentile(np.linalg.norm(pts - obj_center[None, :], axis=1), 90.0)))
-    center_f = max(0.0, 1.0 - d_center_perp / obj_rad)
+    center_f = max(0.0, 1.0 - dist_3d / obj_rad)
 
     clearance_f = float(np.clip(min_scene_dist / max(1e-4, float(cfg.clearance_sat_m)), 0.0, 1.0))
-    view_f = max(0.0, float(np.dot(z_appr, cam_ray))) if cam_ray is not None else 0.5
+    view_f = max(0.0, float(np.dot(z_appr, cam_ray))) if (cam_ray is not None and cfg.w_view_align > 0.0) else 0.0
 
     parts = {
         "antipodal": round(float(cfg.w_antipodal) * anti_factor, 2),
@@ -819,6 +902,7 @@ def _evaluate_gpg_candidate(
         d_valid_max_m=round(float(d_valid_max_m), 4),
         d_max_limiter=str(d_max_limiter),
         reaches_center=reaches_center,
+        dist_to_centroid_m=round(dist_3d, 5),
     ), None
 
 
@@ -827,6 +911,7 @@ def select_grasps_gpg_6dof(
     scene_cloud: Optional[np.ndarray] = None,
     *,
     camera_pos: Optional[Sequence[float]] = None,
+    depth_visibility: Optional[Tuple[np.ndarray, Tuple[float, float, float, float], np.ndarray]] = None,
     self_filter: Optional[UrdfMeshSelfFilter] = None,
     ik_checker: Optional[Callable[[np.ndarray, Tuple[float, float, float, float]], bool]] = None,
     config: Optional[Gpg6DConfig] = None,
@@ -885,6 +970,14 @@ def select_grasps_gpg_6dof(
 
     sf = _get_self_filter(self_filter)
     pad_depth_m = measure_rg2_flat_pad_depth_m(sf)
+    depth_vis_cb: Optional[Tuple[np.ndarray, Tuple[float, float, float, float], np.ndarray]] = None
+    if cfg.enable_free_space_gate and depth_visibility is not None:
+        try:
+            dm_v, intr_v, T_bc_v = depth_visibility
+            T_cb_v = np.linalg.inv(np.asarray(T_bc_v, dtype=np.float64))
+            depth_vis_cb = (np.asarray(dm_v, dtype=np.float64), tuple(float(x) for x in intr_v), T_cb_v)
+        except Exception:
+            depth_vis_cb = None
     rejected: Dict[str, int] = {}
     passed: List[Gpg6DCandidate] = []
     total_eval = 0
@@ -950,6 +1043,8 @@ def select_grasps_gpg_6dof(
                     rejected[r_key] = rejected.get(r_key, 0) + 1
                     continue
                 p_grasp_init = p_entry + d_star * z_appr
+                # d_star가 방금 무충돌 검증된 d_max_safe와 같고 백오프 없는 pad_limit이면 중복 STL 생략
+                can_skip_stl = (limiter == "pad_limit" and abs(d_star - d_max_safe) < 1e-6)
                 cand, err = _evaluate_gpg_candidate(
                     pts, normals, obj_center,
                     seed_pt=p_s, dir_src=dir_src, z_appr=z_appr,
@@ -963,6 +1058,8 @@ def select_grasps_gpg_6dof(
                     d_valid_max_m=d_max_safe,
                     d_max_limiter=limiter,
                     pad_depth_m=pad_depth_m,
+                    skip_stl_check=can_skip_stl,
+                    depth_vis_cb=depth_vis_cb,
                 )
                 if cand is not None:
                     passed.append(cand)
