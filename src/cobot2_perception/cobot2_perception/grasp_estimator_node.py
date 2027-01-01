@@ -39,6 +39,7 @@ from .grasp_geometry import (
     compute_drag_grasp_base,
     depth_image_to_meters,
     estimate_grasp_from_cloud_base,
+    make_wrist_reach_checker,
     estimate_grasp_from_rgbd_click,
     pointcloud2_xyz_to_numpy,
 )
@@ -121,6 +122,14 @@ class GraspEstimatorNode(Node):
         self.declare_parameter("grasp_6dof_max_approach_z", -0.08)  # 수평/벽면 버튼 시 0.0~1.0 완화
         self.declare_parameter("grasp_6dof_include_topdown_bonus", False)  # camera_cone 순수 시선 원뿔 유지
         self.declare_parameter("save_click_snapshot", False)  # True 시 클릭당 runs/live_clicks/<ts>_<label>/ 저장
+        # 로봇 독립 기하 코어(gpg_6dof) 바깥에서 주입하는 손목 중심 최대 리치 필터 (M0609 + GripperDA_v2 기본값)
+        self.declare_parameter("enable_wrist_reach_filter", True)
+        self.declare_parameter("robot_shoulder_z_m", 0.1345)  # M0609 joint_1 Z (dsr_description2)
+        self.declare_parameter("robot_max_reach_m", 0.779)    # M0609 L2+L3 (0.411 + 0.368)
+        self.declare_parameter("robot_flange_d6_m", 0.121)    # M0609 joint_6 오프셋
+        self.declare_parameter("robot_tcp_z_m", 0.222)        # Gazebo GripperDA_v2 (실기는 0.208로 오버라이드)
+        self.declare_parameter("robot_pre_grasp_offset_m", 0.120)
+        self.declare_parameter("robot_min_reach_margin_m", 0.050)
         self.declare_parameter("publish_self_filter_debug", True)
         self.declare_parameter("rgb_topic", "/camera/color/image_raw")
         self.declare_parameter("depth_topic", "/camera/aligned_depth_to_color/image_raw")
@@ -149,6 +158,13 @@ class GraspEstimatorNode(Node):
         self.grasp_6dof_max_approach_z = max(-1.0, min(1.0, float(self.get_parameter("grasp_6dof_max_approach_z").value)))
         self.grasp_6dof_include_topdown_bonus = bool(self.get_parameter("grasp_6dof_include_topdown_bonus").value)
         self.save_click_snapshot = bool(self.get_parameter("save_click_snapshot").value)
+        self.enable_wrist_reach_filter = bool(self.get_parameter("enable_wrist_reach_filter").value)
+        self.robot_shoulder_z_m = float(self.get_parameter("robot_shoulder_z_m").value)
+        self.robot_max_reach_m = float(self.get_parameter("robot_max_reach_m").value)
+        self.robot_flange_d6_m = float(self.get_parameter("robot_flange_d6_m").value)
+        self.robot_tcp_z_m = float(self.get_parameter("robot_tcp_z_m").value)
+        self.robot_pre_grasp_offset_m = float(self.get_parameter("robot_pre_grasp_offset_m").value)
+        self.robot_min_reach_margin_m = float(self.get_parameter("robot_min_reach_margin_m").value)
         self.publish_sf_debug = bool(self.get_parameter("publish_self_filter_debug").value)
         self.use_compressed = bool(self.get_parameter("use_compressed").value)
         self.add_on_set_parameters_callback(self._on_params)
@@ -340,9 +356,35 @@ class GraspEstimatorNode(Node):
                 self.grasp_6dof_include_topdown_bonus = bool(p.value)
             elif p.name == "save_click_snapshot":
                 self.save_click_snapshot = bool(p.value)
+            elif p.name == "enable_wrist_reach_filter":
+                self.enable_wrist_reach_filter = bool(p.value)
+            elif p.name == "robot_shoulder_z_m":
+                self.robot_shoulder_z_m = float(p.value)
+            elif p.name == "robot_max_reach_m":
+                self.robot_max_reach_m = max(0.1, float(p.value))
+            elif p.name == "robot_flange_d6_m":
+                self.robot_flange_d6_m = max(0.0, float(p.value))
+            elif p.name == "robot_tcp_z_m":
+                self.robot_tcp_z_m = max(0.0, float(p.value))
+            elif p.name == "robot_pre_grasp_offset_m":
+                self.robot_pre_grasp_offset_m = max(0.0, float(p.value))
+            elif p.name == "robot_min_reach_margin_m":
+                self.robot_min_reach_margin_m = float(p.value)
             elif p.name == "publish_self_filter_debug":
                 self.publish_sf_debug = bool(p.value)
         return SetParametersResult(successful=True)
+
+    def _build_wrist_reach_checker(self):
+        """`gpg_6dof`용 손목 중심 최대 리치 필터 콜백을 반환한다(비활성화 시 None)."""
+        if not self.enable_wrist_reach_filter:
+            return None
+        return make_wrist_reach_checker(
+            shoulder_z_m=self.robot_shoulder_z_m,
+            max_reach_m=self.robot_max_reach_m,
+            flange_plus_tcp_m=self.robot_flange_d6_m + self.robot_tcp_z_m,
+            pre_grasp_offset_m=self.robot_pre_grasp_offset_m,
+            min_margin_m=self.robot_min_reach_margin_m,
+        )
 
     def _build_cfg_6d(self) -> Optional[Grasp6DConfig]:
         """`grasp_algorithm`이 6-DoF 옵트인 모드일 때 Dynamic Parameter 기반 `Grasp6DConfig`를 구성합니다."""
@@ -1228,6 +1270,7 @@ class GraspEstimatorNode(Node):
             config_6d=self._build_cfg_6d(),
             selection_6d_out=sel6d_holder,
             gpg_selection_out=gpg_holder,
+            ik_checker=self._build_wrist_reach_checker(),
         )
         t_gpg_ms = (time.perf_counter() - t_gpg0) * 1000.0
         if sel6d_holder:

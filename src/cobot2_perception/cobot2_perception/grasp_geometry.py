@@ -4,9 +4,10 @@ from __future__ import annotations
 
 import math
 import time
-from typing import Any, Dict, List, Optional, Sequence, Tuple
+from typing import Any, Callable, Dict, List, Optional, Sequence, Tuple
 
 import numpy as np
+from scipy.spatial.transform import Rotation
 
 from .grasp_6dof_gpg import (
     Gpg6DConfig,
@@ -380,6 +381,39 @@ def estimate_local_support_z_m(
     return round(support_z, 5)
 
 
+def make_wrist_reach_checker(
+    *,
+    shoulder_z_m: float,
+    max_reach_m: float,
+    flange_plus_tcp_m: float,
+    pre_grasp_offset_m: float = 0.120,
+    min_margin_m: float = 0.050,
+    shoulder_xy_m: Tuple[float, float] = (0.0, 0.0),
+) -> Callable[[np.ndarray, Tuple[float, float, float, float]], bool]:
+    """로봇 팔 손목 중심 최대 도달 거리 기반의 순수 기구학 필터 콜백을 생성한다.
+
+    모든 기구학 치수(어깨 높이·최대 팔 길이·플랜지~TCP 오프셋)는 호출자(노드/설정)에서 주입하며,
+    `grasp` 및 `pre_grasp` 두 지점의 손목 중심이 `max_reach_m - min_margin_m` 이내인지 검사한다.
+    """
+    shoulder = np.array([float(shoulder_xy_m[0]), float(shoulder_xy_m[1]), float(shoulder_z_m)], dtype=np.float64)
+    limit_m = float(max_reach_m) - float(min_margin_m)
+    wc_off = float(flange_plus_tcp_m)
+    pre_off = float(pre_grasp_offset_m)
+
+    def _check(p_grasp: np.ndarray, quat_xyzw: Tuple[float, float, float, float]) -> bool:
+        p = np.asarray(p_grasp, dtype=np.float64).reshape(3)
+        z_appr = Rotation.from_quat(quat_xyzw).as_matrix()[:, 2]
+        p_pre = p - pre_off * z_appr
+        wc_g = p - wc_off * z_appr
+        wc_pre = p_pre - wc_off * z_appr
+        return (
+            float(np.linalg.norm(wc_g - shoulder)) <= limit_m
+            and float(np.linalg.norm(wc_pre - shoulder)) <= limit_m
+        )
+
+    return _check
+
+
 def estimate_grasp_from_cloud_base(
     pts_base: np.ndarray,
     *,
@@ -404,6 +438,7 @@ def estimate_grasp_from_cloud_base(
     config_6d: Optional[Grasp6DConfig] = None,
     selection_6d_out: Optional[List[Grasp6DSelection]] = None,
     gpg_selection_out: Optional[List[Gpg6DSelection]] = None,
+    ik_checker: Optional[Callable[[np.ndarray, Tuple[float, float, float, float]], bool]] = None,
 ) -> GraspEstimate:
     """Estimate a canonical 6-DoF `GraspEstimate` from a `base_link` object point cloud `(N, 3)` [m].
 
@@ -450,6 +485,7 @@ def estimate_grasp_from_cloud_base(
             all_roi_base,
             camera_pos=camera_pos_base,
             depth_visibility=depth_visibility,
+            ik_checker=ik_checker,
             config=Gpg6DConfig(),
         )
         if gpg_selection_out is not None:

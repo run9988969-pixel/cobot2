@@ -322,4 +322,72 @@ def test_gpg_friction_cone_signed_median_no_span_fallback():
     assert cand_ok is not None and err_ok is None and cand_ok.antipodal_mode == "full_both"
 
 
+def test_wrist_reach_checker_and_cloud_wiring():
+    """손목 중심 리치 마진 필터가 불가(-X 뒤쪽) 자세를 배제하고 +X 자세만 통과시키는지 검증한다."""
+    import json
+    from pathlib import Path
+    import cv2
+    from scipy.spatial.transform import Rotation
+    from cobot2_perception.grasp_geometry import (
+        estimate_grasp_from_cloud_base,
+        make_wrist_reach_checker,
+    )
+
+    checker_50 = make_wrist_reach_checker(
+        shoulder_z_m=0.1345,
+        max_reach_m=0.779,
+        flange_plus_tcp_m=0.343,
+        pre_grasp_offset_m=0.120,
+        min_margin_m=0.050,
+    )
+
+    # 1) 20270102_015212_137_orange: pre_margin=+35.9mm -> min_margin=50mm에서 탈락
+    z_bad = np.array([-0.63632, -0.41266, -0.65178], dtype=np.float64)
+    z_bad /= np.linalg.norm(z_bad)
+    y_bad = np.cross(np.array([0.0, 0.0, 1.0]), z_bad)
+    y_bad /= np.linalg.norm(y_bad)
+    q_bad = tuple(float(v) for v in Rotation.from_matrix(np.column_stack([np.cross(y_bad, z_bad), y_bad, z_bad])).as_quat())
+    assert checker_50(np.array([0.33862, 0.02493, 0.15600]), q_bad) is False
+    # 더 먼 place_at_above(-77.8mm)도 min_margin=0mm 기준 탈락
+    checker_0 = make_wrist_reach_checker(
+        shoulder_z_m=0.1345, max_reach_m=0.779, flange_plus_tcp_m=0.343,
+        pre_grasp_offset_m=0.120, min_margin_m=0.0,
+    )
+    assert checker_0(np.array([0.5359, 0.0294, 0.2800]), q_bad) is False
+
+    # 2) 베이스(+X) 쪽 접근 자세는 여유 충분 -> 통과
+    z_good = np.array([0.668, -0.114, -0.735], dtype=np.float64)
+    z_good /= np.linalg.norm(z_good)
+    y_good = np.cross(np.array([0.0, 0.0, 1.0]), z_good)
+    y_good /= np.linalg.norm(y_good)
+    q_good = tuple(float(v) for v in Rotation.from_matrix(np.column_stack([np.cross(y_good, z_good), y_good, z_good])).as_quat())
+    assert checker_50(np.array([0.33862, 0.02493, 0.15600]), q_good) is True
+
+    # 3) estimate_grasp_from_cloud_base 배선 스모크 (스냅샷 존재 시 실데이터 확인)
+    snap_dir = Path("runs/live_clicks/20270101_201416_566_apple")
+    if snap_dir.is_dir():
+        meta = json.loads((snap_dir / "meta.json").read_text())
+        dm = np.load(snap_dir / "depth_m.npy").astype(np.float64)
+        mask = cv2.imread(str(snap_dir / "mask.png"), cv2.IMREAD_GRAYSCALE)
+        fx, fy, cx, cy = meta["intrinsics_fx_fy_cx_cy"]
+        T = np.asarray(meta["T_base_cam"], dtype=np.float64)
+        ys, xs = np.where((mask > 127) & np.isfinite(dm) & (dm > 0.05) & (dm < 1.5))
+        z = dm[ys, xs]
+        pts = np.column_stack([(xs - cx) * z / fx, (ys - cy) * z / fy, z]) @ T[:3, :3].T + T[:3, 3]
+        sel_out = []
+        est = estimate_grasp_from_cloud_base(
+            pts,
+            label="apple",
+            grasp_algorithm="gpg_6dof",
+            camera_pos_base=T[:3, 3],
+            depth_visibility=(dm, (fx, fy, cx, cy), T),
+            ik_checker=checker_50,
+            gpg_selection_out=sel_out,
+        )
+        assert est.grasp_ok and sel_out and sel_out[0].best is not None
+        assert sel_out[0].rejected_reasons.get("ik_unreachable", 0) > 0
+        assert checker_50(np.array(sel_out[0].best.grasp_center_m), sel_out[0].best.quat_xyzw) is True
+
+
+
 
