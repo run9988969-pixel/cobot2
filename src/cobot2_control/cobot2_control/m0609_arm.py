@@ -365,6 +365,7 @@ class M0609Arm:
         self._ik_joint_weights: Tuple[float, ...] = (1.0, 1.0, 1.0, 2.5, 1.5, 2.5)
         self._ik_fk_tol_mm: float = 35.0
         self._fkin_warned: bool = False
+        self._last_ik_trace: List[str] = []
 
         ns = namespace.rstrip("/")
         ctrl = controller.strip("/")
@@ -733,6 +734,28 @@ class M0609Arm:
             j3_rej: List[str] = []
             joint_rej: List[str] = []
             fk_rej: List[str] = []
+            trace: List[str] = []
+
+            def _emit_ik_trace(picked_label: str) -> None:
+                self._last_ik_trace = list(trace)
+                node = getattr(self, "node", None)
+                if node is None:
+                    return
+                try:
+                    pos_s = "[" + ", ".join(f"{v:.1f}" for v in pos) + "]"
+                    ref_s = (
+                        "[" + ", ".join(f"{float(v):.1f}" for v in cur_j[:6]) + "]"
+                        if cur_j is not None and len(cur_j) >= 6
+                        else "None"
+                    )
+                    w_s = "[" + ", ".join(f"{float(v):.1f}" for v in self._ik_joint_weights) + "]"
+                    node.get_logger().info(
+                        f"[IK_CANDIDATES] pose={pos_s} ref_j={ref_s} weights={w_s} "
+                        f"picked={picked_label} | {' ; '.join(trace)}"
+                    )
+                except Exception:
+                    pass
+
             for ss in sol_space_candidates:
                 res = self._call_service(
                     "ikin",
@@ -743,11 +766,14 @@ class M0609Arm:
                 )
                 if not bool(res.success):
                     drcf_fail_ss.append(int(ss))
+                    trace.append(f"ss{int(ss)}:false")
                     continue
                 cand = [float(v) for v in list(res.conv_posj)[:6]]
+                j_s = "[" + ", ".join(f"{v:.1f}" for v in cand) + "]"
                 # MoveIt/FCL 자가충돌 검사 전환 전 임시 관절 한계 필터 (zones*.yaml robot_guards 참조)
                 if abs(cand[2]) > self._ik_j3_limit_deg:
                     j3_rej.append(f"ss{int(ss)}:J3={cand[2]:.1f}°(>{self._ik_j3_limit_deg:.0f}°)")
+                    trace.append(f"ss{int(ss)}:j3_limit(J3={cand[2]:.1f}, j={j_s})")
                     continue
                 bad_other = [
                     f"J{i + 1}={cand[i]:.1f}°"
@@ -758,6 +784,7 @@ class M0609Arm:
                     joint_rej.append(
                         f"ss{int(ss)}:{'/'.join(bad_other)}(>{self._ik_other_joint_limit_deg:.0f}°)"
                     )
+                    trace.append(f"ss{int(ss)}:joint_limit({'/'.join(bad_other)}, j={j_s})")
                     continue
                 # 기구학 항등식 검증: FK(IK(pose)) == pose (DRCF 오답 해/TCP 불일치 즉시 배제)
                 fk_ok, fk_err = verify_ik_tcp_consistency(
@@ -768,18 +795,27 @@ class M0609Arm:
                 )
                 if not fk_ok and fk_err is not None:
                     fk_rej.append(f"ss{int(ss)}:err={fk_err:.1f}mm")
+                    trace.append(f"ss{int(ss)}:fk_mismatch(err={fk_err:.1f}mm, j={j_s})")
                     continue
+                fk_s = f"{fk_err:.1f}mm" if fk_err is not None else "n/a"
                 if cur_j is None or len(cur_j) < 6:
+                    trace.append(f"ss{int(ss)}:ok(fk={fk_s}, no_ref_j, j={j_s})")
+                    _emit_ik_trace(f"ss{int(ss)}(no_ref_j)")
                     return cand, f"reachable(sol_space={int(ss)})"
                 # 손목 비틀림(J4/J6)과 J5 급변을 줄이는 해공간을 우선 선택합니다.
                 weights = self._ik_joint_weights
-                cost = sum(weights[i] * abs(cand[i] - float(cur_j[i])) for i in range(6))
+                deltas = [abs(cand[i] - float(cur_j[i])) for i in range(6)]
+                l1 = sum(deltas)
+                cost = sum(weights[i] * deltas[i] for i in range(6))
+                trace.append(f"ss{int(ss)}:ok(cost={cost:.1f}, l1={l1:.1f}, fk={fk_s}, j={j_s})")
                 if cost < best_cost:
                     best_cost = cost
                     best_j = cand
                     best_ss = int(ss)
             if best_j is not None:
+                _emit_ik_trace(f"ss{best_ss}(cost={best_cost:.1f})")
                 return best_j, f"reachable(sol_space={best_ss})"
+            _emit_ik_trace("NONE")
             r_xy = math.hypot(pos[0], pos[1])
             r_3d = math.sqrt(pos[0] * pos[0] + pos[1] * pos[1] + pos[2] * pos[2])
             details: List[str] = [f"r_xy={r_xy:.0f}mm", f"r_3d={r_3d:.0f}mm"]

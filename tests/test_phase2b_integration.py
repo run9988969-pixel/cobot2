@@ -634,5 +634,121 @@ def test_motion_failure_diagnostics_logging():
     assert "state=1/STANDBY" in msg_ss and "bounds=ok" in msg_ss and "j3_limit=" in msg_ss, msg_ss
 
 
+def test_arm_step_end_log_observability():
+    """정상 종료(`REACHED`, `AlreadyAtGoal`, `TargetJoints`) 시 `[ARM_STEP_END]` 좌표 로그를 남기며 예외를 전파하지 않는다."""
+    from cobot2_control.primitives import ArmStep, ReachPose, TargetJoints, TargetPose
+
+    zc = load_zone_config(Path("src/cobot2_control/config/zones.yaml"))
+    c = resolve_constraints(zone_config=zc)
+    logs: list[str] = []
+
+    fake_arm = _FakeArmBackend()
+    fake_arm.pose = [362.4, -56.2, 242.1, 0.0, 180.0, 0.0]
+    ex = TaskExecutor(
+        fake_arm,
+        _FakeGripperBackend(),
+        zone_config=zc,
+        log_callback=logs.append,
+    )
+
+    # 1) TargetPose 정상 도달
+    goal_pose = [336.4, 20.3, 153.4, 0.0, 180.0, 0.0]
+    out_pose = ex.execute_arm_step(
+        ArmStep(generator=TargetPose(goal_pose), termination=ReachPose(), constraints=c, label="pick_descend")
+    )
+    assert "REACHED" in out_pose.stop_flag_names
+    assert len(logs) == 1
+    assert "[ARM_STEP_END] label=pick_descend" in logs[0]
+    assert "start=[362.4, -56.2, 242.1," in logs[0]
+    assert "goal=[336.4, 20.3, 153.4," in logs[0]
+    assert "cur=[336.4, 20.3, 153.4," in logs[0]
+    assert "err_mm=0.0 err_deg=0.0" in logs[0]
+
+    # 2) AlreadyAtGoal 조기 반환
+    out_same = ex.execute_arm_step(
+        ArmStep(generator=TargetPose(goal_pose), termination=ReachPose(), constraints=c, label="pick_noop")
+    )
+    assert out_same.duration_s == 0.0
+    assert len(logs) == 2
+    assert "label=pick_noop" in logs[1] and "AlreadyAtGoal" in logs[1]
+
+    # 3) TargetJoints 정상 도달 (관절각 + cur_pose 동시 기록)
+    goal_j = [10.0, -10.0, 80.0, 0.0, 100.0, 0.0]
+    out_j = ex.execute_arm_step(
+        ArmStep(generator=TargetJoints(goal_j), termination=ReachPose(), constraints=c, label="pick_pre_align")
+    )
+    assert "REACHED" in out_j.stop_flag_names
+    assert len(logs) == 3
+    assert "label=pick_pre_align" in logs[2]
+    assert "goal_j=[10.0, -10.0, 80.0, 0.0, 100.0, 0.0]" in logs[2]
+    assert "err_deg=0.0" in logs[2]
+    assert "cur_pose=[" in logs[2]
+
+    # 4) log_callback 예외 격리 (동작 제어에 영향 없음)
+    def _boom(_msg: str) -> None:
+        raise RuntimeError("logger failed")
+
+    ex.log_callback = _boom
+    out_safe = ex.execute_arm_step(
+        ArmStep(generator=TargetPose(goal_pose), termination=ReachPose(), constraints=c, label="safe_log")
+    )
+    assert "REACHED" in out_safe.stop_flag_names
+
+
+def test_solve_ik_deg_logs_all_sol_space_candidates():
+    """`solve_ik_deg`가 8개 해공간 각각의 상태·관절각·FK 오차·가중/비중첩 비용(cost/l1)을 `[IK_CANDIDATES]`로 기록한다."""
+    import types
+    from cobot2_control.m0609_arm import M0609Arm
+
+    logged: list[str] = []
+    arm = M0609Arm.__new__(M0609Arm)
+    arm.node = types.SimpleNamespace(
+        get_logger=lambda: types.SimpleNamespace(info=logged.append, warning=lambda _m: None)
+    )
+    arm._clients = {
+        "ikin": types.SimpleNamespace(wait_for_service=lambda timeout_sec=0.5: True),
+        "fkin": types.SimpleNamespace(wait_for_service=lambda timeout_sec=0.5: True),
+    }
+    arm._ik_j3_limit_deg = 138.0
+    arm._ik_other_joint_limit_deg = 358.0
+    arm._ik_joint_weights = (1.0, 1.0, 1.0, 2.5, 1.5, 2.5)
+    arm._ik_fk_tol_mm = 35.0
+    arm._fkin_warned = False
+
+    # ss=0: false, ss=1: j3_limit, ss=2: 작은 L1(어깨 가까움, 손목 큼), ss=4: 큰 L1(어깨 뒤집힘, 손목 작음 -> 가중치 승자)
+    cand_map = {
+        1: [0.0, -5.0, 145.0, 0.0, 90.0, 0.0],
+        2: [10.0, -20.0, 75.0, 40.0, 95.0, 40.0],        # l1 = 10+15+5+40+10+40 = 120, cost = 10+15+5+100+15+100 = 245
+        4: [148.4, -88.9, 72.3, 0.0, 105.0, 0.0],       # l1 = 148.4+83.9+7.7+0+0+0 = 240, cost = 240 (가중치로 ss4 승리!)
+        5: [20.0, -10.0, 80.0, 0.0, 105.0, 0.0],        # fk mismatch
+    }
+    target = [362.4, -56.2, 242.1, -71.2, -137.6, -11.0]
+    ref_j = [0.0, -5.0, 80.0, 0.0, 105.0, 0.0]
+
+    def _fake_call(key, timeout=1.0, **kw):
+        if key == "ikin":
+            ss = int(kw["sol_space"])
+            if ss not in cand_map:
+                return types.SimpleNamespace(success=False, conv_posj=[0.0] * 6)
+            return types.SimpleNamespace(success=True, conv_posj=cand_map[ss])
+        if key == "fkin":
+            pos = list(kw["pos"])
+            if abs(pos[0] - 20.0) < 1e-3:
+                return types.SimpleNamespace(success=True, conv_posx=[500.0, -56.2, 242.1, 0.0, 180.0, 0.0])
+            return types.SimpleNamespace(success=True, conv_posx=[362.0, -56.0, 242.0, 0.0, 180.0, 0.0])
+        raise AssertionError(key)
+
+    arm._call_service = _fake_call
+    sol, reason = arm.solve_ik_deg(target, sol_space_candidates=tuple(range(8)), ref_joints_deg=ref_j)
+    assert sol == cand_map[4] and reason == "reachable(sol_space=4)"
+    assert len(logged) == 1
+    msg = logged[0]
+    assert "[IK_CANDIDATES]" in msg and "picked=ss4(cost=240.0)" in msg
+    assert "ss0:false" in msg and "ss1:j3_limit(J3=145.0" in msg
+    assert "ss2:ok(cost=245.0, l1=120.0," in msg
+    assert "ss4:ok(cost=240.0, l1=240.0," in msg
+    assert "ss5:fk_mismatch(" in msg
+
+
 if __name__ == "__main__":
     raise SystemExit(pytest.main([__file__, "-v"]))
