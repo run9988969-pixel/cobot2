@@ -154,3 +154,40 @@ def test_estimate_grasp_cgn_mock_on_snapshot_and_multi_cycle():
     assert e1.grasp_z_override_m == e2.grasp_z_override_m
     assert e1.quat_xyzw == e2.quat_xyzw
     assert s1.total_predicted == 3 and s2.total_predicted == 3
+
+
+def test_decode_compressed_depth_16uc1_and_32fc1_inv_depth():
+    """RealSense 16UC1 및 Gazebo 32FC1(INV_DEPTH 12B 헤더) compressedDepth 디코딩 정확도 검증."""
+    import struct
+    from cobot2_perception.grasp_geometry import decode_compressed_depth_to_meters
+
+    # 1) RealSense 16UC1; compressedDepth (mm -> m, 0 -> NaN)
+    raw16 = np.array([[0, 500], [1000, 1250]], dtype=np.uint16)
+    ok, png16 = cv2.imencode(".png", raw16)
+    assert ok
+    payload16 = struct.pack("<iff", 0, 0.0, 0.0) + png16.tobytes()
+    dm16 = decode_compressed_depth_to_meters(payload16, "16UC1; compressedDepth")
+    assert dm16 is not None
+    assert np.isnan(dm16[0, 0])
+    assert np.allclose(dm16[0, 1], 0.500, atol=1e-4)
+    assert np.allclose(dm16[1, 0], 1.000, atol=1e-4)
+    assert np.allclose(dm16[1, 1], 1.250, atol=1e-4)
+
+    # 2) Gazebo 32FC1; compressedDepth png (INV_DEPTH: q = qa / z + qb -> z = qa / (q - qb))
+    qa, qb = 10100.0, -1009.0
+    z_true = np.array([[np.nan, 0.35], [0.75, 1.20]], dtype=np.float64)
+    q = np.zeros((2, 2), dtype=np.uint16)
+    valid = np.isfinite(z_true)
+    q[valid] = np.round(qa / z_true[valid] + qb).astype(np.uint16)
+    ok32, png32 = cv2.imencode(".png", q)
+    assert ok32
+    payload32 = struct.pack("<iff", 0, qa, qb) + png32.tobytes()
+    dm32 = decode_compressed_depth_to_meters(payload32, "32FC1; compressedDepth png")
+    assert dm32 is not None
+    assert np.isnan(dm32[0, 0])
+    assert np.allclose(dm32[valid], z_true[valid], atol=0.001)  # < 1 mm 정밀도
+
+    # 3) 빈/손상 입력 안전 처리
+    assert decode_compressed_depth_to_meters(b"", "32FC1; compressedDepth png") is None
+    assert decode_compressed_depth_to_meters(b"not_a_png_at_all_123456", "32FC1; compressedDepth png") is None
+

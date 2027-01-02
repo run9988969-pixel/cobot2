@@ -31,7 +31,8 @@ from launch.substitutions import (
     PathJoinSubstitution,
     PythonExpression,
 )
-from launch_ros.actions import Node
+from launch_ros.actions import ComposableNodeContainer, Node
+from launch_ros.descriptions import ComposableNode
 from launch_ros.parameter_descriptions import ParameterValue
 from launch_ros.substitutions import FindPackageShare
 
@@ -105,6 +106,7 @@ def generate_launch_description() -> LaunchDescription:
         DeclareLaunchArgument("start_legacy_bridge", default_value="false", description="Launch /selected_object JSON bridge"),
         DeclareLaunchArgument("perception_mode", default_value="auto", description="auto | remote_seg | local_rgbd_pca"),
         DeclareLaunchArgument("enable_seg_gt", default_value="false", description="Enable Gazebo native segmentation sensor + SegmentAtPixel GT server"),
+        DeclareLaunchArgument("enable_compressed_camera", default_value="true", description="Republish Gazebo RGB/Depth as /compressed and /compressedDepth via image_transport"),
         DeclareLaunchArgument("save_click_snapshot", default_value="false", description="Save opt-in per-click RGB-D/mask/GPG JSON snapshots under runs/live_clicks/"),
         DeclareLaunchArgument("grasp_algorithm", default_value="local_antipodal", description="local_antipodal | local_antipodal_6dof(_world|_hybrid) | gpg_6dof | pca_2d"),
         DeclareLaunchArgument("grasp_6dof_sampling_mode", default_value="", description="Optional override: camera_cone | world_z_cone | hybrid"),
@@ -324,11 +326,52 @@ def generate_launch_description() -> LaunchDescription:
         arguments=bridge_args,
         remappings=[
             ("/sim/wrist_d435i/image", "/camera/color/image_raw"),
-            ("/sim/wrist_d435i/depth_image", "/camera/aligned_depth_to_color/image_raw"),
+            ("/sim/wrist_d435i/depth_image", "/camera/aligned_depth_to_color/image_raw_f32"),
             ("/sim/wrist_d435i/camera_info", "/camera/color/camera_info"),
             ("/sim/wrist_d435i/points", "/camera/depth/color/points"),
         ],
         output="screen",
+    )
+
+    # 표준 depth_image_proc::ConvertMetricNode (32FC1 m -> 16UC1 mm, 실기 RealSense D435i 동일 포맷)
+    # 내장 image_transport::Publisher가 /camera/aligned_depth_to_color/image_raw(16UC1)와
+    # /camera/aligned_depth_to_color/image_raw/compressedDepth(16UC1; compressedDepth png)를 함께 발행.
+    gz_depth_convert_container = ComposableNodeContainer(
+        name="gz_depth_convert_container",
+        namespace="",
+        package="rclcpp_components",
+        executable="component_container",
+        composable_node_descriptions=[
+            ComposableNode(
+                package="depth_image_proc",
+                plugin="depth_image_proc::ConvertMetricNode",
+                name="gz_depth_to_16uc1",
+                parameters=[{"use_sim_time": True}],
+                remappings=[
+                    ("image_raw", "/camera/aligned_depth_to_color/image_raw_f32"),
+                    ("image", "/camera/aligned_depth_to_color/image_raw"),
+                ],
+            ),
+        ],
+        output="log",
+    )
+
+    # 표준 image_transport RGB JPEG 압축 퍼블리셔 (구독자 없을 시 인코딩 생략, 2PC Wi-Fi 대역폭 절감)
+    gz_rgb_republisher = Node(
+        package="image_transport",
+        executable="republish",
+        name="gz_rgb_republisher",
+        parameters=[{
+            "use_sim_time": True,
+            "in_transport": "raw",
+            "out_transport": "compressed",
+        }],
+        remappings=[
+            ("in", "/camera/color/image_raw"),
+            ("out/compressed", "/camera/color/image_raw/compressed"),
+        ],
+        condition=IfCondition(LaunchConfiguration("enable_compressed_camera")),
+        output="log",
     )
 
     seg_gz_bridge = Node(
@@ -471,6 +514,8 @@ def generate_launch_description() -> LaunchDescription:
         on_spawn_done,
         on_gz_jsb_ready,
         ros_gz_bridge,
+        gz_depth_convert_container,
+        gz_rgb_republisher,
         seg_gz_bridge,
         gz_rg2_bridge,
         gz_seg_gt_node,

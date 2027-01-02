@@ -15,7 +15,7 @@
 | `cobot2_control` | `task_executor_node`, `real_hw_assistant` | `rclpy`, `ament_index_python`, `cobot2_msgs`, `control_msgs`, `tf2_ros`, `rosbag2_py`, `python3-numpy`, `python3-scipy`, `python3-yaml` | `dsr_msgs2` (`doosan-robot2`), `onrobot-ros2` 포크(`feat/rg2-status-and-action`) |
 | `cobot2_orchestrator` | `voice_gateway_node`, `gaze_scene_adapter_node`, `task_orchestrator_node` | `rclpy`, `ament_index_python`, `cobot2_msgs`, `geometry_msgs`, `std_msgs`, `std_srvs`, `launch`, `launch_ros` | — |
 | `cobot2_hmi` | `cobot2_hmi` (운영·디버그 GUI) | `rclpy`, `cobot2_msgs`, `cobot2_control`, `cv_bridge`, `python3-numpy`, `python3-pil`, `python3-tk` | — |
-| `cobot2_sim` | Gazebo Harmonic 시뮬레이션 (`gz_rg2_bridge_node`, `gz_ft_and_button_bridge`, `gz_seg_gt_node`, `prepare_gz_urdf`, `verify_gazebo_e2e`, `build_scan_world`) | `ros_gz_sim`, `ros_gz_bridge`, `cobot2_msgs`, `cobot2_control`, `cobot2_perception`, `tf2_ros`, `control_msgs` | — |
+| `cobot2_sim` | Gazebo Harmonic 시뮬레이션 (`gz_rg2_bridge_node`, `gz_ft_and_button_bridge`, `gz_seg_gt_node`, `prepare_gz_urdf`, `verify_gazebo_e2e`, `build_scan_world`) | `ros_gz_sim`, `ros_gz_bridge`, `rclcpp_components`, `depth_image_proc`, `image_transport`, `compressed_image_transport`, `compressed_depth_image_transport`, `cobot2_msgs`, `cobot2_control`, `cobot2_perception`, `tf2_ros`, `control_msgs` | — |
 | `universal_seg_tools` | `seg_node`, `mask_to_3d_node` | `rclpy`, `geometry_msgs`, `sensor_msgs`, `vision_msgs`, `python3-opencv`, `python3-numpy` | GPU 세그멘테이션 백엔드 모델(`YOLOE`/`FastSAM` 등) |
 
 ---
@@ -131,8 +131,11 @@ ros2 run cobot2_perception grasp_estimator_node --ros-args \
   -p cgn_checkpoint_dir:=/path/to/cgn_ckpt \
   -p cgn_filter_mode:=filtered \
   -p robot_tcp_z_m:=0.222 \
+  -p use_compressed:=true \
   -p save_click_snapshot:=true
 ```
+
+- **HMI 콘솔(제어·시뮬 호스트)**: `ros2 run cobot2_hmi cobot2_hmi --compressed` (`cobot2_gazebo.launch.py`가 기본 `enable_compressed_camera:=true`로 `/camera/color/image_raw/compressed` 및 `/camera/aligned_depth_to_color/image_raw/compressedDepth`를 자동 발행)
 
 - **CPU 환경 연결 스모크**: `cgn_mock_mode:=true`를 추가하면 모델 설치 없이 노드 간 서비스/토픽 왕복을 검증할 수 있습니다.
 - **실기 연결 시**: `use_sim_time:=false`, `robot_tcp_z_m:=0.208`, `use_compressed:=true`로 전환하고 `segment_action_server_node`를 함께 기동합니다.

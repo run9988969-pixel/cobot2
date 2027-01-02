@@ -43,6 +43,7 @@ from .grasp_cgn_backend import (
 from .grasp_geometry import (
     backproject_pixel_to_base,
     compute_drag_grasp_base,
+    decode_compressed_depth_to_meters,
     depth_image_to_meters,
     estimate_grasp_from_cloud_base,
     make_wrist_reach_checker,
@@ -676,18 +677,10 @@ class GraspEstimatorNode(Node):
             stamp = self._latest_depth_stamp
             cached_stamp = self._decoded_depth_stamp
         if comp is not None and d_mono > dec_mono:
-            import cv2
-
             raw_bytes, fmt = comp
             try:
-                buf = np.frombuffer(raw_bytes, dtype=np.uint8)
-                fmt_l = fmt.lower()
-                payload = buf[12:] if "compresseddepth" in fmt_l else buf
-                raw = cv2.imdecode(payload, cv2.IMREAD_UNCHANGED)
-                if raw is None and "compresseddepth" not in fmt_l and buf.size > 12:
-                    raw = cv2.imdecode(buf[12:], cv2.IMREAD_UNCHANGED)
-                if raw is not None:
-                    dm = depth_image_to_meters(raw)
+                dm = decode_compressed_depth_to_meters(raw_bytes, fmt)
+                if dm is not None:
                     with self.lock:
                         self.latest_depth_m = dm
                         self._decoded_depth_mono = d_mono

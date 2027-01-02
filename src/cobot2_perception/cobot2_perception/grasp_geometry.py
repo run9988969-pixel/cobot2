@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import math
+import struct
 import time
 from typing import Any, Callable, Dict, List, Optional, Sequence, Tuple
 
@@ -100,6 +101,50 @@ def depth_image_to_meters(depth_img: np.ndarray) -> np.ndarray:
     out = arr.astype(np.float64)
     out[~np.isfinite(out) | (out <= 0.0)] = np.nan
     return out
+
+
+def decode_compressed_depth_to_meters(raw_bytes: bytes, fmt: str = "") -> Optional[np.ndarray]:
+    """ROS 2 `compressedDepth` (`16UC1` 및 `32FC1` 역양자화) 바이트를 float64 미터 배열로 디코딩한다.
+
+    `compressed_depth_image_transport` 규약:
+      - 선두 12바이트: `<iff` (`compressionFormat` 0=INV_DEPTH, `depthQuantA`, `depthQuantB`)
+      - `32FC1; compressedDepth`: 16-bit PNG 값 `q > 0`에 대해 `z = depthQuantA / (q - depthQuantB)`
+      - `16UC1; compressedDepth`: 16-bit PNG 값(mm)에 대해 `z = q * 0.001`
+    """
+    import cv2
+
+    if not raw_bytes:
+        return None
+    buf = np.frombuffer(raw_bytes, dtype=np.uint8)
+    fmt_l = str(fmt or "").lower()
+    is_comp_depth = "compresseddepth" in fmt_l
+    is_32fc1 = "32fc1" in fmt_l
+
+    if is_comp_depth and buf.size > 12:
+        raw = cv2.imdecode(buf[12:], cv2.IMREAD_UNCHANGED)
+        if raw is None:
+            return None
+        if is_32fc1 and raw.dtype == np.uint16:
+            comp_fmt, qa, qb = struct.unpack("<iff", raw_bytes[:12])
+            if comp_fmt == 0 and math.isfinite(qa) and math.isfinite(qb) and abs(qa) > 1e-9:
+                out = np.full(raw.shape, np.nan, dtype=np.float64)
+                valid = raw > 0
+                if np.any(valid):
+                    denom = raw[valid].astype(np.float64) - float(qb)
+                    safe = np.abs(denom) > 1e-9
+                    z_vals = np.full(denom.shape, np.nan, dtype=np.float64)
+                    z_vals[safe] = float(qa) / denom[safe]
+                    z_vals[~np.isfinite(z_vals) | (z_vals <= 0.0)] = np.nan
+                    out[valid] = z_vals
+                return out
+        return depth_image_to_meters(raw)
+
+    raw = cv2.imdecode(buf, cv2.IMREAD_UNCHANGED)
+    if raw is None and buf.size > 12:
+        raw = cv2.imdecode(buf[12:], cv2.IMREAD_UNCHANGED)
+    if raw is None:
+        return None
+    return depth_image_to_meters(raw)
 
 
 def pointcloud2_xyz_to_numpy(msg) -> np.ndarray:
