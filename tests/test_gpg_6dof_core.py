@@ -389,5 +389,43 @@ def test_wrist_reach_checker_and_cloud_wiring():
         assert checker_50(np.array(sel_out[0].best.grasp_center_m), sel_out[0].best.quat_xyzw) is True
 
 
+def test_gpg_aabb_center_and_full_both_tier_ordering():
+    """최소 기준치: p2-p98 AABB 중심 + 통과 후보 내 full_both 우선 정렬을 검증한다."""
+    import json
+    from pathlib import Path
+    import cv2
+    from cobot2_perception.grasp_geometry import estimate_grasp_from_cloud_base, make_wrist_reach_checker
+
+    snap_dir = Path("runs/live_clicks/20270102_003832_007_apple")
+    if not snap_dir.is_dir():
+        pytest.skip("snapshot not present")
+    meta = json.loads((snap_dir / "meta.json").read_text())
+    dm = np.load(snap_dir / "depth_m.npy").astype(np.float64)
+    mask = cv2.imread(str(snap_dir / "mask.png"), cv2.IMREAD_GRAYSCALE)
+    fx, fy, cx, cy = meta["intrinsics_fx_fy_cx_cy"]
+    T = np.asarray(meta["T_base_cam"], dtype=np.float64)
+    ys, xs = np.where((mask > 127) & np.isfinite(dm) & (dm > 0.05) & (dm < 1.5))
+    z = dm[ys, xs]
+    pts = np.column_stack([(xs - cx) * z / fx, (ys - cy) * z / fy, z]) @ T[:3, :3].T + T[:3, 3]
+    checker = make_wrist_reach_checker(
+        shoulder_z_m=0.1345, max_reach_m=0.779, flange_plus_tcp_m=0.343,
+        pre_grasp_offset_m=0.120, min_margin_m=0.050,
+    )
+    sel_out = []
+    est = estimate_grasp_from_cloud_base(
+        pts, label="apple", grasp_algorithm="gpg_6dof",
+        camera_pos_base=T[:3, 3],
+        depth_visibility=(dm, (fx, fy, cx, cy), T),
+        ik_checker=checker,
+        gpg_selection_out=sel_out,
+    )
+    assert est.grasp_ok and sel_out and sel_out[0].best is not None
+    best = sel_out[0].best
+    # apple 003832는 도달 가능한 full_both 후보가 있으므로 single_side보다 먼저 선택되어야 함
+    assert best.antipodal_mode == "full_both"
+    assert best.width_m >= 0.060
+
+
+
 
 

@@ -933,7 +933,10 @@ def select_grasps_gpg_6dof(
     pts = _voxel_downsample(pts_raw, cfg.voxel_size_m)
     if pts.shape[0] > int(cfg.max_target_eval_pts):
         pts = pts[:: max(1, pts.shape[0] // int(cfg.max_target_eval_pts))]
-    obj_center = np.median(pts, axis=0)
+    # 단일 시점 점군의 앞면 밀도 쏠림을 완화하기 위해 p2-p98 경계 박스 중심을 사용한다.
+    p_lo = np.percentile(pts, 2.0, axis=0)
+    p_hi = np.percentile(pts, 98.0, axis=0)
+    obj_center = 0.5 * (p_lo + p_hi)
 
     cam_p: Optional[np.ndarray] = None
     cam_ray: Optional[np.ndarray] = None
@@ -1066,7 +1069,9 @@ def select_grasps_gpg_6dof(
                 elif err is not None:
                     rejected[err] = rejected.get(err, 0) + 1
 
-    passed.sort(key=lambda c: c.score, reverse=True)
+    # 충돌·자유공간·마찰 원뿔·리치 게이트를 모두 통과한 후보들 내에서
+    # 양면 관측 확인(full_both) 등급을 단일면 관측(observed_single_side)보다 우선 정렬한다.
+    passed.sort(key=lambda c: (c.antipodal_mode == "full_both", c.score), reverse=True)
     top_k = passed[:10]
     chosen = passed[0] if passed else None
     if chosen is None:
