@@ -228,6 +228,65 @@ class UrdfMeshSelfFilter:
 
         return is_robot, per_link
 
+    def has_hit_base(
+        self,
+        pts_base: np.ndarray,
+        link_transforms_base: Dict[str, np.ndarray],
+        *,
+        padding_m: Optional[float] = None,
+        min_hits: int = 1,
+    ) -> bool:
+        """불리언 충돌 조기 종료 검사 (`flatnonzero`·딕셔너리 할당 없음, `filter_points_base`와 동일 수식)."""
+        pts = np.asarray(pts_base, dtype=np.float64).reshape(-1, 3)
+        if pts.shape[0] == 0:
+            return False
+        pad = self.default_padding_m if padding_m is None else float(padding_m)
+        need = max(1, int(min_hits))
+        if need == 1:
+            for link_name, T_bl in link_transforms_base.items():
+                hull = self.hulls.get(link_name)
+                if hull is None:
+                    continue
+                T = np.asarray(T_bl, dtype=np.float64)
+                p_loc = (pts - T[:3, 3]) @ T[:3, :3]
+                lo = hull.aabb_min - pad
+                hi = hull.aabb_max + pad
+                in_aabb = (
+                    (p_loc[:, 0] >= lo[0]) & (p_loc[:, 0] <= hi[0])
+                    & (p_loc[:, 1] >= lo[1]) & (p_loc[:, 1] <= hi[1])
+                    & (p_loc[:, 2] >= lo[2]) & (p_loc[:, 2] <= hi[2])
+                )
+                if not bool(np.any(in_aabb)):
+                    continue
+                signed_d = p_loc[in_aabb] @ hull.hull_A.T + hull.hull_b[None, :]
+                if bool(np.any(np.all(signed_d <= pad, axis=1))):
+                    return True
+            return False
+        # 다수 링크에 걸친 총 고유 충돌 점 수가 min_hits 이상인지 검사
+        hit_any = np.zeros(pts.shape[0], dtype=bool)
+        for link_name, T_bl in link_transforms_base.items():
+            hull = self.hulls.get(link_name)
+            if hull is None:
+                continue
+            T = np.asarray(T_bl, dtype=np.float64)
+            p_loc = (pts - T[:3, 3]) @ T[:3, :3]
+            lo = hull.aabb_min - pad
+            hi = hull.aabb_max + pad
+            in_aabb = (
+                (p_loc[:, 0] >= lo[0]) & (p_loc[:, 0] <= hi[0])
+                & (p_loc[:, 1] >= lo[1]) & (p_loc[:, 1] <= hi[1])
+                & (p_loc[:, 2] >= lo[2]) & (p_loc[:, 2] <= hi[2])
+            )
+            if not bool(np.any(in_aabb)):
+                continue
+            signed_d = p_loc[in_aabb] @ hull.hull_A.T + hull.hull_b[None, :]
+            inside = np.all(signed_d <= pad, axis=1)
+            if bool(np.any(inside)):
+                hit_any[np.flatnonzero(in_aabb)[inside]] = True
+                if int(np.count_nonzero(hit_any)) >= need:
+                    return True
+        return False
+
     def fingertip_points_base(
         self, link_transforms_base: Dict[str, np.ndarray]
     ) -> Optional[Tuple[np.ndarray, np.ndarray]]:
@@ -279,12 +338,22 @@ def _make_tf(xyz: Sequence[float], rpy: Sequence[float]) -> np.ndarray:
     return T
 
 
-def _rot_x(rad: float) -> np.ndarray:
-    T = np.eye(4, dtype=np.float64)
-    c, s = math.cos(rad), math.sin(rad)
-    T[1, 1], T[1, 2] = c, -s
-    T[2, 1], T[2, 2] = s, c
-    return T
+# 정적 링크 오프셋을 모듈 로드 시 1회 사전 계산 (후보당 from_euler/np.eye 반복 제거)
+_RG2_TF_L_OUTER = _make_tf([0.0, -0.017178, 0.125797], [0.0, 0.0, 0.0])
+_RG2_TF_L_INNER_K = _make_tf([0.0, -0.007678, 0.142297], [0.0, 0.0, 0.0])
+_RG2_TF_FINGER_OFF = _make_tf([0.0, -0.039592, 0.038177], [0.0, 0.0, 0.0])
+_RG2_TF_R_OUTER = _make_tf([0.0, 0.017178, 0.125797], [0.0, 0.0, math.pi])
+_RG2_TF_R_INNER_K = _make_tf([0.0, 0.007678, 0.142297], [0.0, 0.0, -math.pi])
+
+
+def _apply_rot_x_inplace(T_parent_off: np.ndarray, c: float, s: float) -> np.ndarray:
+    """`T_parent_off @ RotX(q)`를 4x4 행렬 생성 없이 직접 계산한다."""
+    out = T_parent_off.copy()
+    c1 = T_parent_off[:3, 1]
+    c2 = T_parent_off[:3, 2]
+    out[:3, 1] = c * c1 + s * c2
+    out[:3, 2] = -s * c1 + c * c2
+    return out
 
 
 def width_m_to_rg2_joint_rad(width_m: float) -> float:
@@ -312,22 +381,16 @@ def compute_rg2_link_transforms(
     """
     q = width_m_to_rg2_joint_rad(width_m) if finger_joint_rad is None else float(finger_joint_rad)
     T0 = np.asarray(T_base_rg2_base, dtype=np.float64)
+    cq, sq = math.cos(q), math.sin(q)
+    # rot_x(-q) => (cq, -sq), rot_x(+q) => (cq, +sq)
 
-    # Left 4-bar parallelogram:
-    #   rg2_finger_joint:              axis=(-1,0,0), val=+q  -> rot_x(-q)
-    #   rg2_left_inner_knuckle_joint:  axis=(+1,0,0), val=-q  -> rot_x(-q)
-    #   rg2_left_inner_finger_joint:   axis=(+1,0,0), val=+q  -> rot_x(+q) (cancels outer_knuckle -> parallel pad)
-    T_l_outer = T0 @ _make_tf([0.0, -0.017178, 0.125797], [0.0, 0.0, 0.0]) @ _rot_x(-q)
-    T_l_inner_k = T0 @ _make_tf([0.0, -0.007678, 0.142297], [0.0, 0.0, 0.0]) @ _rot_x(-q)
-    T_l_finger = T_l_outer @ _make_tf([0.0, -0.039592, 0.038177], [0.0, 0.0, 0.0]) @ _rot_x(+q)
+    T_l_outer = _apply_rot_x_inplace(T0 @ _RG2_TF_L_OUTER, cq, -sq)
+    T_l_inner_k = _apply_rot_x_inplace(T0 @ _RG2_TF_L_INNER_K, cq, -sq)
+    T_l_finger = _apply_rot_x_inplace(T_l_outer @ _RG2_TF_FINGER_OFF, cq, sq)
 
-    # Right 4-bar parallelogram (mirrored pi around Z):
-    #   rg2_right_outer_knuckle_joint: axis=(+1,0,0), val=-q  -> rot_x(-q)
-    #   rg2_right_inner_knuckle_joint: axis=(+1,0,0), val=-q  -> rot_x(-q)
-    #   rg2_right_inner_finger_joint:  axis=(+1,0,0), val=+q  -> rot_x(+q) (parallel pad)
-    T_r_outer = T0 @ _make_tf([0.0, 0.017178, 0.125797], [0.0, 0.0, math.pi]) @ _rot_x(-q)
-    T_r_inner_k = T0 @ _make_tf([0.0, 0.007678, 0.142297], [0.0, 0.0, -math.pi]) @ _rot_x(-q)
-    T_r_finger = T_r_outer @ _make_tf([0.0, -0.039592, 0.038177], [0.0, 0.0, 0.0]) @ _rot_x(+q)
+    T_r_outer = _apply_rot_x_inplace(T0 @ _RG2_TF_R_OUTER, cq, -sq)
+    T_r_inner_k = _apply_rot_x_inplace(T0 @ _RG2_TF_R_INNER_K, cq, -sq)
+    T_r_finger = _apply_rot_x_inplace(T_r_outer @ _RG2_TF_FINGER_OFF, cq, sq)
 
     return {
         "rg2_base_link": T0,

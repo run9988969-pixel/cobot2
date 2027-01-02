@@ -1,0 +1,14 @@
+<?xml version="1.0"?>
+<sdf version="1.9">
+<model name="storage_box">
+    <static>true</static>
+    <link name="link">
+      <collision name="col"><pose>0 0 0.041 0 0 0</pose><geometry><box><size>0.36 0.23 0.082</size></box></geometry><surface><friction><ode><mu>0.95</mu><mu2>0.95</mu2></ode></friction></surface></collision>
+      <visual name="body"><pose>0 0 0.036 0 0 0</pose><geometry><box><size>0.35 0.22 0.072</size></box></geometry><material><ambient>0.65 0.61 0.48 0.65</ambient><diffuse>0.76 0.72 0.56 0.65</diffuse></material></visual>
+      <visual name="lid"><pose>0 0 0.077 0 0 0</pose><geometry><box><size>0.36 0.23 0.010</size></box></geometry><material><ambient>0.77 0.73 0.49 0.85</ambient><diffuse>0.90 0.86 0.58 0.85</diffuse></material></visual>
+    </link>
+    <plugin filename="gz-sim-label-system" name="gz::sim::systems::Label">
+      <label>50</label>
+    </plugin>
+  </model>
+</sdf>

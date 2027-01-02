@@ -35,6 +35,7 @@ from typing import Any
 from .grasp_geometry import (
     backproject_pixel_to_base,
     compute_drag_grasp_base,
+    decode_compressed_depth_to_meters,
     depth_image_to_meters,
     estimate_grasp_from_cloud_base,
     estimate_grasp_from_rgbd_click,
@@ -493,18 +494,10 @@ class GraspEstimatorNode(Node):
             stamp = self._latest_depth_stamp
             cached_stamp = self._decoded_depth_stamp
         if comp is not None and d_mono > dec_mono:
-            import cv2
-
             raw_bytes, fmt = comp
             try:
-                buf = np.frombuffer(raw_bytes, dtype=np.uint8)
-                fmt_l = fmt.lower()
-                payload = buf[12:] if "compresseddepth" in fmt_l else buf
-                raw = cv2.imdecode(payload, cv2.IMREAD_UNCHANGED)
-                if raw is None and "compresseddepth" not in fmt_l and buf.size > 12:
-                    raw = cv2.imdecode(buf[12:], cv2.IMREAD_UNCHANGED)
-                if raw is not None:
-                    dm = depth_image_to_meters(raw)
+                dm = decode_compressed_depth_to_meters(raw_bytes, fmt)
+                if dm is not None:
                     with self.lock:
                         self.latest_depth_m = dm
                         self._decoded_depth_mono = d_mono
@@ -658,14 +651,14 @@ class GraspEstimatorNode(Node):
         override_quat_xyzw: Optional[Tuple[float, float, float, float]] = None,
         forward_uv: bool = True,
     ) -> GraspEstimate:
-        dm = self._get_latest_depth_m()
+        dm, depth_stamp = self._get_latest_depth_with_stamp()
         with self.lock:
             intr = self.latest_info
             cam_frame = self.latest_cam_frame
             self.last_click_uv = (u, v)
             self.last_drag_uv = drag_uv
 
-        T_base_cam = self._lookup_T_base_cam(cam_frame)
+        T_base_cam = self._lookup_T_base_cam(cam_frame, depth_stamp)
         eff_yaw = None
         eff_width = override_width_m
         eff_center_xy = None
@@ -1218,11 +1211,11 @@ class GraspEstimatorNode(Node):
         return response
 
     def _srv_query_point_3d(self, request: QueryPoint3D.Request, response: QueryPoint3D.Response):
-        dm = self._get_latest_depth_m()
+        dm, depth_stamp = self._get_latest_depth_with_stamp()
         with self.lock:
             intr = self.latest_info
             cam_frame = self.latest_cam_frame
-        T_base_cam = self._lookup_T_base_cam(cam_frame)
+        T_base_cam = self._lookup_T_base_cam(cam_frame, depth_stamp)
         if dm is None or intr is None or T_base_cam is None:
             response.success = False
             response.message = "깊이 영상·CameraInfo 또는 TF가 아직 수신되지 않았습니다."

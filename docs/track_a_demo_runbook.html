@@ -1,0 +1,607 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>cobot2 Track A 실기 통합 실행 · 시연 · 촬영 런북</title>
+  <style>
+    :root {
+      --bg: #0d1117;
+      --surface: #161b22;
+      --surface-2: #1c222b;
+      --border: #30363d;
+      --text: #e6edf3;
+      --muted: #9aa5b1;
+      --accent: #58a6ff;
+      --green: #3fb950;
+      --amber: #d29922;
+      --red: #f85149;
+      --purple: #bc8cff;
+      --cyan: #39c5cf;
+      --code-bg: #0b0f14;
+    }
+    * { box-sizing: border-box; }
+    html { scroll-behavior: smooth; }
+    body {
+      margin: 0;
+      font-family: -apple-system, BlinkMacSystemFont, "Pretendard", "Noto Sans KR", "Segoe UI", sans-serif;
+      background: var(--bg);
+      color: var(--text);
+      line-height: 1.65;
+      font-size: 15px;
+    }
+    .layout { display: grid; grid-template-columns: 275px 1fr; min-height: 100vh; }
+    nav.sidebar {
+      position: sticky; top: 0; height: 100vh; overflow-y: auto;
+      background: var(--surface); border-right: 1px solid var(--border); padding: 20px 16px;
+    }
+    nav.sidebar .brand { font-size: 18px; font-weight: 800; color: var(--accent); }
+    nav.sidebar .sub { font-size: 12px; color: var(--muted); margin-bottom: 14px; }
+    nav.sidebar .prog-box {
+      background: var(--surface-2); border: 1px solid var(--border); border-radius: 8px;
+      padding: 10px 12px; margin-bottom: 16px; font-size: 12.5px;
+    }
+    nav.sidebar .prog-bar {
+      height: 6px; background: #0b0f14; border-radius: 999px; overflow: hidden; margin-top: 6px;
+    }
+    nav.sidebar .prog-fill {
+      height: 100%; width: 0%; background: var(--green); transition: width 0.2s ease;
+    }
+    nav.sidebar h2 { font-size: 11.5px; color: var(--muted); letter-spacing: 0.05em; margin: 18px 0 6px; text-transform: uppercase; }
+    nav.sidebar a {
+      display: block; padding: 6px 10px; margin: 2px 0; border-radius: 6px;
+      color: var(--text); text-decoration: none; font-size: 13.5px;
+    }
+    nav.sidebar a:hover { background: var(--surface-2); color: var(--accent); }
+    .pill {
+      display: inline-block; font-size: 11px; padding: 1px 6px; border-radius: 10px;
+      background: rgba(88,166,255,0.16); color: var(--accent); margin-right: 6px; font-weight: 700;
+    }
+    main { padding: 34px 44px 90px; max-width: 1180px; }
+    header.hero {
+      background: linear-gradient(135deg, #161b22 0%, #12283d 100%);
+      border: 1px solid var(--border); border-radius: 14px; padding: 26px 30px; margin-bottom: 28px;
+    }
+    header.hero h1 { margin: 0 0 8px; font-size: 25px; }
+    header.hero p { margin: 0 0 14px; color: var(--muted); }
+    .chips { display: flex; flex-wrap: wrap; gap: 8px; }
+    .chip {
+      background: rgba(255,255,255,0.06); border: 1px solid var(--border);
+      border-radius: 999px; padding: 3px 11px; font-size: 12.5px;
+    }
+    section { margin-bottom: 40px; }
+    h2.sec {
+      font-size: 20px; margin: 0 0 14px; padding-bottom: 8px;
+      border-bottom: 2px solid var(--border);
+    }
+    h3 { font-size: 15.5px; margin: 16px 0 8px; color: var(--cyan); }
+    .card {
+      background: var(--surface); border: 1px solid var(--border);
+      border-radius: 12px; padding: 18px 20px; margin-bottom: 14px;
+    }
+    .grid-2 { display: grid; grid-template-columns: 1fr 1fr; gap: 14px; }
+    .grid-3 { display: grid; grid-template-columns: repeat(3, 1fr); gap: 12px; }
+    @media (max-width: 960px) {
+      .layout { grid-template-columns: 1fr; }
+      nav.sidebar { position: static; height: auto; }
+      .grid-2, .grid-3 { grid-template-columns: 1fr; }
+      main { padding: 20px; }
+    }
+    .cmd-box {
+      position: relative; background: var(--code-bg); border: 1px solid var(--border);
+      border-radius: 8px; padding: 12px 14px; margin: 8px 0; overflow-x: auto;
+      font-family: "JetBrains Mono", "Fira Code", Consolas, monospace; font-size: 12.6px; color: #d2e0ef;
+      white-space: pre;
+    }
+    .cmd-label { font-size: 11.5px; color: var(--accent); font-weight: 700; margin-bottom: 4px; display: block; }
+    .copy-btn {
+      position: absolute; top: 8px; right: 8px;
+      background: var(--surface-2); color: var(--text); border: 1px solid var(--border);
+      border-radius: 6px; padding: 3px 9px; font-size: 11.5px; cursor: pointer;
+    }
+    .copy-btn:hover { border-color: var(--accent); color: var(--accent); }
+    .note {
+      border-left: 4px solid var(--accent); background: rgba(88,166,255,0.08);
+      padding: 12px 16px; border-radius: 0 8px 8px 0; margin: 10px 0; font-size: 13.8px;
+    }
+    .warn {
+      border-left: 4px solid var(--amber); background: rgba(210,153,34,0.09);
+      padding: 12px 16px; border-radius: 0 8px 8px 0; margin: 10px 0; font-size: 13.8px;
+    }
+    .danger {
+      border-left: 4px solid var(--red); background: rgba(248,81,73,0.09);
+      padding: 12px 16px; border-radius: 0 8px 8px 0; margin: 10px 0; font-size: 13.8px;
+    }
+    table { width: 100%; border-collapse: collapse; margin: 10px 0; font-size: 13.5px; }
+    th, td { border: 1px solid var(--border); padding: 9px 11px; text-align: left; vertical-align: top; }
+    th { background: var(--surface-2); color: var(--accent); font-weight: 700; }
+    code {
+      background: var(--code-bg); border: 1px solid var(--border);
+      padding: 1px 5px; border-radius: 4px; font-size: 12.5px; color: #ffa657;
+    }
+    .badge {
+      display: inline-block; padding: 2px 8px; border-radius: 999px; font-size: 11.5px; font-weight: 700;
+    }
+    .b-ok { background: rgba(63,185,80,0.18); color: var(--green); }
+    .b-hold { background: rgba(210,153,34,0.18); color: var(--amber); }
+    .b-red { background: rgba(248,81,73,0.18); color: var(--red); }
+    .b-purple { background: rgba(188,140,255,0.18); color: var(--purple); }
+    ul.checklist { list-style: none; padding: 0; margin: 8px 0; }
+    ul.checklist li {
+      display: flex; align-items: flex-start; gap: 10px; padding: 7px 10px;
+      border-radius: 8px; margin-bottom: 4px; background: rgba(255,255,255,0.02);
+      border: 1px solid transparent; cursor: pointer;
+    }
+    ul.checklist li:hover { border-color: var(--border); }
+    ul.checklist li.done { opacity: 0.58; text-decoration: line-through; }
+    ul.checklist input[type="checkbox"] { margin-top: 4px; accent-color: var(--green); width: 16px; height: 16px; cursor: pointer; }
+    .scene-card {
+      background: var(--surface); border: 1px solid var(--border); border-radius: 12px;
+      padding: 16px 18px; position: relative;
+    }
+    .scene-num {
+      display: inline-block; font-size: 12px; font-weight: 800; padding: 2px 9px;
+      border-radius: 999px; background: rgba(57,197,207,0.16); color: var(--cyan); margin-bottom: 6px;
+    }
+    .svg-wrap {
+      background: var(--code-bg); border: 1px solid var(--border); border-radius: 10px;
+      padding: 14px; text-align: center; overflow-x: auto;
+    }
+    .reset-link {
+      background: none; border: none; color: var(--muted); font-size: 11.5px;
+      text-decoration: underline; cursor: pointer; padding: 0; float: right;
+    }
+    .reset-link:hover { color: var(--accent); }
+  </style>
+</head>
+<body>
+<div class="layout">
+  <nav class="sidebar">
+    <div class="brand">cobot2 Track A</div>
+    <div class="sub">실기 통합 실행 · 시연 · 촬영 런북</div>
+    <div class="prog-box">
+      <span>현장 체크 진행률: <strong id="chk-count">0 / 0</strong></span>
+      <button class="reset-link" onclick="resetChecks()">초기화</button>
+      <div class="prog-bar"><div class="prog-fill" id="chk-fill"></div></div>
+    </div>
+    <h2>준비 및 기동</h2>
+    <a href="#sec-safety"><span class="pill">0</span>안전 · 네트워크(DDS)</a>
+    <a href="#sec-boot"><span class="pill">1</span>터미널 T1~T6 기동 런북</a>
+    <a href="#sec-modes"><span class="pill">1.5</span>HMI vs 시선·음성 모드</a>
+    <h2>시연 및 촬영</h2>
+    <a href="#sec-scenes"><span class="pill">2</span>시연 시나리오 대본 (4컷)</a>
+    <a href="#sec-layout"><span class="pill">3</span>작업대 골든존 · 촬영 세팅</a>
+    <h2>복구 및 리허설</h2>
+    <a href="#sec-recovery"><span class="pill">4</span>비상 복구 · 트러블슈팅</a>
+    <a href="#sec-gazebo"><span class="pill">부록</span>오프라인 Gazebo 리허설</a>
+  </nav>
+
+  <main>
+    <header class="hero">
+      <h1>Track A 실기 통합 실행 · 시연 · 촬영 런북</h1>
+      <p>Doosan M0609 + OnRobot RG2 + 손목 RealSense D435i + SAM 2 + 시선·음성 통합 파이프라인 (4-DoF <code>local_antipodal</code> 정식 본선)</p>
+      <div class="chips">
+        <span class="chip">활성 TCP: <strong>GripperDA_v2 (~1.4 kg)</strong></span>
+        <span class="chip">파지 기본값: <strong>local_antipodal (4-DoF)</strong></span>
+        <span class="chip">실기 설정: <strong>zones_real.yaml (floor 29.5 mm)</strong></span>
+        <span class="chip">통신 격리: <strong>local 4 / unicast 4</strong></span>
+        <span class="chip">카메라 전송: <strong>JPEG + 16UC1 compressedDepth</strong></span>
+      </div>
+    </header>
+
+    <!-- 0. 안전 및 네트워크 -->
+    <section id="sec-safety">
+      <h2 class="sec">0. 현장 사전 점검 및 DDS 네트워크 격리</h2>
+      <div class="danger">
+        <strong>필수 안전 불변식:</strong> ① 로봇 서보 ON 이후 운용자 1인은 항상 <strong>물리 E-Stop</strong>을 손에 쥡니다.
+        ② 티칭펜던트의 TCP(<code>GripperDA_v2</code>)·페이로드(<code>~1.4 kg</code>)는 코드에서 덮어쓰지 않습니다.
+        ③ 첫 이동 명령 전 반드시 <strong>Step 3 무동작(0 mm) 프리플라이트 체크</strong>를 통과해야 합니다.
+      </div>
+
+      <div class="grid-2">
+        <div class="card">
+          <h3>0.1 물리 하드웨어 체크리스트 (클릭하여 체크)</h3>
+          <ul class="checklist">
+            <li><input type="checkbox" /><span>작업대 위 불필요 공구·케이블 제거 및 RG2 빈손 상태 확인</span></li>
+            <li><input type="checkbox" /><span>티칭펜던트: <strong>Auto 모드</strong>, 대기 상태, TCP <code>GripperDA_v2</code> 확인</span></li>
+            <li><input type="checkbox" /><span>손목 RealSense D435i <strong>USB 3.x 포트</strong> 체결 확인</span></li>
+            <li><input type="checkbox" /><span>시선 추적 웹캠(C270) 고정 완료 (캘리브레이션 후 이동 금지)</span></li>
+            <li><input type="checkbox" /><span>모든 터미널 동일 DDS 모드(<code>local 4</code> 또는 <code>unicast 4</code>) 통일</span></li>
+          </ul>
+        </div>
+
+        <div class="card">
+          <h3>0.2 단일 PC vs 멀티 PC DDS 설정</h3>
+          <table>
+            <thead>
+              <tr><th>운용 구성</th><th>모든 터미널 공통 적용 명령</th></tr>
+            </thead>
+            <tbody>
+              <tr>
+                <td><strong>단일 PC</strong><br><span class="badge b-ok">권장</span></td>
+                <td><code>source scripts/ros_env.sh local 4</code><br><small>외부 스위치로 DDS 패킷 미송출</small></td>
+              </tr>
+              <tr>
+                <td><strong>멀티 PC</strong><br><span class="badge b-purple">제어+GPU</span></td>
+                <td><code>export RMW_IMPLEMENTATION=rmw_cyclonedds_cpp</code><br><code>source scripts/ros_env.sh unicast 4</code></td>
+              </tr>
+            </tbody>
+          </table>
+          <div class="warn" style="margin-bottom:0;">
+            <strong>멀티캐스트 금지:</strong> M0609(<code>192.168.1.100</code>)·RG2(<code>192.168.1.1</code>)와 스위치를 공유할 때 기본 FastDDS 멀티캐스트를 쓰면 <code>DRCF 3014</code> 및 <code>Modbus 502</code> 끊김이 발생합니다.
+          </div>
+        </div>
+      </div>
+
+      <div class="card">
+        <h3>0.3 멀티 PC(<code>unicast 4</code>) 최초 1회 설정 (제어 PC · GPU 추론 PC 양쪽 모두)</h3>
+        <span class="cmd-label">1) CycloneDDS RMW 설치 · 커널 UDP 버퍼(64 MB) · 유니캐스트 XML 복사</span>
+        <div class="cmd-box"><button class="copy-btn" onclick="copyCmd(this)">복사</button>sudo apt install -y ros-jazzy-rmw-cyclonedds-cpp
+sudo sysctl -w net.core.rmem_max=67108864 net.core.wmem_max=67108864
+mkdir -p ~/.config/cyclonedds
+cp -n config/cyclonedds/cyclonedds_unicast.xml ~/.config/cyclonedds/cyclonedds_unicast.xml</div>
+        <span class="cmd-label">2) ~/.config/cyclonedds/cyclonedds_unicast.xml 내 &lt;Peers&gt;에 PC IP만 등록 (로봇 192.168.1.100 · 그리퍼 192.168.1.1 절대 추가 금지)</span>
+        <div class="cmd-box"><button class="copy-btn" onclick="copyCmd(this)">복사</button>&lt;Peers&gt;
+  &lt;Peer address="127.0.0.1"/&gt;
+  &lt;Peer address="192.168.1.201"/&gt; &lt;!-- 제어 PC IP --&gt;
+  &lt;Peer address="192.168.1.202"/&gt; &lt;!-- GPU 추론 PC IP --&gt;
+&lt;/Peers&gt;</div>
+      </div>
+    </section>
+
+    <!-- 1. 기동 런북 -->
+    <section id="sec-boot">
+      <h2 class="sec">1. 단계별 노드 기동 런북 (T1 → T4 순서 고정)</h2>
+      <div class="note">
+        단일 PC 운용 시에는 각 터미널의 앞 두 줄(<code>export RMW_IMPLEMENTATION=...</code>, <code>source scripts/ros_env.sh unicast 4</code>)을 <code>source scripts/ros_env.sh local 4</code> 한 줄로 대체합니다.
+      </div>
+
+      <div class="card">
+        <h3>Step 1 — [T1: 제어 PC] M0609 · RG2 · 손목 D435i 브링업</h3>
+        <div class="cmd-box"><button class="copy-btn" onclick="copyCmd(this)">복사</button>cd ~/workspace/cobot2
+export RMW_IMPLEMENTATION=rmw_cyclonedds_cpp
+source scripts/ros_env.sh unicast 4
+
+ros2 launch m0609_rg2_bringup bringup.launch.py \
+  mode:=real host:=192.168.1.100 rt_host:=&lt;제어PC_로봇망_IP&gt; camera:=true rviz:=false</div>
+        <ul class="checklist">
+          <li><input type="checkbox" /><span>[T1 확인] <code>/dsr01/dsr_controller2/*</code>, <code>/onrobot/status</code>, <code>/camera/color/image_raw/compressed</code> 활성화</span></li>
+        </ul>
+      </div>
+
+      <div class="card">
+        <h3>Step 2 — [T2: 제어 PC] 4-DoF 파지 추정기 + 태스크 실행기 기동 (기동 시 로봇 정지 유지)</h3>
+        <div class="cmd-box"><button class="copy-btn" onclick="copyCmd(this)">복사</button>cd ~/workspace/cobot2
+export RMW_IMPLEMENTATION=rmw_cyclonedds_cpp
+source scripts/ros_env.sh unicast 4
+
+ros2 launch cobot2_control cobot2_real_app.launch.py \
+  perception_mode:=remote_seg \
+  use_compressed:=true \
+  record_bag:=true \
+  bag_profile:=debug</div>
+        <ul class="checklist">
+          <li><input type="checkbox" /><span>[T2 확인] <code>cobot2_grasp_estimator ready</code> (<code>urdf_loaded=True</code>) 및 <code>cobot2_task_executor ready (env=real)</code> 로그 확인</span></li>
+        </ul>
+      </div>
+
+      <div class="card">
+        <h3>Step 3 — [T3: 제어 PC] 0 mm 무동작 프리플라이트 점검 <span class="badge b-ok">필수 통과 게이트</span></h3>
+        <div class="cmd-box"><button class="copy-btn" onclick="copyCmd(this)">복사</button>cd ~/workspace/cobot2
+export RMW_IMPLEMENTATION=rmw_cyclonedds_cpp
+source scripts/ros_env.sh unicast 4
+
+ros2 run cobot2_control real_hw_assistant \
+  --check-only --compressed --tcp-z-mm 208.0 --expected-tcp GripperDA_v2</div>
+        <p style="margin:6px 0 4px; color:var(--muted); font-size:13.3px;">
+          ※ 로봇 거치대나 작업대 높이가 바뀐 경우에만 <code>--check-only</code> 없이 <code>ros2 run cobot2_control real_hw_assistant --compressed</code>를 실행해 깊이 평면(<code>floor_z_m</code>) 및 종이 접촉 바닥 높이(<code>floor_z_mm</code>)를 교차 보정합니다.
+        </p>
+        <ul class="checklist">
+          <li><input type="checkbox" /><span>[T3 확인] 무동작 점검 전 항목 PASS (RT 주파수, RG2 7-링크 TF, TCP <code>GripperDA_v2</code>, 압축 RGB-D 수신)</span></li>
+        </ul>
+      </div>
+
+      <div class="card">
+        <h3>Step 4 — [T4: GPU 추론 PC] SAM 2 세그멘테이션 액션 서버 기동</h3>
+        <div class="cmd-box"><button class="copy-btn" onclick="copyCmd(this)">복사</button>cd ~/workspace/cobot2
+export RMW_IMPLEMENTATION=rmw_cyclonedds_cpp
+source scripts/ros_env.sh unicast 4
+
+ros2 run cobot2_perception segment_action_server_node --ros-args \
+  -p backend:=sam2 \
+  -p model_path:=/path/to/sam2.1_b.pt \
+  -p device:=cuda:0 \
+  -p subscribe_latest_topics:=false</div>
+        <ul class="checklist">
+          <li><input type="checkbox" /><span>[T4 확인] <code>/cobot2/segment_at_pixel</code> 액션 서버 대기 확인 및 촬영 전 1회 빈 클릭으로 CUDA 워밍업 완료</span></li>
+        </ul>
+      </div>
+    </section>
+
+    <!-- 1.5 운용 인터페이스 -->
+    <section id="sec-modes">
+      <h2 class="sec">1.5 운용 인터페이스 기동 (모드 A: HMI 콘솔 / 모드 B: 시선·음성 통합)</h2>
+      <div class="grid-2">
+        <div class="card">
+          <h3>모드 A — HMI 단독 정밀 시연 <span class="badge b-ok">안정 본선</span></h3>
+          <span class="cmd-label">[T5: 제어 PC] 압축 스트림(`--compressed` CLI 플래그) HMI 실행</span>
+          <div class="cmd-box"><button class="copy-btn" onclick="copyCmd(this)">복사</button>cd ~/workspace/cobot2
+export RMW_IMPLEMENTATION=rmw_cyclonedds_cpp
+source scripts/ros_env.sh unicast 4
+
+ros2 run cobot2_hmi cobot2_hmi --compressed</div>
+          <ol style="margin:8px 0 0; padding-left:18px; font-size:13.8px;">
+            <li><strong>[관찰자세 (LOOKOUT)]</strong> 클릭 → 작업대 부감 시야 확보</li>
+            <li>물체 <strong>좌클릭</strong> → SAM 2 마스크 + 4-DoF 파지축·폭 확인</li>
+            <li>빈 바닥 <strong>우클릭</strong>(<code>PLACE_AT</code> 목적지) 또는 태스크 버튼 실행</li>
+          </ol>
+        </div>
+
+        <div class="card">
+          <h3>모드 B — 시선 추적 + 음성 대화 통합 E2E</h3>
+          <span class="cmd-label">[T5: 제어 PC] 시선·음성 통합 앱 (<code>~/.config/cobot2/gaze_app.env</code> 참조)</span>
+          <div class="cmd-box"><button class="copy-btn" onclick="copyCmd(this)">복사</button>cd ~/workspace/cobot2
+export RMW_IMPLEMENTATION=rmw_cyclonedds_cpp
+scripts/start_gaze_app.sh "" "" unicast 4</div>
+          <span class="cmd-label">[T6: 제어 PC] 오케스트레이터 연결 (음성 중복 방지 <code>use_voice_gateway:=false</code> 필수)</span>
+          <div class="cmd-box"><button class="copy-btn" onclick="copyCmd(this)">복사</button>cd ~/workspace/cobot2
+export RMW_IMPLEMENTATION=rmw_cyclonedds_cpp
+source scripts/ros_env.sh unicast 4
+
+ros2 launch cobot2_orchestrator orchestrator_stage_a.launch.py \
+  use_voice_gateway:=false use_legacy_adapters:=false</div>
+          <div class="warn" style="margin-bottom:0; font-size:12.8px;">
+            • 물체와 놓을 자리는 <strong>관찰 자세 손목 카메라 화각 안</strong>에 위치시킵니다.<br>
+            • 정지 시 <strong>"멈춰줘"라고 말하지 마세요</strong>(전달 명령 오인 가능 → <strong>"멈춰"</strong>, 화면 <code>[로봇 정지]</code>, 또는 E-Stop 사용).
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- 2. 시연 시나리오 -->
+    <section id="sec-scenes">
+      <h2 class="sec">2. 시연 시나리오 대본 (촬영 권장 4컷 구성)</h2>
+      <div class="grid-2">
+        <div class="scene-card">
+          <span class="scene-num">SCENE 1 · 대표 멀티모달 E2E</span>
+          <h3 style="margin-top:4px;">시선·음성 대상 확정 → 배치 &amp; 핸드오버</h3>
+          <p style="font-size:13.6px; margin:6px 0;"><strong>초기 배치:</strong> 골든존 중앙(<code>X≈420, Y≈-40 mm</code>)에 머그컵/약통 1개, 우측(<code>Y≈+150 mm</code>) 빈 공간 확보.</p>
+          <p style="font-size:13.6px; margin:6px 0;"><strong>연출 순서:</strong> ① 물체 응시 후 <em>"로키" → "맞아" → "집어줘" → "응"</em>(<code>PICK_HOLD</code>) → ② 빈 바닥 응시 후 <em>"여기에 내려줘" → "맞아"</em>(<code>PLACE_HELD</code> 소프트 터치) → ③ <em>"이거 가져다줘"</em>(<code>HANDOVER</code>) 후 사용자가 살짝 당겨(<code>≥5.5 N</code>) 수령.</p>
+          <p style="font-size:13px; color:var(--green); margin:6px 0 0;"><strong>강조 포인트:</strong> 시선-SAM 2-파지 연결, 바닥 충격 없는 8 N 소프트 터치, 당김 감지 즉시 해제.</p>
+        </div>
+
+        <div class="scene-card">
+          <span class="scene-num">SCENE 2 · 파지 알고리즘 정밀도</span>
+          <h3 style="margin-top:4px;">다중 인접 물체 분리 파지 및 순차 정리 (<code>TIDY</code>)</h3>
+          <p style="font-size:13.6px; margin:6px 0;"><strong>초기 배치:</strong> 골든존 내 물체 2~3개(약통, 과일 모형, 소형 상자)를 <code>35~50 mm</code> 간격으로 근접 배치.</p>
+          <p style="font-size:13.6px; margin:6px 0;"><strong>연출 순서:</strong> 각 물체를 순차 지정해 <code>TIDY</code> 실행 → <code>tidy_tray</code> 슬롯 <code>#0 → #1 → #2</code>에 간섭 없이 자동 정렬 수납.</p>
+          <p style="font-size:13px; color:var(--green); margin:6px 0 0;"><strong>강조 포인트:</strong> 3D 깊이 단차(<code>14 mm</code>) 분리, <code>distanceTransform</code> 내접원 중심축, 회랑 여유폭 기반 최소 그리퍼 개방.</p>
+        </div>
+
+        <div class="scene-card">
+          <span class="scene-num">SCENE 3 · 비파지 조작 스킬</span>
+          <h3 style="margin-top:4px;">수직 정렬 밀기(<code>PUSH_SLIDE</code>) &amp; 버튼 누르기(<code>PRESS</code>)</h3>
+          <p style="font-size:13.6px; margin:6px 0;"><strong>초기 배치:</strong> 파지 폭을 넘는 상자(<code>PUSH_SLIDE</code>) 또는 소프트 스위치/버튼(<code>PRESS</code>).</p>
+          <p style="font-size:13.6px; margin:6px 0;"><strong>연출 순서:</strong> 그리퍼를 빈손으로 닫은 뒤(<code>expect_object=False</code>), 밀기 방향 수직 정렬 + <code>W/2 + 9 mm</code> 측면 오프셋 밀기 또는 외력 제한 버튼 프레스 수행.</p>
+          <p style="font-size:13px; color:var(--green); margin:6px 0 0;"><strong>강조 포인트:</strong> 단일 <code>ArmStep</code>+<code>GripStep</code> 프리미티브 조합으로 파지·비파지 조작 통합.</p>
+        </div>
+
+        <div class="scene-card">
+          <span class="scene-num">SCENE 4 · 안전 제어 실증</span>
+          <h3 style="margin-top:4px;">외력 초과/정지 시 <code>Fail-Hold</code> 및 안전 하강 복구</h3>
+          <p style="font-size:13.6px; margin:6px 0;"><strong>초기 배치:</strong> 가볍고 깨지지 않는 컵/플라스틱 용기 파지 후 이송(<code>TRANSPORT</code>) 구간 진입.</p>
+          <p style="font-size:13.6px; margin:6px 0;"><strong>연출 순서:</strong> 이송 중 정지 명령 또는 가벼운 손목 외력 저항(<code>&gt;20 N</code>) 인가 → 즉시 정지 및 물체 낙하 방지 확인 → <code>/cobot2/recover_place_down</code>으로 <code>safe_drop</code> 안전 하강 해제.</p>
+          <p style="font-size:13px; color:var(--green); margin:6px 0 0;"><strong>강조 포인트:</strong> 공중 그리퍼 개방 금지(<code>Fail-Hold</code> 불변식) 및 원클릭 안전 복구 시퀀스.</p>
+        </div>
+      </div>
+    </section>
+
+    <!-- 3. 작업대 배치 및 촬영 세팅 -->
+    <section id="sec-layout">
+      <h2 class="sec">3. 작업대 골든존 배치도 및 촬영 환경 세팅</h2>
+      <div class="card">
+        <h3>3.1 Top-Down 작업대 구역 배치도 (<code>zones_real.yaml</code> 실측 좌표 기준)</h3>
+        <div class="svg-wrap">
+          <svg viewBox="0 0 760 410" width="100%" style="max-width:740px; height:auto; font-family:sans-serif;">
+            <!-- 배경 작업대 -->
+            <rect x="60" y="55" width="640" height="275" rx="12" fill="#161b22" stroke="#30363d" stroke-width="2"/>
+            <!-- 사용자 & 웹캠 (상단 = +X 전방) -->
+            <rect x="260" y="10" width="240" height="32" rx="8" fill="#12283d" stroke="#58a6ff" stroke-width="1.5"/>
+            <text x="380" y="31" fill="#58a6ff" font-size="12.5" font-weight="bold" text-anchor="middle">사용자 좌석 &amp; 정면 웹캠 (+X 전방 ~900 mm)</text>
+
+            <!-- 외장 촬영 카메라 (좌상단 45도) -->
+            <rect x="65" y="10" width="165" height="32" rx="8" fill="rgba(188,140,255,0.14)" stroke="#bc8cff" stroke-width="1.5"/>
+            <text x="147" y="31" fill="#bc8cff" font-size="12" font-weight="bold" text-anchor="middle">외장 촬영 카메라 (45° 사선)</text>
+
+            <!-- user_handover -->
+            <circle cx="380" cy="86" r="14" fill="rgba(88,166,255,0.22)" stroke="#58a6ff" stroke-width="2"/>
+            <text x="380" y="90" fill="#e6edf3" font-size="10.5" font-weight="bold" text-anchor="middle">HO</text>
+            <text x="380" y="114" fill="#9aa5b1" font-size="11" text-anchor="middle">user_handover (480, 0, Z=340)</text>
+
+            <!-- Golden Zone -->
+            <rect x="235" y="128" width="275" height="135" rx="10" fill="rgba(63,185,80,0.10)" stroke="#3fb950" stroke-width="2" stroke-dasharray="6,4"/>
+            <text x="372" y="154" fill="#3fb950" font-size="13.5" font-weight="bold" text-anchor="middle">시연 물체 배치 골든존 (Golden Zone)</text>
+            <text x="372" y="174" fill="#e6edf3" font-size="12" text-anchor="middle">X = 340 ~ 520 mm  |  Y = -100 ~ +140 mm</text>
+            <text x="372" y="194" fill="#9aa5b1" font-size="11.5" text-anchor="middle">물체 높이 30~120 mm (D435i 거리 ≥ 300 mm 보장)</text>
+            <circle cx="330" cy="225" r="11" fill="#3fb950" opacity="0.75"/>
+            <circle cx="380" cy="220" r="13" fill="#39c5cf" opacity="0.75"/>
+            <rect x="420" y="210" width="24" height="24" rx="4" fill="#d29922" opacity="0.8"/>
+
+            <!-- 좌측 (+Y: place_default, safe_drop) -->
+            <rect x="85" y="132" width="130" height="58" rx="8" fill="rgba(210,153,34,0.12)" stroke="#d29922" stroke-width="1.5"/>
+            <text x="150" y="155" fill="#d29922" font-size="12" font-weight="bold" text-anchor="middle">place_default</text>
+            <text x="150" y="174" fill="#9aa5b1" font-size="11" text-anchor="middle">(420, +200, Z=95)</text>
+
+            <rect x="85" y="202" width="130" height="58" rx="8" fill="rgba(248,81,73,0.12)" stroke="#f85149" stroke-width="1.5"/>
+            <text x="150" y="225" fill="#f85149" font-size="12" font-weight="bold" text-anchor="middle">safe_drop (복구)</text>
+            <text x="150" y="244" fill="#9aa5b1" font-size="11" text-anchor="middle">(380, +180, Z=38)</text>
+
+            <!-- 우측 (-Y: tidy_tray 4슬롯) -->
+            <rect x="530" y="132" width="150" height="128" rx="8" fill="rgba(57,197,207,0.10)" stroke="#39c5cf" stroke-width="1.5"/>
+            <text x="605" y="153" fill="#39c5cf" font-size="12" font-weight="bold" text-anchor="middle">tidy_tray (4슬롯, Z=85)</text>
+            <rect x="545" y="164" width="52" height="36" rx="5" fill="#0b0f14" stroke="#39c5cf"/>
+            <text x="571" y="186" fill="#e6edf3" font-size="10.5" text-anchor="middle">#1 (460,-220)</text>
+            <rect x="612" y="164" width="52" height="36" rx="5" fill="#0b0f14" stroke="#39c5cf"/>
+            <text x="638" y="186" fill="#e6edf3" font-size="10.5" text-anchor="middle">#3 (460,-120)</text>
+            <rect x="545" y="210" width="52" height="36" rx="5" fill="#0b0f14" stroke="#39c5cf"/>
+            <text x="571" y="232" fill="#e6edf3" font-size="10.5" text-anchor="middle">#0 (360,-220)</text>
+            <rect x="612" y="210" width="52" height="36" rx="5" fill="#0b0f14" stroke="#39c5cf"/>
+            <text x="638" y="232" fill="#e6edf3" font-size="10.5" text-anchor="middle">#2 (360,-120)</text>
+
+            <!-- 로봇 베이스 -->
+            <circle cx="380" cy="362" r="26" fill="#1c222b" stroke="#58a6ff" stroke-width="2.5"/>
+            <text x="380" y="366" fill="#e6edf3" font-size="11.5" font-weight="bold" text-anchor="middle">M0609 (0,0)</text>
+            <!-- 좌표축 표시 -->
+            <line x1="380" y1="334" x2="380" y2="296" stroke="#f85149" stroke-width="2.5"/>
+            <text x="394" y="308" fill="#f85149" font-size="11" font-weight="bold">+X</text>
+            <line x1="352" y1="362" x2="312" y2="362" stroke="#3fb950" stroke-width="2.5"/>
+            <text x="295" y="366" fill="#3fb950" font-size="11" font-weight="bold">+Y</text>
+          </svg>
+        </div>
+      </div>
+
+      <div class="grid-2">
+        <div class="card">
+          <h3>3.2 시연 대상물 선정 기준</h3>
+          <table>
+            <thead><tr><th>구분</th><th>대상 조건 및 예시</th></tr></thead>
+            <tbody>
+              <tr>
+                <td><span class="badge b-ok">권장</span></td>
+                <td>무광 불투명 재질, 폭 <strong>25~80 mm</strong>, 높이 <strong>30~120 mm</strong>, 질량 <strong>50~500 g</strong><br>(머그컵, 주황 약통, 과일 모형, 소형 종이 상자)</td>
+              </tr>
+              <tr>
+                <td><span class="badge b-red">배제</span></td>
+                <td>투명 생수병·유리컵(IR 투과), 검은 유광 금속(깊이 결측), 높이 &gt;140 mm(D435i 28 cm 근접 사각지대 진입), 높이 &lt;15 mm 박형 카드</td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+
+        <div class="card">
+          <h3>3.3 멀티 앵글 촬영 &amp; 화면 녹화 체크리스트</h3>
+          <ul class="checklist">
+            <li><input type="checkbox" /><span>외장 카메라: 대각선 45° 전방 삼각대 고정 (로봇 전신 + 작업대 + 사용자 동시 포착)</span></li>
+            <li><input type="checkbox" /><span>PC 화면 녹화(OBS): HMI/시선 화면 + <code>/cobot2/grasp_overlay</code> + 상태 로그 배치</span></li>
+            <li><input type="checkbox" /><span>직사광선 차단(실내 확산광 유지) 및 음성 시연 시 주변 소음 통제</span></li>
+            <li><input type="checkbox" /><span>Take 시작 시 그리퍼 개폐 1회로 외장 영상 ↔ 화면 녹화 편집 싱크 기준점 생성</span></li>
+          </ul>
+        </div>
+      </div>
+    </section>
+
+    <!-- 4. 비상 복구 및 트러블슈팅 -->
+    <section id="sec-recovery">
+      <h2 class="sec">4. 현장 비상 복구 명령 및 트러블슈팅</h2>
+      <div class="card">
+        <h3>4.1 원클릭 비상 정지 · 복구 서비스 (제어 PC 아무 터미널)</h3>
+        <div class="cmd-box"><button class="copy-btn" onclick="copyCmd(this)">복사</button># 1) 즉시 정지 (물체 파지 중이면 Fail-Hold 유지)
+ros2 service call /cobot2/emergency_stop std_srvs/srv/Trigger "{}"
+
+# 2) Fail-Hold 정지 후 safe_drop(380, 180)에 안전 하강 배치 및 개방
+ros2 service call /cobot2/recover_place_down std_srvs/srv/Trigger "{}"
+
+# 3) 물체를 손으로 잡은 상태에서 그리퍼만 즉시 개방
+ros2 service call /cobot2/recover_release std_srvs/srv/Trigger "{}"
+
+# 4) 무접촉 정지 상태에서 손목 F/T 센서 영점 보정
+ros2 service call /cobot2/tare_ft std_srvs/srv/Trigger "{}"
+
+# 5) TIDY 재촬영 전 슬롯(#0~#3) 점유 초기화
+ros2 service call /cobot2/reset_tidy_slots std_srvs/srv/Trigger "{}"</div>
+      </div>
+
+      <div class="card">
+        <h3>4.2 증상별 즉시 조치표</h3>
+        <table>
+          <thead><tr><th>현장 증상</th><th>원인</th><th>즉시 조치</th></tr></thead>
+          <tbody>
+            <tr>
+              <td>HMI 영상 멈춤 / <code>0 Hz</code></td>
+              <td>터미널 간 RMW/도메인 불일치 또는 무압축 구독</td>
+              <td>전 터미널 <code>RMW_IMPLEMENTATION=rmw_cyclonedds_cpp</code> 확인 후 <code>cobot2_hmi --compressed</code>로 재기동</td>
+            </tr>
+            <tr>
+              <td><code>DRCF 3014</code> / RG2 타임아웃</td>
+              <td>공유 스위치에 멀티캐스트 DDS 패킷 유입</td>
+              <td><code>unicast 4</code>(<code>AllowMulticast=false</code>) 또는 단일 PC <code>local 4</code> 전환, <code>&lt;Peers&gt;</code> 내 로봇 IP 유무 점검</td>
+            </tr>
+            <tr>
+              <td>허공 이동 중 <code>FORCE_EXCEEDED</code></td>
+              <td>케이블 장력 또는 F/T 바이어스 드리프트</td>
+              <td>정지 상태에서 <code>/cobot2/tare_ft</code> 호출 후 재시도</td>
+            </tr>
+            <tr>
+              <td>파지 Z 높이가 바닥과 어긋남</td>
+              <td>작업대 실측 높이와 <code>floor_z</code> 편차</td>
+              <td><code>ros2 run cobot2_control real_hw_assistant --compressed</code>로 깊이·접촉 바닥 높이 재보정</td>
+            </tr>
+          </tbody>
+        </table>
+      </div>
+    </section>
+
+    <!-- 부록 -->
+    <section id="sec-gazebo">
+      <h2 class="sec">부록. 실기 투입 전 오프라인 Gazebo 리허설 (단일 PC 격리)</h2>
+      <div class="card">
+        <div class="cmd-box"><button class="copy-btn" onclick="copyCmd(this)">복사</button># 터미널 1: Gazebo + 16UC1 압축 카메라 + Seg GT + 4-DoF 파지 추정기 + 태스크 실행기
+source scripts/ros_env.sh local 99
+ros2 launch cobot2_sim cobot2_gazebo.launch.py scene:=assistive enable_seg_gt:=true perception_mode:=remote_seg
+
+# 터미널 2: 압축 토픽 기반 HMI 콘솔
+source scripts/ros_env.sh local 99
+ros2 run cobot2_hmi cobot2_hmi --compressed</div>
+      </div>
+    </section>
+  </main>
+</div>
+
+<script>
+  function copyCmd(btn) {
+    const box = btn.parentElement;
+    const text = box.innerText.replace(/^복사\n?|^복사됨!\n?/, "").trim();
+    navigator.clipboard.writeText(text).then(() => {
+      const prev = btn.textContent;
+      btn.textContent = "복사됨!";
+      setTimeout(() => { btn.textContent = prev; }, 1200);
+    });
+  }
+
+  const STORAGE_KEY = "cobot2_track_a_runbook_checks_v1";
+  function updateProgress() {
+    const boxes = Array.from(document.querySelectorAll('ul.checklist input[type="checkbox"]'));
+    const done = boxes.filter(b => b.checked).length;
+    document.getElementById("chk-count").textContent = `${done} / ${boxes.length}`;
+    const pct = boxes.length ? Math.round((done / boxes.length) * 100) : 0;
+    document.getElementById("chk-fill").style.width = `${pct}%`;
+    boxes.forEach((b, idx) => {
+      b.closest("li").classList.toggle("done", b.checked);
+    });
+    try {
+      localStorage.setItem(STORAGE_KEY, JSON.stringify(boxes.map(b => b.checked)));
+    } catch (_) {}
+  }
+
+  function resetChecks() {
+    document.querySelectorAll('ul.checklist input[type="checkbox"]').forEach(b => { b.checked = false; });
+    updateProgress();
+  }
+
+  document.querySelectorAll("ul.checklist li").forEach(li => {
+    li.addEventListener("click", (e) => {
+      const cb = li.querySelector('input[type="checkbox"]');
+      if (e.target !== cb) cb.checked = !cb.checked;
+      updateProgress();
+    });
+  });
+
+  try {
+    const saved = JSON.parse(localStorage.getItem(STORAGE_KEY) || "[]");
+    const boxes = Array.from(document.querySelectorAll('ul.checklist input[type="checkbox"]'));
+    saved.forEach((val, idx) => { if (boxes[idx]) boxes[idx].checked = !!val; });
+  } catch (_) {}
+  updateProgress();
+</script>
+</body>
+</html>

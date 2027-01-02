@@ -1,0 +1,14 @@
+<?xml version="1.0"?>
+<sdf version="1.9">
+<model name="apple">
+    <link name="link">
+      <inertial><mass>0.16</mass><inertia><ixx>9e-05</ixx><iyy>9e-05</iyy><izz>9e-05</izz></inertia></inertial>
+      <collision name="col"><geometry><sphere><radius>0.036</radius></sphere></geometry><surface><friction><ode><mu>1.40</mu><mu2>1.40</mu2></ode></friction></surface></collision>
+      <visual name="vis"><geometry><sphere><radius>0.036</radius></sphere></geometry><material><ambient>0.66 0.14 0.14 1.00</ambient><diffuse>0.78 0.16 0.16 1.00</diffuse></material></visual>
+      <visual name="stem"><pose>0 0 0.038 0 0 0</pose><geometry><cylinder><radius>0.003</radius><length>0.016</length></cylinder></geometry><material><ambient>0.30 0.19 0.10 1.00</ambient><diffuse>0.35 0.22 0.12 1.00</diffuse></material></visual>
+    </link>
+    <plugin filename="gz-sim-label-system" name="gz::sim::systems::Label">
+      <label>10</label>
+    </plugin>
+  </model>
+</sdf>

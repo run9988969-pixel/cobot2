@@ -353,6 +353,7 @@ class TaskExecutorNode(Node):
             zone_config=self.zone_config,
             event_callback=self._on_exec_event,
             grasp_refiner=self._call_refine_grasp_service,
+            log_callback=self.get_logger().info,
         )
 
         self.create_subscription(

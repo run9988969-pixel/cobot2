@@ -145,6 +145,7 @@ class TaskExecutor:
         event_callback: Optional[Callable[[ExecutionEvent], None]] = None,
         hand_eye_matrix: Optional[np.ndarray] = None,
         grasp_refiner: Optional[Callable[[GraspTarget, Constraints], RefineResult]] = None,
+        log_callback: Optional[Callable[[str], None]] = None,
     ):
         self.arm = arm
         self.gripper = gripper
@@ -155,6 +156,7 @@ class TaskExecutor:
             registry = build_default_registry()
         self.registry = registry
         self.event_callback = event_callback
+        self.log_callback = log_callback
         self._hand_eye_matrix = hand_eye_matrix
         self._grasp_refiner = grasp_refiner
         self.tidy_slots = TidySlotManager(self.zone_config.tidy_slots)
@@ -208,6 +210,65 @@ class TaskExecutor:
             self.event_callback(ev)
         if ctx.recorder is not None:
             ctx.recorder.record_task_event(ev.to_dict())
+
+    def _log_arm_step_end(
+        self,
+        step: ArmStep,
+        *,
+        ref: int,
+        start_pose: Optional[Sequence[float]],
+        goal_pose: Optional[Sequence[float]],
+        final_pose: Optional[Sequence[float]],
+        start_joints: Optional[Sequence[float]],
+        goal_joints: Optional[Sequence[float]],
+        final_joints: Optional[Sequence[float]],
+        duration_s: float,
+        terminated_by: str,
+    ) -> None:
+        """정상 종료된 `ArmStep`의 시작/목표/종료 좌표를 한 줄로 기록한다 (동작 불변)."""
+        if self.log_callback is None:
+            return
+        try:
+            def _fmt(vals: Optional[Sequence[float]]) -> str:
+                if vals is None:
+                    return "None"
+                return "[" + ", ".join(f"{float(v):.1f}" for v in vals) + "]"
+
+            if isinstance(step.generator, TargetPose):
+                err_mm = float("nan")
+                err_deg = float("nan")
+                if final_pose is not None and goal_pose is not None:
+                    err_mm, err_deg = pose_gap(final_pose, goal_pose)
+                line = (
+                    f"[ARM_STEP_END] label={step.label} by={terminated_by} ref={ref} "
+                    f"dur={duration_s:.2f}s start={_fmt(start_pose)} "
+                    f"cur={_fmt(final_pose)} goal={_fmt(goal_pose)} "
+                    f"err_mm={err_mm:.1f} err_deg={err_deg:.1f}"
+                )
+            elif isinstance(step.generator, TargetJoints):
+                err_deg = float("nan")
+                if final_joints is not None and goal_joints is not None:
+                    err_deg = joint_gap(final_joints, goal_joints)
+                pose_after = final_pose
+                if pose_after is None:
+                    try:
+                        pose_after = self.arm.get_pose(ref=0)
+                    except Exception:
+                        pose_after = None
+                line = (
+                    f"[ARM_STEP_END] label={step.label} by={terminated_by} "
+                    f"dur={duration_s:.2f}s start_j={_fmt(start_joints)} "
+                    f"cur_j={_fmt(final_joints)} goal_j={_fmt(goal_joints)} "
+                    f"err_deg={err_deg:.1f} cur_pose={_fmt(pose_after)}"
+                )
+            else:
+                line = (
+                    f"[ARM_STEP_END] label={step.label} by={terminated_by} "
+                    f"dur={duration_s:.2f}s cur={_fmt(final_pose)}"
+                )
+            self.log_callback(line)
+        except Exception:
+            pass
 
     def _safe_release_width_mm(self, margin_mm: float = 30.0) -> float:
         """현재 실측 파지 폭 기준으로 안전 해제 개방 폭을 산출합니다 (측정 불가 시 MAX_WIDTH_MM)."""
@@ -311,10 +372,23 @@ class TaskExecutor:
             assert start_pose is not None
             d_start, a_start = pose_gap(start_pose, goal_pose)
             if d_start < 1.0 and a_start < 1.0 and isinstance(step.termination, ReachPose):
+                terminated_by = f"AlreadyAtGoal(d={d_start:.2f}mm, r={a_start:.2f}deg)"
+                self._log_arm_step_end(
+                    step,
+                    ref=ref,
+                    start_pose=start_pose,
+                    goal_pose=goal_pose,
+                    final_pose=start_pose,
+                    start_joints=None,
+                    goal_joints=None,
+                    final_joints=None,
+                    duration_s=0.0,
+                    terminated_by=terminated_by,
+                )
                 return StepOutcome(
                     step_type="ArmStep",
                     label=step.label,
-                    terminated_by=f"AlreadyAtGoal(d={d_start:.2f}mm, r={a_start:.2f}deg)",
+                    terminated_by=terminated_by,
                     duration_s=0.0,
                     final_pose=list(start_pose),
                     max_force_delta_n=0.0,
@@ -470,11 +544,24 @@ class TaskExecutor:
                         setattr(exc, "stop_flag_names", list(decision.flag_names))
                         raise exc
 
+                    duration_s = now - begin
+                    self._log_arm_step_end(
+                        step,
+                        ref=ref,
+                        start_pose=start_pose,
+                        goal_pose=goal_pose,
+                        final_pose=here_pose,
+                        start_joints=start_joints,
+                        goal_joints=goal_joints,
+                        final_joints=here_joints,
+                        duration_s=duration_s,
+                        terminated_by=decision.terminated_by,
+                    )
                     return StepOutcome(
                         step_type="ArmStep",
                         label=step.label,
                         terminated_by=decision.terminated_by,
-                        duration_s=now - begin,
+                        duration_s=duration_s,
                         final_pose=here_pose,
                         final_joints=here_joints,
                         max_force_delta_n=max_delta_seen,

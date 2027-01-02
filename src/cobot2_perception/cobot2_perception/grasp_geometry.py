@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import math
+import struct
 import time
 from typing import Any, Dict, List, Optional, Tuple
 
@@ -88,6 +89,44 @@ def depth_image_to_meters(depth_img: np.ndarray) -> np.ndarray:
     out = arr.astype(np.float64)
     out[~np.isfinite(out) | (out <= 0.0)] = np.nan
     return out
+
+
+def decode_compressed_depth_to_meters(raw_bytes: bytes, fmt: str = "") -> Optional[np.ndarray]:
+    """ROS 2 `compressedDepth` (`16UC1` 및 `32FC1` 역양자화) 바이트를 float64 미터 배열로 디코딩한다.
+
+    `compressed_depth_image_transport` 표준 헤더(12 B: `<iff`, `compressionFormat, depthQuantA, depthQuantB`):
+      - `16UC1; compressedDepth`: 16-bit PNG 값(mm)에 대해 `z = q * 0.001`
+      - `32FC1; compressedDepth`: 16-bit PNG 값 `q > 0`에 대해 `z = depthQuantA / (q - depthQuantB)`
+    """
+    if not raw_bytes or len(raw_bytes) <= 12:
+        return None
+    import cv2
+
+    buf = np.frombuffer(raw_bytes, dtype=np.uint8)
+    fmt_l = str(fmt or "").lower()
+    is_comp_depth = "compresseddepth" in fmt_l
+    is_32fc1 = "32fc1" in fmt_l
+
+    payload = buf[12:] if is_comp_depth else buf
+    raw = cv2.imdecode(payload, cv2.IMREAD_UNCHANGED)
+    used_header = is_comp_depth
+    if raw is None and not is_comp_depth and buf.size > 12:
+        raw = cv2.imdecode(buf[12:], cv2.IMREAD_UNCHANGED)
+        used_header = raw is not None
+    if raw is None:
+        return None
+
+    if is_32fc1 and used_header and raw.dtype == np.uint16 and len(raw_bytes) >= 12:
+        _, quant_a, quant_b = struct.unpack("<iff", raw_bytes[:12])
+        if math.isfinite(quant_a) and math.isfinite(quant_b) and quant_a > 1e-6:
+            q = raw.astype(np.float64)
+            out = np.full(raw.shape, np.nan, dtype=np.float64)
+            valid = (raw > 0) & ((q - quant_b) > 1e-9)
+            out[valid] = float(quant_a) / (q[valid] - float(quant_b))
+            out[~np.isfinite(out) | (out <= 0.0)] = np.nan
+            return out
+
+    return depth_image_to_meters(raw)
 
 
 def pointcloud2_xyz_to_numpy(msg) -> np.ndarray:

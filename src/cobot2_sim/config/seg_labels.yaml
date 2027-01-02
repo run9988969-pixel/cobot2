@@ -1,0 +1,18 @@
+# Gazebo Harmonic 네이티브 segmentation 센서 시맨틱 라벨 단일 정의
+# - 각 models/<name>/model.sdf의 gz-sim-label-system <label> 값과 1:1 일치해야 합니다.
+# - 미표기 모델(바닥·작업대·벽면)은 0(배경)으로 처리됩니다.
+labels:
+  10: apple
+  11: banana
+  12: orange
+  13: pineapple
+  14: watermelon_slice
+  20: smartphone
+  21: whiteboard_marker
+  22: tape_dispenser
+  30: hammer
+  31: screwdriver
+  32: wrench
+  40: elevator_panel
+  41: wall_hook
+  50: storage_box
