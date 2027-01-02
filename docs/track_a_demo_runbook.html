@@ -29,8 +29,10 @@
       color: var(--text);
       line-height: 1.65;
       font-size: 15px;
+      word-break: keep-all;
+      overflow-wrap: break-word;
     }
-    .layout { display: grid; grid-template-columns: 285px 1fr; min-height: 100vh; }
+    .layout { display: grid; grid-template-columns: 270px minmax(0, 1fr); min-height: 100vh; }
     nav.sidebar {
       position: sticky; top: 0; height: 100vh; overflow-y: auto;
       background: var(--surface); border-right: 1px solid var(--border); padding: 20px 16px;
@@ -63,7 +65,7 @@
       display: inline-block; font-size: 11px; padding: 1px 6px; border-radius: 10px;
       background: rgba(88,166,255,0.16); color: var(--accent); margin-right: 6px; font-weight: 700;
     }
-    main { padding: 32px 42px 90px; max-width: 1200px; }
+    main { padding: 32px 44px 90px; max-width: 1380px; width: 100%; min-width: 0; }
     header.hero {
       background: linear-gradient(135deg, #161b22 0%, #12283d 100%);
       border: 1px solid var(--border); border-radius: 14px; padding: 24px 28px; margin-bottom: 26px;
@@ -84,8 +86,9 @@
     .card {
       background: var(--surface); border: 1px solid var(--border);
       border-radius: 12px; padding: 18px 20px; margin-bottom: 14px;
+      min-width: 0;
     }
-    .grid-2 { display: grid; grid-template-columns: 1fr 1fr; gap: 14px; }
+    .grid-2 { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 16px; align-items: start; }
     @media (max-width: 980px) {
       .layout { grid-template-columns: 1fr; }
       nav.sidebar { position: static; height: auto; }
@@ -94,9 +97,9 @@
     }
     .cmd-box {
       position: relative; background: var(--code-bg); border: 1px solid var(--border);
-      border-radius: 8px; padding: 12px 14px; margin: 8px 0; overflow-x: auto;
-      font-family: "JetBrains Mono", "Fira Code", Consolas, monospace; font-size: 12.5px; color: #d2e0ef;
-      white-space: pre;
+      border-radius: 8px; padding: 12px 48px 12px 14px; margin: 8px 0; overflow-x: auto; max-width: 100%;
+      font-family: "JetBrains Mono", "Fira Code", Consolas, monospace; font-size: 12.2px; color: #d2e0ef;
+      white-space: pre; word-break: normal; overflow-wrap: normal;
     }
     .cmd-label { font-size: 11.5px; color: var(--accent); font-weight: 700; margin-bottom: 4px; display: block; }
     .copy-btn {
@@ -139,10 +142,10 @@
     }
     ul.checklist li:hover { border-color: var(--border); }
     ul.checklist li.done { opacity: 0.58; text-decoration: line-through; }
-    ul.checklist input[type="checkbox"] { margin-top: 4px; accent-color: var(--green); width: 16px; height: 16px; cursor: pointer; }
+    ul.checklist input[type="checkbox"] { flex-shrink: 0; margin-top: 4px; accent-color: var(--green); width: 16px; height: 16px; cursor: pointer; }
     .scene-card {
       background: var(--surface); border: 1px solid var(--border); border-radius: 12px;
-      padding: 16px 18px;
+      padding: 16px 18px; min-width: 0;
     }
     .scene-num {
       display: inline-block; font-size: 12px; font-weight: 800; padding: 2px 9px;
@@ -263,7 +266,9 @@ python3 scripts/serve_runbook.py --port 8080</div>
           <span class="cmd-label">2-PC 연동 시 양쪽 PC 최초 1회 설정 (로봇 192.168.1.100 · 그리퍼 192.168.1.1은 &lt;Peers&gt;에 절대 추가 금지)</span>
           <div class="cmd-box"><button class="copy-btn" onclick="copyCmd(this)">복사</button>sudo apt install -y ros-jazzy-rmw-cyclonedds-cpp
 sudo sysctl -w net.core.rmem_max=67108864 net.core.wmem_max=67108864
-mkdir -p ~/.config/cyclonedds && cp -n config/cyclonedds/cyclonedds_unicast.xml ~/.config/cyclonedds/cyclonedds_unicast.xml</div>
+mkdir -p ~/.config/cyclonedds
+cp -n config/cyclonedds/cyclonedds_unicast.xml \
+  ~/.config/cyclonedds/cyclonedds_unicast.xml</div>
         </div>
       </div>
     </section>
