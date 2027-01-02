@@ -1,9 +1,12 @@
 # cobot2 실기 환경(M0609 + RG2 + D435i) 전용 작업 공간 · 구역 파라미터
-# Gazebo 기본 zones.yaml(floor_z_mm=99.0)과 분리하여 실기 실측값을 유지합니다.
-# 실측 기준 (2026-12-27):
-#   - 실제 TCP(GripperDA_v2, ~210.5mm) 작업대 바닥 접촉 Z ≈ 29.5 mm (28.6 mm @ 63.2 N)
-#   - D435i 비접촉 깊이 평면 Z = 3.6 mm (RMS 1.2 mm, 기울기 0.41°) -> grasp_estimator floor_z_m:=0.0036
-#   - M0609 6축 관절 토크 F/T 히스테리시스 ≈ 2~3 N -> pull_threshold_n=5.5 N, touch_force_n=8.0 N
+# Gazebo 기본 zones.yaml(floor_z_mm=99.0)과 분리하여 실기 설정을 보관합니다.
+#
+# [현장 실측 필수 주의]
+#   - 아래 `zones:`(user_handover, place_default, safe_drop, tidy_tray)의 XY 좌표는
+#     실제 시연 환경(정면 +X 폼보드 가벽 ~895mm, 우측 -Y 웹캠[615,-309,463]·GPU 노트북·사용자,
+#     좌측 +Y 반투명 수납함·투명 서랍장 Y>=330mm)에 맞춰 아직 실측되지 않은 임시 초기값입니다.
+#   - 정적 구역 기반 태스크(HANDOVER, 구역 지정 PLACE_AT, TIDY, recover_place_down)를 실행하기 전,
+#     반드시 `docs/track_a_demo_runbook.html` Step 3-B 절차에 따라 현장에서 TCP 좌표를 읽어 갱신하세요.
 
 workspace:
   floor_z_mm: 29.5              # 실기 TCP 기준 작업대 바닥 높이 (mm)
