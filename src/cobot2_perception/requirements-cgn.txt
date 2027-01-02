@@ -1,0 +1,11 @@
+# Optional GPU-only dependencies for grasp_algorithm=contact_graspnet.
+# CPU-only laptops running gpg_6dof / local_antipodal do NOT need these packages.
+# Install inside your GPU PC environment where CUDA is configured.
+
+torch>=2.1
+torchvision>=0.16
+# contact_graspnet_pytorch (install from source on the GPU PC):
+#   pip install --no-build-isolation git+https://github.com/elchun/contact_graspnet_pytorch.git
+# Or install locally from your cloned repo:
+#   pip install -e /path/to/contact_graspnet_pytorch
+# Required checkpoint: model_weights/contact_graspnet/... (do NOT commit *.pt/*.ckpt to git)

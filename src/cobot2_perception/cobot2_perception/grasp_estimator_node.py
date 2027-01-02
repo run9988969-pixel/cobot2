@@ -34,6 +34,12 @@ from typing import Any
 
 from .grasp_6dof_gpg import Gpg6DSelection
 from .grasp_6dof_selector import Grasp6DConfig, Grasp6DSelection
+from .grasp_cgn_backend import (
+    CgnConfig,
+    CgnSelection,
+    ContactGraspNetBackend,
+    estimate_grasp_cgn,
+)
 from .grasp_geometry import (
     backproject_pixel_to_base,
     compute_drag_grasp_base,
@@ -130,6 +136,15 @@ class GraspEstimatorNode(Node):
         self.declare_parameter("robot_tcp_z_m", 0.222)        # Gazebo GripperDA_v2 (실기는 0.208로 오버라이드)
         self.declare_parameter("robot_pre_grasp_offset_m", 0.120)
         self.declare_parameter("robot_min_reach_margin_m", 0.050)
+        # Contact-GraspNet 선택적 지연 로드 백엔드 (grasp_algorithm=contact_graspnet 일 때만 로드)
+        self.declare_parameter("cgn_checkpoint_dir", "")
+        self.declare_parameter("cgn_filter_mode", "filtered")  # raw | filtered
+        self.declare_parameter("cgn_max_width_m", 0.095)
+        self.declare_parameter("cgn_panda_grasp_depth_m", 0.1034)
+        self.declare_parameter("cgn_local_regions", True)
+        self.declare_parameter("cgn_forward_passes", 1)
+        self.declare_parameter("cgn_device", "cuda")
+        self.declare_parameter("cgn_mock_mode", False)
         self.declare_parameter("publish_self_filter_debug", True)
         self.declare_parameter("rgb_topic", "/camera/color/image_raw")
         self.declare_parameter("depth_topic", "/camera/aligned_depth_to_color/image_raw")
@@ -165,6 +180,16 @@ class GraspEstimatorNode(Node):
         self.robot_tcp_z_m = float(self.get_parameter("robot_tcp_z_m").value)
         self.robot_pre_grasp_offset_m = float(self.get_parameter("robot_pre_grasp_offset_m").value)
         self.robot_min_reach_margin_m = float(self.get_parameter("robot_min_reach_margin_m").value)
+        self.cgn_checkpoint_dir = str(self.get_parameter("cgn_checkpoint_dir").value).strip()
+        self.cgn_filter_mode = str(self.get_parameter("cgn_filter_mode").value).strip().lower()
+        self.cgn_max_width_m = float(self.get_parameter("cgn_max_width_m").value)
+        self.cgn_panda_grasp_depth_m = float(self.get_parameter("cgn_panda_grasp_depth_m").value)
+        self.cgn_local_regions = bool(self.get_parameter("cgn_local_regions").value)
+        self.cgn_forward_passes = max(1, int(self.get_parameter("cgn_forward_passes").value))
+        self.cgn_device = str(self.get_parameter("cgn_device").value).strip() or "cuda"
+        self.cgn_mock_mode = bool(self.get_parameter("cgn_mock_mode").value)
+        self._cgn_backend: Optional[ContactGraspNetBackend] = None
+        self._cgn_backend_cfg: Optional[CgnConfig] = None
         self.publish_sf_debug = bool(self.get_parameter("publish_self_filter_debug").value)
         self.use_compressed = bool(self.get_parameter("use_compressed").value)
         self.add_on_set_parameters_callback(self._on_params)
@@ -334,6 +359,7 @@ class GraspEstimatorNode(Node):
                     "local_antipodal_6dof_world",
                     "local_antipodal_6dof_hybrid",
                     "gpg_6dof",
+                    "contact_graspnet",
                     "pca_2d",
                 )
                 if val not in allowed:
@@ -370,9 +396,45 @@ class GraspEstimatorNode(Node):
                 self.robot_pre_grasp_offset_m = max(0.0, float(p.value))
             elif p.name == "robot_min_reach_margin_m":
                 self.robot_min_reach_margin_m = float(p.value)
+            elif p.name == "cgn_checkpoint_dir":
+                self.cgn_checkpoint_dir = str(p.value).strip()
+            elif p.name == "cgn_filter_mode":
+                val = str(p.value).strip().lower()
+                if val not in ("raw", "filtered"):
+                    return SetParametersResult(successful=False, reason="cgn_filter_mode must be raw or filtered")
+                self.cgn_filter_mode = val
+            elif p.name == "cgn_max_width_m":
+                self.cgn_max_width_m = max(0.02, min(0.11, float(p.value)))
+            elif p.name == "cgn_panda_grasp_depth_m":
+                self.cgn_panda_grasp_depth_m = max(0.0, min(0.25, float(p.value)))
+            elif p.name == "cgn_local_regions":
+                self.cgn_local_regions = bool(p.value)
+            elif p.name == "cgn_forward_passes":
+                self.cgn_forward_passes = max(1, int(p.value))
+            elif p.name == "cgn_device":
+                self.cgn_device = str(p.value).strip() or "cuda"
+            elif p.name == "cgn_mock_mode":
+                self.cgn_mock_mode = bool(p.value)
             elif p.name == "publish_self_filter_debug":
                 self.publish_sf_debug = bool(p.value)
         return SetParametersResult(successful=True)
+
+    def _get_cgn_backend(self) -> ContactGraspNetBackend:
+        """현재 Dynamic Parameter에 동기화된 지연 로드 Contact-GraspNet 백엔드를 반환한다."""
+        cfg = CgnConfig(
+            checkpoint_dir=self.cgn_checkpoint_dir,
+            filter_mode=self.cgn_filter_mode,
+            max_width_m=self.cgn_max_width_m,
+            panda_grasp_depth_m=self.cgn_panda_grasp_depth_m,
+            local_regions=self.cgn_local_regions,
+            forward_passes=self.cgn_forward_passes,
+            device=self.cgn_device,
+            mock_mode=self.cgn_mock_mode,
+        )
+        if self._cgn_backend is None or self._cgn_backend_cfg != cfg:
+            self._cgn_backend = ContactGraspNetBackend(cfg)
+            self._cgn_backend_cfg = cfg
+        return self._cgn_backend
 
     def _build_wrist_reach_checker(self):
         """`gpg_6dof`용 손목 중심 최대 리치 필터 콜백을 반환한다(비활성화 시 None)."""
@@ -1238,7 +1300,7 @@ class GraspEstimatorNode(Node):
         alg_now = (self.grasp_algorithm or "").strip().lower()
         dm_vis: Optional[np.ndarray] = None
         intr_vis: Optional[Tuple[float, float, float, float]] = None
-        if alg_now == "gpg_6dof" or self.save_click_snapshot:
+        if alg_now in ("gpg_6dof", "contact_graspnet") or self.save_click_snapshot:
             try:
                 enc_d = str(depth_msg.encoding or "").lower()
                 if enc_d == "16uc1" and depth_msg.data:
@@ -1252,28 +1314,77 @@ class GraspEstimatorNode(Node):
         depth_vis = (dm_vis, intr_vis, T_base_cam) if (alg_now == "gpg_6dof" and dm_vis is not None and intr_vis is not None) else None
         sel6d_holder: List[Grasp6DSelection] = []
         gpg_holder: List[Gpg6DSelection] = []
+        cgn_sel: Optional[CgnSelection] = None
         t_gpg0 = time.perf_counter()
-        est = estimate_grasp_from_cloud_base(
-            pts_base,
-            floor_z_m=self.floor_z_m,
-            label=est_label,
-            source=f"segment_action:{self.segment_action_name}",
-            score=score_pct,
-            all_roi_base=all_roi_base,
-            override_width_m=override_width_m,
-            override_grasp_z_m=override_grasp_z_m,
-            override_quat_xyzw=override_quat_xyzw,
-            grasp_algorithm=self.grasp_algorithm,
-            pin_click_center=bool(pin_click_center),
-            camera_pos_base=cam_pos_base,
-            depth_visibility=depth_vis,
-            config_6d=self._build_cfg_6d(),
-            selection_6d_out=sel6d_holder,
-            gpg_selection_out=gpg_holder,
-            ik_checker=self._build_wrist_reach_checker(),
-        )
+        if alg_now == "contact_graspnet" and override_quat_xyzw is None:
+            mask_2d: Optional[np.ndarray] = None
+            try:
+                if res.mask is not None and res.mask.data and res.mask.height > 0 and res.mask.width > 0:
+                    mask_2d = np.frombuffer(res.mask.data, dtype=np.uint8).reshape(res.mask.height, res.mask.width)
+            except Exception:
+                mask_2d = None
+            if dm_vis is None or intr_vis is None or mask_2d is None:
+                est = GraspEstimate(
+                    grasp_ok=False,
+                    reason="Contact-GraspNet 추론에 필요한 depth/camera_info/mask 스냅샷이 부족합니다.",
+                    name=est_label,
+                    source=f"segment_action:{self.segment_action_name}",
+                    frame_id="base_link",
+                    stamp_s=time.time(),
+                )
+            else:
+                est, cgn_sel = estimate_grasp_cgn(
+                    backend=self._get_cgn_backend(),
+                    depth_m=dm_vis,
+                    intrinsics=intr_vis,
+                    target_mask=mask_2d,
+                    T_base_cam=T_base_cam,
+                    target_pts_base=pts_base,
+                    scene_pts_base=all_roi_base,
+                    self_filter=self.urdf_self_filter,
+                    ik_checker=self._build_wrist_reach_checker(),
+                    label=est_label,
+                    source=f"segment_action:{self.segment_action_name}",
+                    floor_z_m=self.floor_z_m,
+                )
+        else:
+            est = estimate_grasp_from_cloud_base(
+                pts_base,
+                floor_z_m=self.floor_z_m,
+                label=est_label,
+                source=f"segment_action:{self.segment_action_name}",
+                score=score_pct,
+                all_roi_base=all_roi_base,
+                override_width_m=override_width_m,
+                override_grasp_z_m=override_grasp_z_m,
+                override_quat_xyzw=override_quat_xyzw,
+                grasp_algorithm=self.grasp_algorithm,
+                pin_click_center=bool(pin_click_center),
+                camera_pos_base=cam_pos_base,
+                depth_visibility=depth_vis,
+                config_6d=self._build_cfg_6d(),
+                selection_6d_out=sel6d_holder,
+                gpg_selection_out=gpg_holder,
+                ik_checker=self._build_wrist_reach_checker(),
+            )
         t_gpg_ms = (time.perf_counter() - t_gpg0) * 1000.0
-        if sel6d_holder:
+        if cgn_sel is not None:
+            if cgn_sel.best is not None:
+                bc = cgn_sel.best
+                self.get_logger().info(
+                    f"[cgn:remote_seg] model={cgn_sel.model_name} mode={cgn_sel.filter_mode} "
+                    f"label={est_label} pass={cgn_sel.passed_count}/{cgn_sel.total_predicted} "
+                    f"infer={cgn_sel.inference_ms:.0f}ms total={t_gpg_ms:.0f}ms "
+                    f"W={bc.width_m*1000:.1f}mm score={bc.model_score:.3f} "
+                    f"z_appr={[round(v,2) for v in bc.approach_axis]} rej={cgn_sel.rejected_reasons}"
+                )
+            else:
+                self.get_logger().warning(
+                    f"[cgn:remote_seg] REFUSED model={cgn_sel.model_name} mode={cgn_sel.filter_mode} "
+                    f"label={est_label} pass=0/{cgn_sel.total_predicted} t={t_gpg_ms:.0f}ms "
+                    f"{cgn_sel.error_reason} rej={cgn_sel.rejected_reasons}"
+                )
+        elif sel6d_holder:
             s6 = sel6d_holder[0]
             self.get_logger().info(
                 f"[6-DoF {s6.sampling_mode}] passed={s6.passed_count}/{s6.total_evaluated} "
