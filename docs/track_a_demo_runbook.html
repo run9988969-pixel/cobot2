@@ -212,11 +212,17 @@
       <h2 class="sec">0-A. GPU 노트북 · 개인 PC 동시 열람용 웹서버 &amp; 실시간 공유 메모</h2>
       <div class="grid-2">
         <div class="card">
-          <h3>런북 웹서버 실행 (어느 한쪽 PC에서 1줄 실행)</h3>
-          <div class="cmd-box"><button class="copy-btn" onclick="copyCmd(this)">복사</button>cd ~/workspace/cobot2
-python3 scripts/serve_runbook.py --port 8080</div>
-          <p style="margin:8px 0 0; font-size:13.4px; color:var(--muted);">
-            터미널에 출력되는 <code>http://&lt;호스트_IP&gt;:8080/</code> 주소를 GPU 노트북과 개인 PC 브라우저에서 각각 열면 <strong>체크리스트와 우측 현장 실측 메모장이 양쪽 PC에서 실시간 동기화</strong>됩니다.
+          <h3>런북 웹서버(<code>:8080</code>) &amp; 현장 티칭·MCAP 스튜디오(<code>:8090</code>)</h3>
+          <div class="cmd-box"><button class="copy-btn" onclick="copyCmd(this)">복사</button># 1) 정적 런북 공유 서버 (:8080)
+cd ~/workspace/cobot2 && python3 scripts/serve_runbook.py --port 8080
+
+# 2) 모바일/PC 좌표+사진 티칭 · 그리퍼 · 북마크 · MCAP 스튜디오 (:8090)
+source ~/workspace/common_ros_ws/install/setup.bash
+ros2 run robot_field_studio studio_node \
+  --profile config/field_studio_cobot2.yaml --port 8090 \
+  --output-dir runs/field_studio_live</div>
+          <p style="margin:8px 0 0; font-size:13.3px; color:var(--muted);">
+            스마트폰·노트북에서 <a href="#" onclick="openFieldStudio(event)" style="color:var(--accent); font-weight:700;">[현장 티칭·녹화 스튜디오 열기 (:8090)]</a>에 접속하면 카메라 화면을 보며 원탭으로 <code>zones_real.yaml</code> 코드와 키프레임을 생성할 수 있습니다.
           </p>
         </div>
 
@@ -616,6 +622,12 @@ ros2 run cobot2_hmi cobot2_hmi --compressed</div>
       btn.textContent = "복사됨!";
       setTimeout(() => { btn.textContent = prev; }, 1200);
     });
+  }
+
+  function openFieldStudio(e) {
+    e.preventDefault();
+    const host = window.location.hostname || "127.0.0.1";
+    window.open(`http://${host}:8090/`, "_blank");
   }
 
   const STORAGE_KEY = "cobot2_track_a_runbook_v2";

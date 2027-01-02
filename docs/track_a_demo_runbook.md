@@ -4,17 +4,24 @@ Doosan **M0609** + OnRobot **RG2** + 손목 **RealSense D435i** + 웹캠 시선�
 
 ---
 
-## 0-A. GPU 노트북 · 개인 PC 동시 열람용 런북 웹서버 실행
+## 0-A. GPU 노트북 · 개인 PC · 스마트폰 동시 열람용 웹서버 (런북 `:8080` + 현장 티칭 스튜디오 `:8090`)
 
-동일 공유기/스위치/핫스팟에 연결된 **GPU 노트북과 개인 PC 양쪽 브라우저**에서 런북을 동시에 보고, 체크리스트 진행률과 현장 실측값(IP, `floor_z`, 구역 좌표 메모)을 실시간 동기화할 수 있습니다.
+동일 네트워크에 연결된 **GPU 노트북·개인 PC·스마트폰 브라우저**에서 ① 실행 런북 체크리스트(`:8080`)와 ② 실시간 카메라·좌표 티칭·그리퍼 조작·동작 전이 북마크·선택 토픽 MCAP 녹화 웹 스튜디오(`:8090`, `common_ros_ws/robot_field_studio`)를 함께 사용할 수 있습니다.
 
 ```bash
-# 어느 한쪽 PC(GPU 노트북 또는 개인 PC)에서 실행 (외부 패키지 불필요)
+# 1) 정적 실행 런북 + 체크리스트 공유 웹서버 (:8080)
 cd ~/workspace/cobot2
 python3 scripts/serve_runbook.py --port 8080
+
+# 2) [선택 권장] 모바일/PC 현장 좌표+사진 티칭 · 그리퍼 · 전이 북마크 · 선택 MCAP 스튜디오 (:8090)
+cd ~/workspace/cobot2
+export RMW_IMPLEMENTATION=rmw_cyclonedds_cpp
+source scripts/ros_env.sh unicast 4
+source ~/workspace/common_ros_ws/install/setup.bash
+ros2 run robot_field_studio studio_node --profile config/field_studio_cobot2.yaml --port 8090 --output-dir runs/field_studio_live
 ```
-- 실행 즉시 터미널에 출력되는 `http://<호스트_IP>:8080/` 주소를 양쪽 PC 브라우저에서 열면 [`track_a_demo_runbook.html`](track_a_demo_runbook.html)로 자동 연결됩니다.
-- 체크박스 클릭 및 `현장 실측 공유 메모장` 입력 내용은 미추적 파일(`runs/runbook_shared_state.json`)을 통해 접속 중인 모든 브라우저에 자동 동기화됩니다. *(단순 정적 열람만 필요하면 `python3 -m http.server 8080 --bind 0.0.0.0 --directory docs`도 사용 가능)*
+- 런북(`http://<호스트_IP>:8080/`)은 ROS 노드 상태와 무관하게 상시 열리며, 상단 버튼으로 같은 호스트의 `:8090` 현장 스튜디오를 바로 열 수 있습니다.
+- 현장 스튜디오(`:8090`)에서 로봇을 수동 이동한 뒤 스마트폰으로 **`[📍 현재 좌표 + 사진 저장]`**을 누르면 `zones_real.yaml` 형식의 `zones:` 블록이 자동 생성되고 카메라 스냅샷이 함께 저장됩니다.
 
 ---
 

@@ -1,0 +1,90 @@
+# cobot2 Field Studio Profile (Single Control Authority via /cobot2/manual_move)
+# Use with `ros2 run robot_field_studio studio_node --profile config/field_studio_cobot2.yaml --port 8090`
+profile_name: cobot2_m0609_rg2
+description: >
+  cobot2 real/sim field teaching, transition bookmarking, and selective MCAP recording profile.
+  Routes gripper commands strictly through /cobot2/manual_move (cobot2_control single control authority).
+
+camera:
+  topic: /camera/color/image_raw/compressed
+  compressed: true
+  jpeg_quality: 82
+
+state_sources:
+  - topic: /cobot2/telemetry
+    msg_type: cobot2_msgs/msg/ArmTelemetry
+    fields:
+      pose: tcp_pose_doosan_mm_deg
+      joints: joint_positions_deg
+      gripper_width:
+        path: gripper_width_m
+        scale: 1000.0
+      force_norm: external_force_norm_n
+  - topic: /vla/joint_command
+    msg_type: sensor_msgs/msg/JointState
+    fields:
+      policy_command:
+        path: position
+        rad_to_deg: true
+
+gripper:
+  backend: ros2_action
+  target_name: /cobot2/manual_move
+  interface_type: cobot2_msgs/action/ManualMove
+  goal_template:
+    command_type: move_gripper
+    gripper_width_m: "{width_m}"
+    gripper_force_n: "{force_n}"
+  open_width_mm: 95.0
+  close_width_mm: 0.0
+  default_force_n: 15.0
+  presets_mm: [0.0, 20.0, 50.0, 95.0]
+
+teach:
+  preset_names:
+    - safe_drop
+    - place_default
+    - user_handover
+    - tidy_tray_0
+    - tidy_tray_1
+    - tidy_tray_2
+    - tidy_tray_3
+    - lookout
+  pose_labels: ["X(mm)", "Y(mm)", "Z(mm)", "Rx(deg)", "Ry(deg)", "Rz(deg)"]
+  gripper_unit_label: mm
+  pose_decimals: 1
+  joint_decimals: 2
+  yaml_mode: zones_and_waypoints
+
+recording:
+  bookmark_topic: /studio/bookmark
+  transition_presets:
+    - approach
+    - pre_grasp
+    - grasp_close
+    - lift
+    - transport
+    - place_touch
+    - release
+    - retreat
+    - fail_hold_test
+  topic_presets:
+    cobot2_debug:
+      - /cobot2/telemetry
+      - /cobot2/primary_target
+      - /cobot2/task_event
+      - /cobot2/primitive_cmd
+      - /rt_topic/actual_tcp_position
+      - /rt_topic/external_tcp_force
+      - /onrobot/status
+    cobot2_with_compressed_cam:
+      - /cobot2/telemetry
+      - /cobot2/primary_target
+      - /cobot2/task_event
+      - /cobot2/grasp_overlay/compressed
+      - /camera/color/image_raw/compressed
+      - /camera/aligned_depth_to_color/image_raw/compressedDepth
+      - /camera/color/camera_info
+      - /onrobot/status
+      - /tf
+      - /tf_static
